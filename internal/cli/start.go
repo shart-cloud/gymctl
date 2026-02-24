@@ -77,7 +77,13 @@ func newStartCmd() *cobra.Command {
 						// Vagrant streams its own output; skip the spinner to avoid
 						// interleaved terminal writes. Vagrant up can take 5-15 minutes
 						// on Windows/macOS so live output is important.
-						fmt.Fprintln(cmd.OutOrStdout(), "Starting Vagrant VMs with VirtualBox (this may take several minutes)...")
+						backendLabel := "VirtualBox"
+						if resolved, resolveErr := environment.ResolveVagrantBackend(k8s.Vagrant); resolveErr == nil {
+							if desc, found := environment.LookupDescriptor(resolved); found {
+								backendLabel = desc.DisplayName
+							}
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "Starting Vagrant VMs with %s (this may take several minutes)...\n", backendLabel)
 						err = provider.Ensure(ctx, entry.Dir, ensureSpec, state)
 					} else {
 						err = WithSpinner("Preparing kubernetes environment (this may take a minute)", func() error {

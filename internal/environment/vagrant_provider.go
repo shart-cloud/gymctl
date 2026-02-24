@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,57 +13,28 @@ import (
 	"gymctl/internal/scenario"
 )
 
-type VagrantProvider struct{}
+type VagrantProvider struct {
+	Backend VagrantBackend
+}
 
 func (p *VagrantProvider) Name() string {
 	return KubernetesProviderVagrant
 }
 
-// checkVagrantDeps verifies that vagrant and VBoxManage are in PATH and
-// returns an actionable error message if either is missing.
-func checkVagrantDeps() error {
-	if _, err := exec.LookPath("vagrant"); err != nil {
-		var hint string
-		switch runtime.GOOS {
-		case "windows":
-			hint = "Install Vagrant from https://developer.hashicorp.com/vagrant/downloads\n" +
-				"After installation, restart your terminal so the PATH is updated."
-		case "darwin":
-			hint = "Install Vagrant: brew install --cask vagrant\n" +
-				"Or download from https://developer.hashicorp.com/vagrant/downloads"
-		default:
-			hint = "Install Vagrant from https://developer.hashicorp.com/vagrant/downloads"
-		}
-		return fmt.Errorf("vagrant not found in PATH\n\n%s", hint)
-	}
-
-	// VBoxManage is the VirtualBox management CLI; it ships with VirtualBox.
-	vboxCmd := "VBoxManage"
-	if runtime.GOOS == "windows" {
-		vboxCmd = "VBoxManage.exe"
-	}
-	if _, err := exec.LookPath(vboxCmd); err != nil {
-		var hint string
-		switch runtime.GOOS {
-		case "windows":
-			hint = "Install VirtualBox from https://www.virtualbox.org/wiki/Downloads\n" +
-				"After installation, restart your terminal so the PATH is updated."
-		case "darwin":
-			hint = "Install VirtualBox: brew install --cask virtualbox\n" +
-				"Or download from https://www.virtualbox.org/wiki/Downloads"
-		default:
-			hint = "Install VirtualBox from https://www.virtualbox.org/wiki/Downloads"
-		}
-		return fmt.Errorf("VBoxManage not found in PATH — is VirtualBox installed?\n\n%s", hint)
-	}
-
-	return nil
-}
-
 func (p *VagrantProvider) Ensure(ctx context.Context, entryDir string, spec *scenario.KubernetesSpec, state *ExerciseState) error {
-	if err := checkVagrantDeps(); err != nil {
+	// Resolve and validate the hypervisor backend.
+	var vagrantSpec *scenario.VagrantProviderSpec
+	if spec != nil {
+		vagrantSpec = spec.Vagrant
+	}
+	backend, err := ResolveVagrantBackend(vagrantSpec)
+	if err != nil {
 		return err
 	}
+	if err := ValidateBackend(backend); err != nil {
+		return err
+	}
+	p.Backend = backend
 
 	if state == nil {
 		return fmt.Errorf("exercise state is required")
@@ -75,6 +44,7 @@ func (p *VagrantProvider) Ensure(ctx context.Context, entryDir string, spec *sce
 	}
 
 	state.Provider = p.Name()
+	state.VagrantBackend = string(backend)
 
 	workspace, err := resolveVagrantWorkspace(state.ExerciseName)
 	if err != nil {
@@ -96,7 +66,7 @@ func (p *VagrantProvider) Ensure(ctx context.Context, entryDir string, spec *sce
 		return fmt.Errorf("create vagrant workspace: %w", err)
 	}
 
-	vagrantfile := buildVagrantfile(spec, machines)
+	vagrantfile := buildVagrantfile(spec, machines, backend)
 	vagrantfilePath := filepath.Join(workspace, "Vagrantfile")
 	if err := os.WriteFile(vagrantfilePath, []byte(vagrantfile), 0o644); err != nil {
 		return fmt.Errorf("write Vagrantfile: %w", err)
@@ -106,7 +76,7 @@ func (p *VagrantProvider) Ensure(ctx context.Context, entryDir string, spec *sce
 		return nil
 	}
 
-	if err := runner.RunStreamingInDir(ctx, workspace, "vagrant", "up"); err != nil {
+	if err := runner.RunStreamingInDir(ctx, workspace, "vagrant", "up", "--provider="+string(backend)); err != nil {
 		return err
 	}
 
@@ -188,8 +158,11 @@ func (p *VagrantProvider) ExportKubeconfig(ctx context.Context, state *ExerciseS
 		return "", fmt.Errorf("empty kubeconfig read from cp-1")
 	}
 
-	controlPlaneIP, _ := p.NodeExec(ctx, state, "cp-1", "hostname -I | awk '{print $1}'", "10s")
-	controlPlaneIP = strings.TrimSpace(controlPlaneIP)
+	// Retrieve all IPs from the control-plane node and pick the first
+	// routable one — this avoids 169.254.x.x link-local addresses that
+	// Hyper-V's Default Switch may report.
+	rawIPs, _ := p.NodeExec(ctx, state, "cp-1", "hostname -I", "10s")
+	controlPlaneIP := pickRoutableIP(rawIPs)
 	if controlPlaneIP != "" {
 		adminConf = rewriteKubeconfigServer(adminConf, controlPlaneIP)
 	}

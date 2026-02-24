@@ -9,12 +9,13 @@ import (
 )
 
 type ExerciseState struct {
-	ExerciseName string            `yaml:"exerciseName"`
-	Provider     string            `yaml:"provider"`
-	WorkspaceDir string            `yaml:"workspaceDir,omitempty"`
-	Kubeconfig   string            `yaml:"kubeconfig,omitempty"`
-	ClusterName  string            `yaml:"clusterName,omitempty"`
-	Nodes        map[string]string `yaml:"nodes,omitempty"`
+	ExerciseName   string            `yaml:"exerciseName"`
+	Provider       string            `yaml:"provider"`
+	WorkspaceDir   string            `yaml:"workspaceDir,omitempty"`
+	Kubeconfig     string            `yaml:"kubeconfig,omitempty"`
+	ClusterName    string            `yaml:"clusterName,omitempty"`
+	Nodes          map[string]string `yaml:"nodes,omitempty"`
+	VagrantBackend string            `yaml:"vagrantBackend,omitempty"`
 }
 
 func LoadExerciseState(exerciseName string) (*ExerciseState, error) {

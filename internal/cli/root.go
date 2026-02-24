@@ -33,6 +33,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&progressFile, "progress-file", "", "Progress file path (default: ~/.gym/progress.yaml)")
 
 	rootCmd.AddCommand(
+		newInitCmd(),
 		newValidateCmd(),
 		newListCmd(),
 		newStartCmd(),

@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gymctl/internal/environment"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 )
@@ -215,12 +216,12 @@ func getSystemChecks() []diagnosticCheck {
 			Category: "Kubernetes",
 			Required: false,
 			Check: func(ctx context.Context) (bool, string, string) {
-				cmd := exec.CommandContext(ctx, "kubectl", "version", "--client", "--short")
+				cmd := exec.CommandContext(ctx, "kubectl", "version", "--client")
 				output, err := cmd.Output()
 				if err != nil {
 					return false, "kubectl is not installed", "Install from https://kubernetes.io/docs/tasks/tools/"
 				}
-				version := strings.TrimSpace(string(output))
+				version := firstLine(string(output))
 				return true, version, ""
 			},
 		},
@@ -250,6 +251,19 @@ func getSystemChecks() []diagnosticCheck {
 				}
 				version := strings.TrimSpace(string(output))
 				return true, version, ""
+			},
+		},
+		{
+			Name:     "vagrant backend",
+			Category: "Kubernetes",
+			Required: false,
+			Check: func(ctx context.Context) (bool, string, string) {
+				backend, err := environment.ResolveVagrantBackend(nil)
+				if err != nil {
+					return false, "no supported Vagrant backend detected", err.Error()
+				}
+				desc, _ := environment.LookupDescriptor(backend)
+				return true, fmt.Sprintf("Auto-detected: %s (%s)", desc.DisplayName, string(backend)), ""
 			},
 		},
 

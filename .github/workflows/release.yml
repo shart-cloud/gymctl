@@ -95,9 +95,24 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  bundle-tasks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Zip tasks directory
+        run: zip -r tasks.zip tasks/
+
+      - name: Upload tasks artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-zip
+          path: tasks.zip
+
   release:
     runs-on: ubuntu-latest
-    needs: [build-release, docker-build]
+    needs: [build-release, docker-build, bundle-tasks]
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4

@@ -1,9 +1,14 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // resolveTasksDirectory finds the tasks directory in this order:
@@ -59,7 +64,7 @@ For standalone installation, exercises should be installed in one of:
 You can also specify a custom location with --tasks-dir flag.
 
 To set up exercises in your home directory:
-  git clone https://github.com/shart/container-course-exercises ~/.gym/tasks`)
+  git clone https://github.com/shart-cloud/gymctl ~/.gym/repo && mv ~/.gym/repo/tasks ~/.gym/tasks`)
 }
 
 // setupTasksDirectory ensures tasks directory is available
@@ -90,32 +95,128 @@ func setupTasksDirectory() error {
 	return nil
 }
 
-// downloadExercises downloads the exercise files
+// downloadExercises downloads the exercise files from the latest GitHub release.
 func downloadExercises(destPath string) error {
-	fmt.Println("Downloading exercises...")
+	// Primary: tasks.zip from the latest release (flat tasks/ tree)
+	primaryURL := "https://github.com/shart-cloud/gymctl/releases/latest/download/tasks.zip"
+	// Fallback: GitHub auto-generated zipball (has repo prefix to strip)
+	fallbackURL := "https://api.github.com/repos/shart-cloud/gymctl/zipball"
 
-	// Create destination directory
-	if err := os.MkdirAll(destPath, 0755); err != nil {
-		return fmt.Errorf("create directory: %w", err)
+	var dlErr error
+
+	dlErr = WithSpinner("Downloading exercises", func() error {
+		// Try the release artifact first
+		if err := downloadAndExtractZip(primaryURL, destPath, "tasks/"); err == nil {
+			return nil
+		}
+		// Fall back to the full-repo zipball, extracting only tasks/
+		return downloadAndExtractZip(fallbackURL, destPath, "/tasks/")
+	})
+
+	if dlErr != nil {
+		return fmt.Errorf("download exercises: %w", dlErr)
 	}
 
-	// Note: In a real implementation, you would:
-	// 1. Download a tarball/zip from GitHub releases
-	// 2. Extract it to destPath
-	// 3. Verify the files
+	// Quick sanity check: destPath should contain at least one item
+	entries, err := os.ReadDir(destPath)
+	if err != nil || len(entries) == 0 {
+		return fmt.Errorf("download succeeded but no exercises found in %s", destPath)
+	}
 
-	// For now, we'll just inform the user
-	fmt.Printf(`
-Please manually download the exercises:
+	tasksDir = destPath
+	fmt.Fprintf(os.Stderr, "Exercises installed to %s\n", destPath)
+	return nil
+}
 
-  git clone https://github.com/shart/container-course-exercises %s
+// downloadAndExtractZip fetches a zip from url and extracts entries whose path
+// contains stripPrefix into destPath.  For the release artifact the prefix is
+// "tasks/" (the zip root); for the GitHub zipball it is "/tasks/" which matches
+// the subtree inside the auto-generated repo prefix (e.g.
+// "shart-cloud-gymctl-abc1234/tasks/…").
+func downloadAndExtractZip(url, destPath, stripPrefix string) error {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "gymctl")
 
-Or download the latest release:
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("http get: %w", err)
+	}
+	defer resp.Body.Close()
 
-  curl -L https://github.com/shart/container-course/releases/latest/download/exercises.tar.gz | tar -xz -C %s
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("http %d from %s", resp.StatusCode, url)
+	}
 
-Then run gymctl again.
-`, destPath, filepath.Dir(destPath))
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read body: %w", err)
+	}
 
-	return fmt.Errorf("manual download required")
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return fmt.Errorf("open zip: %w", err)
+	}
+
+	if err := os.MkdirAll(destPath, 0755); err != nil {
+		return fmt.Errorf("mkdir: %w", err)
+	}
+
+	extracted := 0
+	for _, f := range zr.File {
+		// Find the stripPrefix inside the entry name.
+		idx := strings.Index(f.Name, stripPrefix)
+		if idx < 0 {
+			continue
+		}
+		rel := f.Name[idx+len(stripPrefix):]
+		if rel == "" {
+			continue
+		}
+		if err := extractZipFile(f, destPath, rel); err != nil {
+			return err
+		}
+		extracted++
+	}
+
+	if extracted == 0 {
+		return fmt.Errorf("no matching entries for prefix %q in zip", stripPrefix)
+	}
+	return nil
+}
+
+// extractZipFile writes a single zip entry to destPath/rel with zip-slip
+// protection.
+func extractZipFile(f *zip.File, destPath, rel string) error {
+	target := filepath.Join(destPath, filepath.FromSlash(rel))
+
+	// Zip-slip protection
+	if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(destPath)+string(os.PathSeparator)) {
+		return fmt.Errorf("illegal zip entry path: %s", rel)
+	}
+
+	if f.FileInfo().IsDir() {
+		return os.MkdirAll(target, 0755)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.Mode())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	_, err = io.Copy(out, rc)
+	return err
 }
