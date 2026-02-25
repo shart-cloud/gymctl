@@ -70,6 +70,19 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		if m.hintScroll > maxScroll {
 			m.hintScroll = maxScroll
 		}
+	case viewSolution:
+		lines := strings.Split(m.solutionContent, "\n")
+		maxScroll := len(lines) - m.visibleHintRows()
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		m.solutionScroll += delta
+		if m.solutionScroll < 0 {
+			m.solutionScroll = 0
+		}
+		if m.solutionScroll > maxScroll {
+			m.solutionScroll = maxScroll
+		}
 	}
 
 	return m, nil
@@ -187,6 +200,8 @@ func mapFooterTokenToKey(view viewState, token string) (string, bool) {
 		return "e", true
 	case "[k]":
 		return "k", true
+	case "[v]":
+		return "v", true
 	case "[b/Esc]":
 		return "b", true
 	case "[Esc]":

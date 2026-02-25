@@ -59,6 +59,13 @@ func TestMapFooterTokenToKey(t *testing.T) {
 	}
 }
 
+func TestMapFooterTokenToKeySolution(t *testing.T) {
+	key, ok := mapFooterTokenToKey(viewExerciseDetail, "[v]")
+	if !ok || key != "v" {
+		t.Fatalf("expected v mapping, got key=%q ok=%v", key, ok)
+	}
+}
+
 func TestOnMouseTrackRowClickEmitsMessage(t *testing.T) {
 	m := Model{view: viewTrackSelect}
 	content := "title\n  1. track-one\n  2. track-two"

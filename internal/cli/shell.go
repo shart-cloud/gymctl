@@ -42,7 +42,8 @@ or directly exec into the workstation container if --workstation is used.`,
 				return fmt.Errorf("load progress: %w", err)
 			}
 
-			m := tui.NewModel(catalog, prog, tasksDir, progressPath)
+			currentExercise, _ := loadCurrentExercise() // ignore error — empty string = no auto-nav
+			m := tui.NewModel(catalog, prog, tasksDir, progressPath, currentExercise)
 			p := tea.NewProgram(m)
 			_, err = p.Run()
 			return err

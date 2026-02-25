@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/glamour"
 
 	"gymctl/internal/environment"
 	"gymctl/internal/progress"
@@ -25,6 +26,8 @@ const (
 	viewExerciseDetail
 	viewHintPeek
 	viewStartConfirm
+	viewSolutionConfirm
+	viewSolution
 )
 
 type trackSummary struct {
@@ -72,6 +75,15 @@ type Model struct {
 	// It is reloaded when navigating to the detail view and after actions complete.
 	// Keeping it cached avoids a disk read on every TUI render tick.
 	exState *environment.ExerciseState
+
+	// glamourRenderer caches the glamour markdown renderer; nil-ed on resize.
+	glamourRenderer *glamour.TermRenderer
+	// solutionContent holds the rendered markdown for the solution view.
+	solutionContent string
+	// solutionScroll is the scroll offset for the solution view.
+	solutionScroll int
+	// solutionChoice tracks the selected option in the spoiler confirmation.
+	solutionChoice int
 }
 
 var grimGreetings = []string{
@@ -83,7 +95,7 @@ var grimGreetings = []string{
 	"Ticket arcade open. Score points by fixing outages.",
 }
 
-func NewModel(catalog []scenario.CatalogEntry, prog *progress.File, tasksDir, progressPath string) Model {
+func NewModel(catalog []scenario.CatalogEntry, prog *progress.File, tasksDir, progressPath, currentExercise string) Model {
 	m := Model{
 		view:         viewHome,
 		catalog:      catalog,
@@ -93,6 +105,36 @@ func NewModel(catalog []scenario.CatalogEntry, prog *progress.File, tasksDir, pr
 		greeting:     grimGreetings[rand.Intn(len(grimGreetings))],
 	}
 	m.buildTracks()
+
+	// Auto-navigate to the current exercise when re-invoked.
+	if currentExercise != "" {
+		if entry, found := scenario.FindByName(catalog, currentExercise); found {
+			track := entry.Exercise.Metadata.Track
+			m.selectedTrack = track
+			m.selectedEx = entry.Exercise
+			m.selectedExPath = entry.Dir
+			m.view = viewExerciseDetail
+
+			// Set trackCursor to the correct track index.
+			for i, t := range m.tracks {
+				if t.name == track {
+					m.trackCursor = i
+					break
+				}
+			}
+
+			// Set exerciseCursor to the correct index within the track's exercise list.
+			for i, e := range m.trackExercises() {
+				if e.Exercise.Metadata.Name == currentExercise {
+					m.exerciseCursor = i
+					break
+				}
+			}
+
+			m.reloadState()
+		}
+	}
+
 	return m
 }
 
@@ -203,6 +245,42 @@ func (m *Model) reloadState() {
 	m.exState = state
 }
 
+// ensureGlamourRenderer lazily creates the glamour markdown renderer,
+// picking a style that matches the current terminal theme.
+func (m *Model) ensureGlamourRenderer() {
+	if m.glamourRenderer != nil {
+		return
+	}
+	style := "dark"
+	if !m.isDarkTheme {
+		style = "light"
+	}
+	wrapWidth := m.width - 10
+	if wrapWidth < 40 {
+		wrapWidth = 40
+	}
+	r, err := glamour.NewTermRenderer(
+		glamour.WithStandardStyle(style),
+		glamour.WithWordWrap(wrapWidth),
+	)
+	if err == nil {
+		m.glamourRenderer = r
+	}
+}
+
+// renderMarkdown renders markdown text via glamour, falling back to wordWrap on error.
+func (m *Model) renderMarkdown(md string) string {
+	m.ensureGlamourRenderer()
+	if m.glamourRenderer == nil {
+		return strings.Join(wordWrap(md, m.width-10), "\n")
+	}
+	out, err := m.glamourRenderer.Render(md)
+	if err != nil {
+		return strings.Join(wordWrap(md, m.width-10), "\n")
+	}
+	return strings.TrimRight(out, "\n")
+}
+
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
@@ -214,11 +292,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.glamourRenderer = nil // force re-creation at new width
 		return m, nil
 
 	case tea.BackgroundColorMsg:
 		m.isDarkTheme = msg.IsDark()
 		applyTheme(m.isDarkTheme)
+		m.glamourRenderer = nil // re-create with new theme style
 		return m, nil
 
 	case tea.FocusMsg:
@@ -288,8 +368,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return shellExitMsg{err}
 				})
 			case ex.Spec.Environment.Type == "docker":
-				// Docker: environment is now running locally, just return to detail view.
-				return m, func() tea.Msg { return shellExitMsg{nil} }
+				// Docker: environment is now running locally; stay in TUI (no shell to drop into).
+				return m, func() tea.Msg { return actionDoneMsg{action: "start", err: nil} }
 			}
 		}
 		// Default (Kind): drop into workstation container.
@@ -304,13 +384,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.buildTracks()
 		}
 		m.reloadState()
-		m.view = viewExerciseDetail
-		if msg.err != nil {
-			m.statusLine = fmt.Sprintf("action ended with error: %v", msg.err)
-		} else {
-			m.statusLine = "returned from shell"
-		}
-		return m, nil
+		return m, tea.Sequence(
+			tea.Println("Tip: run 'gymctl shell' to return to the dashboard"),
+			tea.Quit,
+		)
 
 	case actionDoneMsg:
 		if prog, err := progress.Load(m.progressPath); err == nil {
@@ -472,9 +549,27 @@ func (m Model) handleKeyPress(key string) (tea.Model, tea.Cmd) {
 				})
 			}
 		case "h":
-			m.hintContent = m.loadFreeHint()
+			m.hintContent = m.renderMarkdown(m.loadFreeHint())
 			m.hintScroll = 0
 			m.view = viewHintPeek
+		case "v":
+			raw := m.loadSolution()
+			if raw == "" {
+				m.statusLine = "no solution available"
+				break
+			}
+			name := m.selectedEx.Metadata.Name
+			if st, ok := m.prog.Exercises[name]; ok && st.Status == "completed" {
+				// Completed exercise — skip spoiler warning.
+				m.solutionContent = m.renderMarkdown(raw)
+				m.solutionScroll = 0
+				m.view = viewSolution
+			} else {
+				// Store raw markdown; render after user confirms.
+				m.solutionContent = raw
+				m.solutionChoice = 0
+				m.view = viewSolutionConfirm
+			}
 		case "b", "esc":
 			// Clear status when leaving the detail view so stale messages don't persist.
 			m.statusLine = ""
@@ -540,6 +635,63 @@ func (m Model) handleKeyPress(key string) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		}
+
+	case viewSolutionConfirm:
+		switch key {
+		case "up", "k":
+			if m.solutionChoice > 0 {
+				m.solutionChoice--
+			}
+		case "down", "j":
+			if m.solutionChoice < 1 {
+				m.solutionChoice++
+			}
+		case "enter":
+			if m.solutionChoice == 0 {
+				// User confirmed — render and show.
+				m.solutionContent = m.renderMarkdown(m.solutionContent)
+				m.solutionScroll = 0
+				m.view = viewSolution
+			} else {
+				m.view = viewExerciseDetail
+			}
+		case "esc":
+			m.view = viewExerciseDetail
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		}
+
+	case viewSolution:
+		lines := strings.Split(m.solutionContent, "\n")
+		maxScroll := len(lines) - m.visibleHintRows()
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		switch key {
+		case "up", "k":
+			if m.solutionScroll > 0 {
+				m.solutionScroll--
+			}
+		case "down", "j":
+			if m.solutionScroll < maxScroll {
+				m.solutionScroll++
+			}
+		case "pgup", "ctrl+u":
+			m.solutionScroll -= m.visibleHintRows() / 2
+			if m.solutionScroll < 0 {
+				m.solutionScroll = 0
+			}
+		case "pgdn", "ctrl+d":
+			m.solutionScroll += m.visibleHintRows() / 2
+			if m.solutionScroll > maxScroll {
+				m.solutionScroll = maxScroll
+			}
+		case "b", "esc":
+			m.solutionScroll = 0
+			m.view = viewExerciseDetail
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		}
 	}
 
 	return m, nil
@@ -561,6 +713,85 @@ func (m Model) loadFreeHint() string {
 		}
 	}
 	return "(no free hint available)"
+}
+
+// loadSolution reads all files from the exercise's solution/ directory and composes
+// them as a single markdown document with headings and fenced code blocks.
+func (m Model) loadSolution() string {
+	solDir := filepath.Join(m.selectedExPath, "solution")
+	entries, err := os.ReadDir(solDir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+
+	var parts []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		data, err := os.ReadFile(filepath.Join(solDir, name))
+		if err != nil {
+			continue
+		}
+		lang := extToLang(filepath.Ext(name))
+		part := fmt.Sprintf("## %s\n\n```%s\n%s\n```", name, lang, strings.TrimRight(string(data), "\n"))
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "\n\n---\n\n")
+}
+
+// hasSolution returns true if the exercise has a non-empty solution/ directory.
+func (m Model) hasSolution() bool {
+	solDir := filepath.Join(m.selectedExPath, "solution")
+	entries, err := os.ReadDir(solDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// extToLang maps file extensions to language hints for fenced code blocks.
+func extToLang(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".go":
+		return "go"
+	case ".py":
+		return "python"
+	case ".sh", ".bash":
+		return "bash"
+	case ".js":
+		return "javascript"
+	case ".ts":
+		return "typescript"
+	case ".yaml", ".yml":
+		return "yaml"
+	case ".json":
+		return "json"
+	case ".toml":
+		return "toml"
+	case ".rb":
+		return "ruby"
+	case ".rs":
+		return "rust"
+	case ".java":
+		return "java"
+	case ".sql":
+		return "sql"
+	case ".dockerfile":
+		return "dockerfile"
+	default:
+		// Files named "Dockerfile" without extension are common.
+		return ""
+	}
 }
 
 // selectedNodeRefs returns sorted node reference names from the cached exercise state.
@@ -642,6 +873,10 @@ func (m Model) View() tea.View {
 		content = m.viewHintPeek()
 	case viewStartConfirm:
 		content = m.viewStartConfirm()
+	case viewSolutionConfirm:
+		content = m.viewSolutionConfirm()
+	case viewSolution:
+		content = m.viewSolution()
 	}
 	v := tea.NewView(content)
 	v.AltScreen = true
@@ -835,7 +1070,7 @@ func (m Model) viewExerciseList() string {
 	return b.String()
 }
 
-func (m Model) viewExerciseDetail() string {
+func (m *Model) viewExerciseDetail() string {
 	var b strings.Builder
 	ex := m.selectedEx
 
@@ -896,6 +1131,9 @@ func (m Model) viewExerciseDetail() string {
 	if hasFreeHint {
 		b.WriteString(StyleKey.Render("[h]") + StyleFooter.Render(" Hint") + "   ")
 	}
+	if m.hasSolution() {
+		b.WriteString(StyleKey.Render("[v]") + StyleFooter.Render(" Solution") + "   ")
+	}
 	b.WriteString(StyleKey.Render("[c]") + StyleFooter.Render(" Check") + "   ")
 	b.WriteString(StyleKey.Render("[e]") + StyleFooter.Render(" Env") + "   ")
 	b.WriteString(StyleKey.Render("[k]") + StyleFooter.Render(" Kubeconfig") + "   ")
@@ -919,7 +1157,7 @@ func (m Model) viewExerciseDetail() string {
 }
 
 // renderGRIMTicket renders the JIRA-style ticket box, responsive to terminal width.
-func (m Model) renderGRIMTicket(ex *scenario.Exercise) string {
+func (m *Model) renderGRIMTicket(ex *scenario.Exercise) string {
 	boxWidth := m.width - 6 // subtract indent + border chars
 	if boxWidth < 50 {
 		boxWidth = 50
@@ -968,11 +1206,11 @@ func (m Model) renderGRIMTicket(ex *scenario.Exercise) string {
 	sep := "  ├" + strings.Repeat("─", boxWidth) + "┤"
 	b.WriteString(dim(sep) + "\n")
 
-	for _, line := range wordWrap(description, boxWidth-4) {
+	for _, line := range strings.Split(m.renderMarkdown(description), "\n") {
 		if line == "" {
 			b.WriteString("  │\n")
 		} else {
-			b.WriteString("  │  " + StyleBody.Render(line) + "\n")
+			b.WriteString("  │  " + line + "\n")
 		}
 	}
 
@@ -1020,12 +1258,7 @@ func (m Model) viewHintPeek() string {
 	}
 
 	for _, line := range lines[start:end] {
-		// Render lines that look like shell commands (start with $) in accent colour.
-		if strings.HasPrefix(strings.TrimSpace(line), "$") || strings.HasPrefix(line, "    ") {
-			b.WriteString("  " + StyleHighlight.Render(line) + "\n")
-		} else {
-			b.WriteString("  " + StyleBody.Render(line) + "\n")
-		}
+		b.WriteString("  " + line + "\n")
 	}
 
 	if len(lines) > visRows {
@@ -1080,6 +1313,66 @@ func (m Model) viewStartConfirm() string {
 	b.WriteString("  " + StyleKey.Render("[↑↓]") + StyleFooter.Render(" Choose") + "   ")
 	b.WriteString(StyleKey.Render("[Enter]") + StyleFooter.Render(" Confirm") + "   ")
 	b.WriteString(StyleKey.Render("[Esc]") + StyleFooter.Render(" Cancel") + "\n")
+
+	return b.String()
+}
+
+func (m Model) viewSolutionConfirm() string {
+	var b strings.Builder
+
+	b.WriteString("\n")
+	b.WriteString("  " + StyleWarning.Render(" SPOILER WARNING ") + "\n\n")
+	b.WriteString("  " + StyleBody.Render("You haven't completed this exercise yet.") + "\n")
+	b.WriteString("  " + StyleBody.Render("Viewing the solution may reduce the learning value.") + "\n\n")
+
+	choices := []string{
+		"Show solution anyway",
+		"Go back",
+	}
+
+	for i, c := range choices {
+		if i == m.solutionChoice {
+			b.WriteString(StyleSelected.Render("> "+c) + "\n")
+		} else {
+			b.WriteString("  " + StyleBody.Render(c) + "\n")
+		}
+	}
+
+	b.WriteString("\n")
+	b.WriteString("  " + StyleKey.Render("[↑↓]") + StyleFooter.Render(" Choose") + "   ")
+	b.WriteString(StyleKey.Render("[Enter]") + StyleFooter.Render(" Confirm") + "   ")
+	b.WriteString(StyleKey.Render("[Esc]") + StyleFooter.Render(" Cancel") + "\n")
+
+	return b.String()
+}
+
+func (m Model) viewSolution() string {
+	var b strings.Builder
+
+	b.WriteString("\n")
+	b.WriteString("  " + StyleSectionTitle.Render("Solution") + "\n")
+	b.WriteString("  " + StyleDim.Render(strings.Repeat("─", 60)) + "\n\n")
+
+	lines := strings.Split(m.solutionContent, "\n")
+	visRows := m.visibleHintRows()
+	start := m.solutionScroll
+	end := start + visRows
+	if end > len(lines) {
+		end = len(lines)
+	}
+
+	for _, line := range lines[start:end] {
+		b.WriteString("  " + line + "\n")
+	}
+
+	if len(lines) > visRows {
+		b.WriteString("\n")
+		b.WriteString("  " + StyleDim.Render(
+			fmt.Sprintf("[↑↓/jk · PgUp/PgDn — line %d/%d]", m.solutionScroll+1, len(lines))) + "\n")
+	}
+
+	b.WriteString("\n")
+	b.WriteString("  " + StyleKey.Render("[b/Esc]") + StyleFooter.Render(" Back") + "\n")
 
 	return b.String()
 }
