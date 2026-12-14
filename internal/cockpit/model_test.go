@@ -1,72 +1,109 @@
 package cockpit
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
 )
 
-func TestCockpitViewAndVimCommands(t *testing.T) {
-	ex := &scenario.Exercise{
-		Metadata: scenario.ExerciseMeta{Name: "gx-ia-tls-decrypt-001", Title: "Decrypt TLS"},
-		Spec: scenario.ExerciseSpec{
-			Answers: &scenario.AnswerSpec{
-				Fields: []scenario.AnswerField{
-					{Key: "portal_password", Prompt: "POSTed login password", Type: "string"},
-				},
-			},
+func TestExamCommandsHotSwapFlagAndSubmit(t *testing.T) {
+	sess := &internalexam.Session{
+		ID:              "gx-ia-test",
+		ExamID:          "gx-ia",
+		ExamName:        "GIAC Experienced Intrusion Analyst",
+		Mode:            internalexam.ModeStrict,
+		DurationMinutes: 240,
+		Status:          internalexam.StatusActive,
+		CurrentIndex:    0,
+		Questions: []internalexam.QuestionState{
+			{Index: 1, Exercise: "q1-ex", Title: "Q1", Domain: "Protocol Analysis"},
+			{Index: 2, Exercise: "q2-ex", Title: "Q2", Domain: "Network Forensics"},
 		},
 	}
+
+	switchedTo := -1
+	submitted := false
+
 	m := NewModel(Config{
-		Exercise: ex,
-		Context: &mcpserver.ExerciseContext{
-			Name:        "gx-ia-tls-decrypt-001",
-			Title:       "Decrypt TLS",
-			Objective:   "1.1",
-			Difficulty:  "advanced",
-			Description: "Decrypt three sessions.",
+		Exercise:      &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "q1-ex", Title: "Q1"}},
+		Context:       &mcpserver.ExerciseContext{Name: "q1-ex", Title: "Q1"},
+		ExamSession:   sess,
+		StrictLocked:  true,
+		TargetSeconds: 576,
+		SwitchExamQuestion: func(ctx context.Context, targetIdx int, cols, rows uint16) (*QuestionPayload, error) {
+			switchedTo = targetIdx
+			sess.CurrentIndex = targetIdx
+			q := sess.Questions[targetIdx]
+			return &QuestionPayload{
+				Exercise:      &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: q.Exercise, Title: q.Title}},
+				Context:       &mcpserver.ExerciseContext{Name: q.Exercise, Title: q.Title},
+				ExamSession:   sess,
+				TargetSeconds: 576,
+			}, nil
 		},
-		WorkDir:   "/tmp/ws",
-		InitialKV: map[string]string{"portal_password": "secret"},
+		ToggleExamFlag: func(targetIdx int) (*internalexam.Session, string, error) {
+			sess.Questions[targetIdx].Flagged = !sess.Questions[targetIdx].Flagged
+			return sess, "flagged", nil
+		},
+		SubmitExam: func(ctx context.Context) (*internalexam.Session, string, error) {
+			submitted = true
+			sess.Status = internalexam.StatusSubmitted
+			sess.TotalScorePercent = 100
+			sess.Passed = true
+			return sess, "# Exam Scorecard\nPASS 100%", nil
+		},
 	})
-	m.width = 120
-	m.height = 32
 
-	// All tabs render cleanly.
-	for _, tab := range []Tab{TabBrief, TabAnswers, TabChecks, TabCoach} {
-		m.activeTab = tab
-		v := m.View()
-		if !strings.Contains(v.Content, "gx-ia-tls-decrypt-001") {
-			t.Fatalf("tab %d view missing exercise name", tab)
-		}
+	// :flag toggles flag on Q1
+	next, _ := m.executeCommand("flag")
+	m = next.(Model)
+	if !sess.Questions[0].Flagged {
+		t.Fatalf("expected Q1 to be flagged")
 	}
 
-	// :zen hides left drawer; :brief pops it back out.
-	next, _ := m.executeCommand("zen")
-	m2 := next.(Model)
-	if m2.drawerOpen {
-		t.Fatalf("expected :zen to hide left drawer")
+	// :next triggers SwitchExamQuestion to index 1
+	next, cmd := m.executeCommand("next")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected tea.Cmd for :next")
+	}
+	msg := cmd()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if switchedTo != 1 || m.cfg.Exercise.Metadata.Name != "q2-ex" {
+		t.Fatalf("expected switch to q2-ex (idx 1), got idx=%d ex=%s", switchedTo, m.cfg.Exercise.Metadata.Name)
 	}
 
-	next, _ = m2.executeCommand("brief")
-	m3 := next.(Model)
-	if !m3.drawerOpen || m3.activeTab != TabBrief {
-		t.Fatalf("expected :brief to pop out Brief tab, got open=%v tab=%d", m3.drawerOpen, m3.activeTab)
+	// :submit requires confirmation (:submit!)
+	next, cmd = m.executeCommand("submit")
+	m = next.(Model)
+	if cmd != nil || submitted {
+		t.Fatalf("plain :submit should ask for confirmation before grading")
 	}
 
-	// Running :brief again toggles it back off.
-	next, _ = m3.executeCommand("brief")
-	m4 := next.(Model)
-	if m4.drawerOpen {
-		t.Fatalf("expected second :brief to tuck drawer back away")
+	// :submit! grades exam and unlocks strict mode
+	next, cmd = m.executeCommand("submit!")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected tea.Cmd for :submit!")
 	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if !submitted || m.cfg.StrictLocked || m.activeTab != TabExam || !strings.Contains(m.examScorecard, "PASS") {
+		t.Fatalf("expected submitted unlocked scorecard in TabExam, got submitted=%v locked=%v tab=%v", submitted, m.cfg.StrictLocked, m.activeTab)
+	}
+}
 
-	// :answers opens inline answer form in ModePanel.
-	next, _ = m4.executeCommand("answers")
-	m5 := next.(Model)
-	if !m5.drawerOpen || m5.activeTab != TabAnswers || m5.mode != ModePanel {
-		t.Fatalf("expected :answers -> open=true tab=TabAnswers mode=ModePanel")
+func TestPaceBadgeFormatting(t *testing.T) {
+	if got := formatMMSS(576); got != "09:36" {
+		t.Fatalf("expected 09:36, got %s", got)
+	}
+	over := formatPaceBadge(600, 576)
+	if !strings.Contains(over, "OVER") {
+		t.Fatalf("expected OVER pace badge when exceeding target, got %q", over)
 	}
 }

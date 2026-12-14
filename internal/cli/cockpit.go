@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
@@ -15,16 +17,96 @@ import (
 	"gymctl/internal/config"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
+	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
+type cockpitController struct {
+	mu       sync.Mutex
+	gymDir   string
+	exercise *scenario.Exercise
+	workDir  string
+	session  *internalexam.Session
+	term     termemu.Terminal
+}
+
+func (c *cockpitController) snapshot(maxLines int) (termemu.Snapshot, error) {
+	c.mu.Lock()
+	t := c.term
+	c.mu.Unlock()
+	if t == nil {
+		return termemu.Snapshot{Active: false}, nil
+	}
+	return t.Snapshot(maxLines)
+}
+
+func (c *cockpitController) closeTerminal() {
+	c.mu.Lock()
+	t := c.term
+	c.term = nil
+	c.mu.Unlock()
+	if t != nil {
+		t.Close()
+	}
+}
+
+func (c *cockpitController) current() (*scenario.Exercise, string, *internalexam.Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exercise, c.workDir, c.session
+}
+
+func startCockpitTerminal(ctx context.Context, ex *scenario.Exercise, workDir string, cols, rows uint16) (termemu.Terminal, error) {
+	if !termemu.Available() {
+		return nil, nil
+	}
+	if cols < 20 {
+		cols = 80
+	}
+	if rows < 6 {
+		rows = 24
+	}
+	envMap, _, _ := collectExerciseEnv(ctx, ex)
+	envSlice := make([]string, 0, len(envMap))
+	for k, v := range envMap {
+		envSlice = append(envSlice, k+"="+v)
+	}
+	return termemu.Start(termemu.Options{
+		Cols: cols,
+		Rows: rows,
+		Env:  envSlice,
+		Dir:  workDir,
+	})
+}
+
+func resolveAnswerPath(ex *scenario.Exercise, workDir string) string {
+	ansFile := "answer.txt"
+	if ex != nil && ex.Spec.Answers != nil && strings.TrimSpace(ex.Spec.Answers.File) != "" {
+		ansFile = ex.Spec.Answers.File
+	}
+	if filepath.IsAbs(ansFile) {
+		return ansFile
+	}
+	return filepath.Join(workDir, ansFile)
+}
+
+func computeCockpitTargetSec(ex *scenario.Exercise, sess *internalexam.Session) int64 {
+	if sess != nil && sess.Status == internalexam.StatusActive && sess.DurationMinutes > 0 && len(sess.Questions) > 0 {
+		return int64(sess.DurationMinutes*60) / int64(len(sess.Questions))
+	}
+	if ex != nil {
+		return int64(estimatedMinutes(ex.Spec.EstimatedTime)) * 60
+	}
+	return 0
+}
+
 func newCockpitCmd() *cobra.Command {
 	var seed int64
 	cmd := &cobra.Command{
 		Use:   "cockpit [exercise-name]",
-		Short: "Launch the split-pane CyberLive cockpit (embedded libghostty-vt terminal + brief/answers/checks/coach)",
+		Short: "Launch the split-pane CyberLive cockpit (embedded libghostty-vt terminal + brief/answers/checks/coach/exam)",
 		Args:  cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -32,9 +114,23 @@ func newCockpitCmd() *cobra.Command {
 				ctx = context.Background()
 			}
 
+			gymDir, err := resolveGymDir()
+			if err != nil {
+				return err
+			}
+
+			var activeExam *internalexam.Session
+			strictLocked := false
+			if s, err := internalexam.LoadActiveSession(gymDir); err == nil && s != nil {
+				activeExam = s
+				strictLocked = strings.EqualFold(s.Mode, internalexam.ModeStrict)
+			}
+
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
+			} else if activeExam != nil && activeExam.CurrentIndex >= 0 && activeExam.CurrentIndex < len(activeExam.Questions) {
+				name = activeExam.Questions[activeExam.CurrentIndex].Exercise
 			} else {
 				current, err := loadCurrentExercise()
 				if err != nil {
@@ -76,82 +172,120 @@ func newCockpitCmd() *cobra.Command {
 				_ = os.MkdirAll(workDir, 0o755)
 			}
 
-			gymDir, err := resolveGymDir()
-			if err != nil {
-				return err
-			}
-
 			backend := liveMCPBackend{}
 			exCtx, err := backend.ExerciseContext(ctx, ex.Metadata.Name)
 			if err != nil {
 				return err
 			}
 
-			var activeExam *internalexam.Session
-			strictLocked := false
-			if s, err := internalexam.LoadActiveSession(gymDir); err == nil && s != nil {
-				activeExam = s
-				strictLocked = strings.EqualFold(s.Mode, internalexam.ModeStrict)
+			term, err := startCockpitTerminal(ctx, ex, workDir, 80, 24)
+			if err != nil {
+				return fmt.Errorf("start embedded terminal: %w", err)
 			}
 
-			// Start embedded libghostty-vt terminal when compiled with `-tags ghostty`.
-			var term termemu.Terminal
+			ctrl := &cockpitController{
+				gymDir:   gymDir,
+				exercise: ex,
+				workDir:  workDir,
+				session:  activeExam,
+				term:     term,
+			}
+			defer ctrl.closeTerminal()
+
 			var bridge *termemu.Bridge
 			if termemu.Available() {
-				envMap, _, _ := collectExerciseEnv(ctx, ex)
-				envSlice := make([]string, 0, len(envMap))
-				for k, v := range envMap {
-					envSlice = append(envSlice, k+"="+v)
-				}
-				term, err = termemu.Start(termemu.Options{
-					Cols: 80,
-					Rows: 24,
-					Env:  envSlice,
-					Dir:  workDir,
-				})
-				if err != nil {
-					return fmt.Errorf("start embedded terminal: %w", err)
-				}
-				defer term.Close()
-
-				bridge, _ = termemu.StartBridge(gymDir, term.Snapshot)
+				bridge, _ = termemu.StartBridge(gymDir, ctrl.snapshot)
 				if bridge != nil {
 					defer bridge.Close()
 				}
 			}
 
-			ansFile := "answer.txt"
-			if ex.Spec.Answers != nil && strings.TrimSpace(ex.Spec.Answers.File) != "" {
-				ansFile = ex.Spec.Answers.File
-			}
-			ansPath := ansFile
-			if !filepath.IsAbs(ansPath) {
-				ansPath = filepath.Join(workDir, ansPath)
-			}
-			initialKV := readExistingKV(ansPath)
-
+			initialKV := readExistingKV(resolveAnswerPath(ex, workDir))
 			cfgFile, _ := config.Load(gymDir)
 			exePath, _ := os.Executable()
 
 			m := cockpit.NewModel(cockpit.Config{
-				Exercise:     ex,
-				Context:      exCtx,
-				WorkDir:      workDir,
-				ExamSession:  activeExam,
-				Terminal:     term,
-				InitialKV:    initialKV,
-				StrictLocked: strictLocked,
+				Exercise:      ex,
+				Context:       exCtx,
+				WorkDir:       workDir,
+				ExamSession:   activeExam,
+				Terminal:      term,
+				InitialKV:     initialKV,
+				StrictLocked:  strictLocked,
+				TargetSeconds: computeCockpitTargetSec(ex, activeExam),
 				SaveAnswers: func(values map[string]string) error {
-					if ex.Spec.Answers == nil {
+					curEx, curWorkDir, _ := ctrl.current()
+					if curEx == nil || curEx.Spec.Answers == nil {
 						return nil
 					}
-					return writeKVAnswers(ansPath, ex.Spec.Answers.Fields, values)
+					return writeKVAnswers(resolveAnswerPath(curEx, curWorkDir), curEx.Spec.Answers.Fields, values)
 				},
-				RunCheck: func(runCtx context.Context) (*mcpserver.CheckSummary, error) {
-					return backend.RunCheck(runCtx, ex.Metadata.Name)
+				RunCheck: func(runCtx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, error) {
+					curEx, _, curSess := ctrl.current()
+					if curEx == nil {
+						return nil, fmt.Errorf("no active exercise")
+					}
+					sum, err := backend.RunCheck(runCtx, curEx.Metadata.Name)
+					if err != nil || sum == nil {
+						return sum, err
+					}
+					targetSec := computeCockpitTargetSec(curEx, curSess)
+					var failed []string
+					for _, c := range sum.Checks {
+						if !c.Passed {
+							failed = append(failed, c.Name)
+						}
+					}
+					if sum.AllPassed {
+						recordTelemetryEvent(telemetry.Event{
+							Kind:            telemetry.EventCheckPass,
+							Exercise:        curEx.Metadata.Name,
+							Track:           curEx.Metadata.Track,
+							Objective:       curEx.Metadata.GXObjective,
+							Tags:            curEx.Spec.Tags,
+							DurationSeconds: elapsedSec,
+							TargetSeconds:   targetSec,
+						})
+						if progressPath, pErr := resolveProgressFile(); pErr == nil {
+							if pf, lErr := progress.Load(progressPath); lErr == nil {
+								st := pf.Exercises[curEx.Metadata.Name]
+								coachTierUsed := 0
+								if curCtx, cErr := backend.ExerciseContext(runCtx, curEx.Metadata.Name); cErr == nil && curCtx != nil {
+									coachTierUsed = curCtx.CoachTier
+								}
+								progress.RecordAttempt(pf, progress.AttemptRecord{
+									Exercise:        curEx.Metadata.Name,
+									CompletedAt:     nowUTC().Format(time.RFC3339),
+									DurationSeconds: elapsedSec,
+									HintsUsed:       st.HintsUsed,
+									CoachTierUsed:   coachTierUsed,
+									Passed:          true,
+									ChecksPassed:    sum.PassedCount,
+									ChecksTotal:     sum.TotalCount,
+								}, targetSec)
+								_ = progress.Save(progressPath, pf)
+							}
+						}
+					} else {
+						recordTelemetryEvent(telemetry.Event{
+							Kind:            telemetry.EventCheckFail,
+							Exercise:        curEx.Metadata.Name,
+							Track:           curEx.Metadata.Track,
+							Objective:       curEx.Metadata.GXObjective,
+							Tags:            curEx.Spec.Tags,
+							FailedChecks:    failed,
+							DurationSeconds: elapsedSec,
+							TargetSeconds:   targetSec,
+						})
+					}
+					return sum, nil
 				},
 				AskCoach: func(askCtx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error) {
-					curCtx, err := backend.ExerciseContext(askCtx, ex.Metadata.Name)
+					curEx, _, _ := ctrl.current()
+					if curEx == nil {
+						return "", 0, fmt.Errorf("no active exercise")
+					}
+					curCtx, err := backend.ExerciseContext(askCtx, curEx.Metadata.Name)
 					if err != nil {
 						return "", 0, err
 					}
@@ -162,13 +296,13 @@ func newCockpitCmd() *cobra.Command {
 					if escalate && tier < 4 {
 						tier++
 					}
-					_ = backend.RecordCoachTier(askCtx, ex.Metadata.Name, tier)
+					_ = backend.RecordCoachTier(askCtx, curEx.Metadata.Name, tier)
 					if !curCtx.Solved {
-						recordExerciseTelemetry(ex, telemetry.EventCoachUsed, nil, question, tier, 0)
+						recordExerciseTelemetry(curEx, telemetry.EventCoachUsed, nil, question, tier, 0)
 					}
 					curCtx.CoachTier = tier
 
-					sum, _ := backend.RunCheck(askCtx, ex.Metadata.Name)
+					sum, _ := backend.RunCheck(askCtx, curEx.Metadata.Name)
 					sysPrompt := agent.BuildSocraticSystemPrompt(curCtx, tier)
 					userPrompt := agent.BuildCoachUserPrompt(curCtx, sum, snap, question)
 
@@ -191,10 +325,85 @@ func newCockpitCmd() *cobra.Command {
 					})
 					return reply, tier, err
 				},
+				SwitchExamQuestion: func(swCtx context.Context, targetIdx int, cols, rows uint16) (*cockpit.QuestionPayload, error) {
+					sess, err := internalexam.LoadActiveSession(gymDir)
+					if err != nil {
+						return nil, fmt.Errorf("no active exam session")
+					}
+					nextEntry, nextWorkDir, err := activateExamQuestion(swCtx, gymDir, sess, targetIdx)
+					if err != nil {
+						return nil, err
+					}
+					nextCtx, err := backend.ExerciseContext(swCtx, nextEntry.Exercise.Metadata.Name)
+					if err != nil {
+						return nil, err
+					}
+					nextTerm, err := startCockpitTerminal(swCtx, nextEntry.Exercise, nextWorkDir, cols, rows)
+					if err != nil {
+						return nil, fmt.Errorf("restart embedded terminal: %w", err)
+					}
+
+					ctrl.mu.Lock()
+					oldTerm := ctrl.term
+					ctrl.exercise = nextEntry.Exercise
+					ctrl.workDir = nextWorkDir
+					ctrl.session = sess
+					ctrl.term = nextTerm
+					ctrl.mu.Unlock()
+					if oldTerm != nil {
+						oldTerm.Close()
+					}
+
+					return &cockpit.QuestionPayload{
+						Exercise:      nextEntry.Exercise,
+						Context:       nextCtx,
+						WorkDir:       nextWorkDir,
+						ExamSession:   sess,
+						Terminal:      nextTerm,
+						InitialKV:     readExistingKV(resolveAnswerPath(nextEntry.Exercise, nextWorkDir)),
+						TargetSeconds: computeCockpitTargetSec(nextEntry.Exercise, sess),
+					}, nil
+				},
+				ToggleExamFlag: func(targetIdx int) (*internalexam.Session, string, error) {
+					sess, err := internalexam.LoadActiveSession(gymDir)
+					if err != nil {
+						return nil, "", fmt.Errorf("no active exam session")
+					}
+					if targetIdx < 0 || targetIdx >= len(sess.Questions) {
+						return nil, "", fmt.Errorf("question %d out of range", targetIdx+1)
+					}
+					sess.Questions[targetIdx].Flagged = !sess.Questions[targetIdx].Flagged
+					if err := internalexam.SaveSession(gymDir, sess); err != nil {
+						return nil, "", err
+					}
+					ctrl.mu.Lock()
+					ctrl.session = sess
+					ctrl.mu.Unlock()
+					state := "unflagged"
+					if sess.Questions[targetIdx].Flagged {
+						state = "flagged ★"
+					}
+					return sess, fmt.Sprintf("Q%d (%s) %s", sess.Questions[targetIdx].Index, sess.Questions[targetIdx].Exercise, state), nil
+				},
+				SubmitExam: func(subCtx context.Context) (*internalexam.Session, string, error) {
+					sess, scorecard, reportPath, err := submitActiveExam(subCtx, gymDir)
+					if err != nil {
+						return nil, "", err
+					}
+					ctrl.mu.Lock()
+					ctrl.session = sess
+					ctrl.mu.Unlock()
+					return sess, scorecard + fmt.Sprintf("\nSaved: %s\n", reportPath), nil
+				},
 			})
 
 			p := tea.NewProgram(m)
 			_, err = p.Run()
+			// Accrue final active time if user quits cockpit mid-exam.
+			if sess, sErr := internalexam.LoadActiveSession(gymDir); sErr == nil && sess != nil {
+				sess.AccrueCurrentTime(nowUTC())
+				_ = internalexam.SaveSession(gymDir, sess)
+			}
 			return err
 		},
 	}

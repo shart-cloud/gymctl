@@ -77,6 +77,92 @@ func Record(gymDir string, ev Event) error {
 	return Save(gymDir, f)
 }
 
+// SeedBaseline replaces any previous baseline events matching (track, source)
+// and records the supplied baseline ratings into ~/.gym/telemetry.yaml.
+func SeedBaseline(gymDir, track, source string, entries []BaselineEntry) error {
+	f, err := Load(gymDir)
+	if err != nil {
+		return err
+	}
+	track = strings.ToLower(strings.TrimSpace(track))
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "manual-baseline"
+	}
+
+	filtered := make([]Event, 0, len(f.Events)+len(entries))
+	for _, ev := range f.Events {
+		if ev.Kind == EventBaseline && strings.EqualFold(ev.Track, track) && strings.EqualFold(ev.Source, source) {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, entry := range entries {
+		maxR := entry.MaxRating
+		if maxR <= 0 {
+			maxR = 5
+		}
+		rating := entry.Rating
+		if rating < 0 {
+			rating = 0
+		}
+		if rating > maxR {
+			rating = maxR
+		}
+		tags := make([]string, 0, len(entry.Tags)+1)
+		for _, t := range entry.Tags {
+			if clean := strings.ToLower(strings.TrimSpace(t)); clean != "" {
+				tags = append(tags, clean)
+			}
+		}
+		if len(tags) == 0 && strings.TrimSpace(entry.Topic) != "" && strings.TrimSpace(entry.Domain) == "" && strings.TrimSpace(entry.Objective) == "" {
+			tags = append(tags, strings.ToLower(strings.TrimSpace(entry.Topic)))
+		}
+		filtered = append(filtered, Event{
+			Timestamp: now,
+			Kind:      EventBaseline,
+			Track:     track,
+			Domain:    strings.TrimSpace(entry.Domain),
+			Objective: strings.TrimSpace(entry.Objective),
+			Tags:      tags,
+			Source:    source,
+			Rating:    rating,
+			MaxRating: maxR,
+			Note:      strings.TrimSpace(entry.Note),
+		})
+	}
+	f.Events = filtered
+	return Save(gymDir, f)
+}
+
+// ClearBaseline removes baseline events matching track (and optionally source).
+func ClearBaseline(gymDir, track, source string) (int, error) {
+	f, err := Load(gymDir)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	kept := make([]Event, 0, len(f.Events))
+	for _, ev := range f.Events {
+		if ev.Kind == EventBaseline &&
+			(track == "" || strings.EqualFold(ev.Track, track)) &&
+			(source == "" || strings.EqualFold(ev.Source, source)) {
+			removed++
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	f.Events = kept
+	if removed > 0 {
+		if err := Save(gymDir, f); err != nil {
+			return 0, err
+		}
+	}
+	return removed, nil
+}
+
 // BuildProfile aggregates events into strong, developing, and weak topics so
 // learners and agents know exactly what belongs on an exam cheat sheet.
 func BuildProfile(events []Event, trackFilter string) *Profile {
@@ -90,8 +176,13 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 		hints        int
 		coach        int
 		slowCount    int
+		basePos      float64
+		baseNeg      float64
+		baseline     string
 		durSum       int64
+		targetSum    int64
 		durCount     int
+		targetCount  int
 		failedChecks map[string]int
 		coachQs      []string
 		exercises    map[string]bool
@@ -163,8 +254,12 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 			if ev.DurationSeconds > 0 {
 				b.durSum += ev.DurationSeconds
 				b.durCount++
-				if ev.TargetSeconds > 0 && ev.DurationSeconds > ev.TargetSeconds {
-					b.slowCount++
+				if ev.TargetSeconds > 0 {
+					b.targetSum += ev.TargetSeconds
+					b.targetCount++
+					if ev.DurationSeconds > ev.TargetSeconds {
+						b.slowCount++
+					}
 				}
 			}
 			switch ev.Kind {
@@ -184,6 +279,22 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 				if note := strings.TrimSpace(ev.Note); note != "" && len(b.coachQs) < 5 {
 					b.coachQs = append(b.coachQs, note)
 				}
+			case EventBaseline:
+				maxR := ev.MaxRating
+				if maxR <= 0 {
+					maxR = 5
+				}
+				r := float64(ev.Rating) / float64(maxR)
+				if r < 0 {
+					r = 0
+				}
+				if r > 1 {
+					r = 1
+				}
+				const baselineWeight = 3.0
+				b.basePos += r * baselineWeight
+				b.baseNeg += (1.0 - r) * baselineWeight
+				b.baseline = fmt.Sprintf("%d/%d", ev.Rating, maxR)
 			}
 		}
 	}
@@ -194,10 +305,10 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 	}
 
 	for _, b := range buckets {
-		score := computeTopicScore(b.passes, b.fails, b.hints, b.coach, b.slowCount)
+		score := computeTopicScore(b.passes, b.fails, b.hints, b.coach, b.slowCount, b.basePos, b.baseNeg)
 		strength := "developing"
 		switch {
-		case score >= 80 && b.passes > 0:
+		case score >= 80 && (b.passes > 0 || b.basePos >= 2.3):
 			strength = "strong"
 		case score < 55:
 			strength = "weak"
@@ -206,6 +317,10 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 		var avgSec int64
 		if b.durCount > 0 {
 			avgSec = b.durSum / int64(b.durCount)
+		}
+		var avgTarget int64
+		if b.targetCount > 0 {
+			avgTarget = b.targetSum / int64(b.targetCount)
 		}
 
 		stat := TopicStats{
@@ -217,10 +332,17 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 			Fails:          b.fails,
 			HintsUsed:      b.hints,
 			CoachTurns:     b.coach,
+			SlowCount:      b.slowCount,
 			AvgSeconds:     avgSec,
+			TargetSeconds:  avgTarget,
+			Baseline:       b.baseline,
 			FailedChecks:   topKeys(b.failedChecks, 5),
 			CoachQuestions: b.coachQs,
 			Exercises:      sortedBoolKeys(b.exercises),
+		}
+
+		if b.slowCount > 0 || (avgTarget > 0 && avgSec > avgTarget) {
+			profile.SlowTopics = append(profile.SlowTopics, stat)
 		}
 
 		switch strength {
@@ -253,6 +375,12 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 		}
 		return profile.StrongTopics[i].Topic < profile.StrongTopics[j].Topic
 	})
+	sort.Slice(profile.SlowTopics, func(i, j int) bool {
+		if profile.SlowTopics[i].SlowCount != profile.SlowTopics[j].SlowCount {
+			return profile.SlowTopics[i].SlowCount > profile.SlowTopics[j].SlowCount
+		}
+		return profile.SlowTopics[i].AvgSeconds > profile.SlowTopics[j].AvgSeconds
+	})
 
 	profile.TopFailedChecks = topKeys(globalFailedChecks, 8)
 	if len(recentCoach) > 8 {
@@ -262,9 +390,9 @@ func BuildProfile(events []Event, trackFilter string) *Profile {
 	return profile
 }
 
-func computeTopicScore(passes, fails, hints, coach, slow int) int {
-	pos := float64(passes) * 1.0
-	neg := float64(fails)*1.1 + float64(hints)*0.55 + float64(coach)*0.45 + float64(slow)*0.35
+func computeTopicScore(passes, fails, hints, coach, slow int, basePos, baseNeg float64) int {
+	pos := float64(passes)*1.0 + basePos
+	neg := float64(fails)*1.1 + float64(hints)*0.55 + float64(coach)*0.45 + float64(slow)*0.35 + baseNeg
 	total := pos + neg
 	if total == 0 {
 		return 50

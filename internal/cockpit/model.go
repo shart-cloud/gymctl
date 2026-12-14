@@ -3,6 +3,7 @@ package cockpit
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ const (
 	TabAnswers
 	TabChecks
 	TabCoach
+	TabExam
 )
 
 type InputMode int
@@ -29,21 +31,37 @@ type InputMode int
 const (
 	ModeTerminal InputMode = iota // Typing directly into embedded libghostty-vt PTY
 	ModeNormal                    // Vim control & scrollback mode (Ctrl+\ or Ctrl+Space)
-	ModeCommand                   // Vim `:` command bar (:brief, :answers, :check, :coach, :zen, :q)
+	ModeCommand                   // Vim `:` command bar (:brief, :answers, :check, :coach, :zen, :next, :prev, :goto, :flag, :status, :submit, :q)
 	ModePanel                     // Typing inside Answers form or Coach input (Esc -> Normal)
 )
 
+// QuestionPayload carries refreshed exercise, workspace, and terminal state
+// when hot-swapping questions inside an active exam cockpit.
+type QuestionPayload struct {
+	Exercise      *scenario.Exercise
+	Context       *mcpserver.ExerciseContext
+	WorkDir       string
+	ExamSession   *internalexam.Session
+	Terminal      termemu.Terminal
+	InitialKV     map[string]string
+	TargetSeconds int64
+}
+
 type Config struct {
-	Exercise     *scenario.Exercise
-	Context      *mcpserver.ExerciseContext
-	WorkDir      string
-	ExamSession  *internalexam.Session
-	Terminal     termemu.Terminal // nil when built without -tags ghostty
-	InitialKV    map[string]string
-	StrictLocked bool
-	SaveAnswers  func(values map[string]string) error
-	RunCheck     func(ctx context.Context) (*mcpserver.CheckSummary, error)
-	AskCoach     func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error)
+	Exercise           *scenario.Exercise
+	Context            *mcpserver.ExerciseContext
+	WorkDir            string
+	ExamSession        *internalexam.Session
+	Terminal           termemu.Terminal // nil when built without -tags ghostty
+	InitialKV          map[string]string
+	StrictLocked       bool
+	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
+	SaveAnswers        func(values map[string]string) error
+	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, error)
+	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error)
+	SwitchExamQuestion func(ctx context.Context, targetIndex int, cols, rows uint16) (*QuestionPayload, error)
+	ToggleExamFlag     func(targetIndex int) (*internalexam.Session, string, error)
+	SubmitExam         func(ctx context.Context) (*internalexam.Session, string, error)
 }
 
 type tickMsg struct{}
@@ -56,20 +74,31 @@ type coachReplyMsg struct {
 	tier  int
 	err   error
 }
+type examSwitchMsg struct {
+	payload *QuestionPayload
+	err     error
+}
+type examSubmitMsg struct {
+	session   *internalexam.Session
+	scorecard string
+	err       error
+}
 
 type Model struct {
-	cfg          Config
-	width        int
-	height       int
-	mode         InputMode
-	drawerOpen   bool
-	activeTab    Tab
-	startTime    time.Time
-	statusNotice string
-	cmdInput     string
+	cfg               Config
+	width             int
+	height            int
+	mode              InputMode
+	drawerOpen        bool
+	activeTab         Tab
+	startTime         time.Time
+	questionStartTime time.Time
+	statusNotice      string
+	cmdInput          string
 
-	// Brief scrolling
+	// Brief / Exam panel scrolling
 	briefScroll int
+	examScroll  int
 
 	// Inline answer form state
 	answerFields []scenario.AnswerField
@@ -86,41 +115,60 @@ type Model struct {
 	coachInput   string
 	coachHistory []string
 	coachRunning bool
+
+	// Exam hot-swap & submission state
+	examSwitching  bool
+	examSubmitting bool
+	examScorecard  string
 }
 
 func NewModel(cfg Config) Model {
+	now := time.Now()
+	initialMode := ModeNormal
+	if cfg.Terminal != nil {
+		initialMode = ModeTerminal
+	}
+	m := Model{
+		cfg:               cfg,
+		mode:              initialMode,
+		drawerOpen:        true,
+		activeTab:         TabBrief,
+		startTime:         now,
+		questionStartTime: now,
+	}
+	m.loadExerciseState(cfg.Exercise, cfg.Context, cfg.InitialKV)
+	return m
+}
+
+func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.ExerciseContext, initialKV map[string]string) {
 	var fields []scenario.AnswerField
-	if cfg.Exercise != nil && cfg.Exercise.Spec.Answers != nil {
-		for _, f := range cfg.Exercise.Spec.Answers.Fields {
+	if ex != nil && ex.Spec.Answers != nil {
+		for _, f := range ex.Spec.Answers.Fields {
 			if f.Type != "file_sha256" {
 				fields = append(fields, f)
 			}
 		}
 	}
 	vals := map[string]string{}
-	for k, v := range cfg.InitialKV {
+	for k, v := range initialKV {
 		vals[k] = v
 	}
 	tier := 1
-	if cfg.Context != nil && cfg.Context.CoachTier > 0 {
-		tier = cfg.Context.CoachTier
+	if exCtx != nil && exCtx.CoachTier > 0 {
+		tier = exCtx.CoachTier
 	}
-
-	initialMode := ModeNormal
-	if cfg.Terminal != nil {
-		initialMode = ModeTerminal
-	}
-
-	return Model{
-		cfg:          cfg,
-		mode:         initialMode,
-		drawerOpen:   true,
-		activeTab:    TabBrief,
-		startTime:    time.Now(),
-		answerFields: fields,
-		answerValues: vals,
-		coachTier:    tier,
-	}
+	m.answerFields = fields
+	m.answerValues = vals
+	m.answerCursor = 0
+	m.briefScroll = 0
+	m.checkSummary = nil
+	m.checkErr = nil
+	m.checkRunning = false
+	m.coachTier = tier
+	m.coachInput = ""
+	m.coachHistory = nil
+	m.coachRunning = false
+	m.questionStartTime = time.Now()
 }
 
 func tickCmd() tea.Cmd {
@@ -163,12 +211,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.briefScroll > 0 {
 					m.briefScroll = max(0, m.briefScroll-3)
 				}
+			} else if overLeft && m.activeTab == TabExam {
+				if m.examScroll > 0 {
+					m.examScroll = max(0, m.examScroll-3)
+				}
 			} else if m.cfg.Terminal != nil {
 				_ = m.cfg.Terminal.ScrollDelta(-3)
 			}
 		case tea.MouseWheelDown:
 			if overLeft && m.activeTab == TabBrief {
 				m.briefScroll += 3
+			} else if overLeft && m.activeTab == TabExam {
+				m.examScroll += 3
 			} else if m.cfg.Terminal != nil {
 				_ = m.cfg.Terminal.ScrollDelta(3)
 			}
@@ -197,6 +251,63 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.coachTier = msg.tier
 			}
 			m.coachHistory = append(m.coachHistory, fmt.Sprintf("coach (L%d): %s", m.coachTier, strings.TrimSpace(msg.reply)))
+		}
+		return m, nil
+
+	case examSwitchMsg:
+		m.examSwitching = false
+		if msg.err != nil {
+			m.statusNotice = "exam switch error: " + msg.err.Error()
+			return m, nil
+		}
+		if msg.payload != nil {
+			m.cfg.Exercise = msg.payload.Exercise
+			m.cfg.Context = msg.payload.Context
+			m.cfg.WorkDir = msg.payload.WorkDir
+			m.cfg.ExamSession = msg.payload.ExamSession
+			if msg.payload.Terminal != nil {
+				m.cfg.Terminal = msg.payload.Terminal
+			}
+			if msg.payload.TargetSeconds > 0 {
+				m.cfg.TargetSeconds = msg.payload.TargetSeconds
+			}
+			m.loadExerciseState(msg.payload.Exercise, msg.payload.Context, msg.payload.InitialKV)
+			m.activeTab = TabBrief
+			m.syncTermSize()
+			if m.cfg.ExamSession != nil {
+				q := m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex]
+				m.statusNotice = fmt.Sprintf("Switched to Q%d/%d: %s", q.Index, len(m.cfg.ExamSession.Questions), q.Exercise)
+			}
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+		}
+		return m, nil
+
+	case examSubmitMsg:
+		m.examSubmitting = false
+		if msg.err != nil {
+			m.statusNotice = "exam submit error: " + msg.err.Error()
+			return m, nil
+		}
+		if msg.session != nil {
+			m.cfg.ExamSession = msg.session
+		}
+		m.cfg.StrictLocked = false
+		m.examScorecard = msg.scorecard
+		m.examScroll = 0
+		m.drawerOpen = true
+		m.activeTab = TabExam
+		m.mode = ModeNormal
+		m.syncTermSize()
+		if msg.session != nil {
+			verdict := "FAIL"
+			if msg.session.Passed {
+				verdict = "PASS"
+			}
+			m.statusNotice = fmt.Sprintf("Exam submitted: %s (%d%%) — coach unlocked!", verdict, msg.session.TotalScorePercent)
+		} else {
+			m.statusNotice = "Exam submitted — coach unlocked!"
 		}
 		return m, nil
 
@@ -393,15 +504,43 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "[":
 		if m.drawerOpen && m.activeTab == TabBrief && m.briefScroll > 0 {
 			m.briefScroll = max(0, m.briefScroll-5)
+		} else if m.drawerOpen && m.activeTab == TabExam && m.examScroll > 0 {
+			m.examScroll = max(0, m.examScroll-5)
 		}
 		return m, nil
 	case "]":
 		if m.drawerOpen && m.activeTab == TabBrief {
 			m.briefScroll += 5
+		} else if m.drawerOpen && m.activeTab == TabExam {
+			m.examScroll += 5
+		}
+		return m, nil
+	case ">":
+		if m.hasActiveExam() {
+			return m.triggerExamStep(+1)
+		}
+		return m, nil
+	case "<":
+		if m.hasActiveExam() {
+			return m.triggerExamStep(-1)
+		}
+		return m, nil
+	case "f":
+		if m.hasActiveExam() {
+			return m.toggleExamFlag(m.cfg.ExamSession.CurrentIndex)
+		}
+		return m, nil
+	case "e":
+		if m.cfg.ExamSession != nil || m.examScorecard != "" {
+			return m.openTab(TabExam, ModeNormal)
 		}
 		return m, nil
 	case "?":
-		m.statusNotice = ":brief :answers :check :coach :zen :split :top :bottom :q  |  k/j Ctrl+U/D g/G scroll"
+		if m.hasActiveExam() {
+			m.statusNotice = ":next :prev :goto <n> :flag :status :submit! :brief :answers :check :zen :q  |  </> nav  f flag"
+		} else {
+			m.statusNotice = ":brief :answers :check :coach :zen :split :top :bottom :q  |  k/j Ctrl+U/D g/G scroll"
+		}
 		return m, nil
 	}
 	return m, nil
@@ -525,15 +664,185 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "next", "n":
+		m.mode = ModeNormal
+		return m.triggerExamStep(+1)
+
+	case "prev", "previous", "p":
+		m.mode = ModeNormal
+		return m.triggerExamStep(-1)
+
+	case "goto", "go":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session (start with `gymctl exam start <exam-id> --cockpit`)"
+			return m, nil
+		}
+		if rest == "" {
+			m.statusNotice = fmt.Sprintf("Usage: :goto <1..%d>", len(m.cfg.ExamSession.Questions))
+			return m, nil
+		}
+		n, err := strconv.Atoi(rest)
+		if err != nil || n < 1 || n > len(m.cfg.ExamSession.Questions) {
+			m.statusNotice = fmt.Sprintf("Invalid question %q (1..%d)", rest, len(m.cfg.ExamSession.Questions))
+			return m, nil
+		}
+		return m.triggerExamSwitch(n - 1)
+
+	case "flag", "f":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session"
+			return m, nil
+		}
+		idx := m.cfg.ExamSession.CurrentIndex
+		if rest != "" {
+			n, err := strconv.Atoi(rest)
+			if err != nil || n < 1 || n > len(m.cfg.ExamSession.Questions) {
+				m.statusNotice = fmt.Sprintf("Invalid question %q (1..%d)", rest, len(m.cfg.ExamSession.Questions))
+				return m, nil
+			}
+			idx = n - 1
+		}
+		return m.toggleExamFlag(idx)
+
+	case "status", "exam", "e":
+		if m.cfg.ExamSession == nil && m.examScorecard == "" {
+			m.mode = ModeNormal
+			m.statusNotice = "No exam session active"
+			return m, nil
+		}
+		return m.openTab(TabExam, ModeNormal)
+
+	case "submit":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session to submit"
+			return m, nil
+		}
+		m.statusNotice = fmt.Sprintf("Confirm grading all %d questions: type :submit! to finish exam", len(m.cfg.ExamSession.Questions))
+		return m, nil
+
+	case "submit!":
+		m.mode = ModeNormal
+		return m.triggerExamSubmit()
+
 	case "help", "h":
 		m.mode = ModeNormal
-		m.statusNotice = "Commands: :brief :answers :check :coach [q] :zen :split :top :bottom :q"
+		if m.hasActiveExam() {
+			m.statusNotice = "Commands: :next :prev :goto <n> :flag [n] :status :submit! :brief :answers :check :zen :top :bottom :q"
+		} else {
+			m.statusNotice = "Commands: :brief :answers :check :coach [q] :zen :split :top :bottom :q"
+		}
 		return m, nil
 
 	default:
 		m.mode = ModeNormal
 		m.statusNotice = fmt.Sprintf("Unknown command :%s (try :help)", verb)
 		return m, nil
+	}
+}
+
+func (m Model) hasActiveExam() bool {
+	return m.cfg.ExamSession != nil &&
+		m.cfg.ExamSession.Status == internalexam.StatusActive &&
+		len(m.cfg.ExamSession.Questions) > 0
+}
+
+func (m Model) currentQuestionElapsedSec() int64 {
+	since := int64(time.Since(m.questionStartTime).Seconds())
+	if since < 0 {
+		since = 0
+	}
+	if m.hasActiveExam() && m.cfg.ExamSession.CurrentIndex >= 0 && m.cfg.ExamSession.CurrentIndex < len(m.cfg.ExamSession.Questions) {
+		return m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex].ActiveSeconds + since
+	}
+	return since
+}
+
+func (m Model) effectiveTargetSec() int64 {
+	if m.cfg.TargetSeconds > 0 {
+		return m.cfg.TargetSeconds
+	}
+	if m.hasActiveExam() && m.cfg.ExamSession.DurationMinutes > 0 && len(m.cfg.ExamSession.Questions) > 0 {
+		return int64(m.cfg.ExamSession.DurationMinutes*60) / int64(len(m.cfg.ExamSession.Questions))
+	}
+	return 0
+}
+
+func (m Model) triggerExamStep(delta int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	n := len(m.cfg.ExamSession.Questions)
+	target := (m.cfg.ExamSession.CurrentIndex + delta + n) % n
+	return m.triggerExamSwitch(target)
+}
+
+func (m Model) triggerExamSwitch(targetIdx int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	if m.cfg.SwitchExamQuestion == nil {
+		m.statusNotice = "Exam hot-swap unavailable in this view"
+		return m, nil
+	}
+	if m.examSwitching || m.examSubmitting {
+		return m, nil
+	}
+	if targetIdx < 0 || targetIdx >= len(m.cfg.ExamSession.Questions) {
+		return m, nil
+	}
+	// Save any unsaved inline answers before leaving this question.
+	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
+		_ = m.cfg.SaveAnswers(m.answerValues)
+	}
+	m.examSwitching = true
+	m.statusNotice = fmt.Sprintf("Switching to Q%d/%d...", targetIdx+1, len(m.cfg.ExamSession.Questions))
+	switchFn := m.cfg.SwitchExamQuestion
+	cols, rows := m.termDimensions()
+	return m, func() tea.Msg {
+		payload, err := switchFn(context.Background(), targetIdx, cols, rows)
+		return examSwitchMsg{payload: payload, err: err}
+	}
+}
+
+func (m Model) toggleExamFlag(targetIdx int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() || m.cfg.ToggleExamFlag == nil {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	sess, notice, err := m.cfg.ToggleExamFlag(targetIdx)
+	if err != nil {
+		m.statusNotice = "flag error: " + err.Error()
+		return m, nil
+	}
+	if sess != nil {
+		m.cfg.ExamSession = sess
+	}
+	m.statusNotice = notice
+	return m, nil
+}
+
+func (m Model) triggerExamSubmit() (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() || m.cfg.SubmitExam == nil {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	if m.examSubmitting || m.examSwitching {
+		return m, nil
+	}
+	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
+		_ = m.cfg.SaveAnswers(m.answerValues)
+	}
+	m.examSubmitting = true
+	m.statusNotice = fmt.Sprintf("Grading all %d exam questions...", len(m.cfg.ExamSession.Questions))
+	submitFn := m.cfg.SubmitExam
+	return m, func() tea.Msg {
+		sess, card, err := submitFn(context.Background())
+		return examSubmitMsg{session: sess, scorecard: card, err: err}
 	}
 }
 
@@ -544,8 +853,9 @@ func (m Model) triggerCheck() tea.Cmd {
 	m.checkRunning = true
 	m.statusNotice = "Running checks..."
 	fn := m.cfg.RunCheck
+	elapsed := m.currentQuestionElapsedSec()
 	return func() tea.Msg {
-		sum, err := fn(context.Background())
+		sum, err := fn(context.Background(), elapsed)
 		return checkResultMsg{summary: sum, err: err}
 	}
 }
@@ -596,6 +906,16 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case "down", "j":
 			m.briefScroll++
+		}
+
+	case TabExam:
+		switch key {
+		case "up", "k":
+			if m.examScroll > 0 {
+				m.examScroll--
+			}
+		case "down", "j":
+			m.examScroll++
 		}
 
 	case TabAnswers:
@@ -794,19 +1114,25 @@ func (m Model) renderHeader(width int) string {
 	if m.cfg.Exercise != nil {
 		title = m.cfg.Exercise.Metadata.Name
 	}
-	clock := fmt.Sprintf("elapsed %s", time.Since(m.startTime).Truncate(time.Second))
-	if m.cfg.ExamSession != nil {
+
+	elapsedSec := m.currentQuestionElapsedSec()
+	targetSec := m.effectiveTargetSec()
+	paceBadge := formatPaceBadge(elapsedSec, targetSec)
+
+	clock := paceBadge
+	if m.hasActiveExam() {
 		q := m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex]
 		flag := ""
 		if q.Flagged {
 			flag = " ★"
 		}
-		clock = fmt.Sprintf("EXAM %s · Q%d/%d%s · %s left",
+		clock = fmt.Sprintf("EXAM %s · Q%d/%d%s · %s left  |  %s",
 			strings.ToUpper(m.cfg.ExamSession.ExamID),
 			q.Index,
 			len(m.cfg.ExamSession.Questions),
 			flag,
 			m.cfg.ExamSession.Remaining(time.Now().UTC()),
+			paceBadge,
 		)
 	}
 	checkBadge := ""
@@ -826,6 +1152,29 @@ func (m Model) renderHeader(width int) string {
 		Render(bar)
 }
 
+func formatMMSS(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	return fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+}
+
+func formatPaceBadge(elapsedSec, targetSec int64) string {
+	if targetSec <= 0 {
+		return fmt.Sprintf("elapsed %s", formatMMSS(elapsedSec))
+	}
+	ratio := float64(elapsedSec) / float64(targetSec)
+	label := fmt.Sprintf("pace %s/%s", formatMMSS(elapsedSec), formatMMSS(targetSec))
+	switch {
+	case ratio > 1.0:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(lipgloss.Color("160")).Render(" OVER " + formatMMSS(elapsedSec) + "/" + formatMMSS(targetSec) + " ")
+	case ratio >= 0.75:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("226")).Render(label)
+	default:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("120")).Render(label)
+	}
+}
+
 func (m Model) renderLeftPanel(innerW, innerH int) string {
 	tabLabels := []struct {
 		t    Tab
@@ -835,6 +1184,12 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		{TabAnswers, "Answers"},
 		{TabChecks, "Checks"},
 		{TabCoach, "Coach"},
+	}
+	if m.cfg.ExamSession != nil || m.examScorecard != "" {
+		tabLabels = append(tabLabels, struct {
+			t    Tab
+			name string
+		}{TabExam, "Exam"})
 	}
 	var tabs []string
 	for _, tl := range tabLabels {
@@ -848,6 +1203,59 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 
 	var body string
 	switch m.activeTab {
+	case TabExam:
+		var raw string
+		if m.examScorecard != "" {
+			raw = m.examScorecard
+		} else if m.cfg.ExamSession != nil {
+			var b strings.Builder
+			s := m.cfg.ExamSession
+			flagged := 0
+			visited := 0
+			for _, q := range s.Questions {
+				if q.Flagged {
+					flagged++
+				}
+				if q.Visited {
+					visited++
+				}
+			}
+			fmt.Fprintf(&b, "%s (%s mode)\n", s.ExamName, s.Mode)
+			fmt.Fprintf(&b, "Visited: %d/%d · Flagged: %d · Pace target: %s/Q\n",
+				visited, len(s.Questions), flagged, formatMMSS(m.effectiveTargetSec()))
+			b.WriteString("Commands: :next :prev :goto <n> :flag [n] :submit!\n\n")
+			for i, q := range s.Questions {
+				cur := " "
+				if i == s.CurrentIndex {
+					cur = "▸"
+				}
+				vis := "○"
+				if q.Visited {
+					vis = "●"
+				}
+				flg := " "
+				if q.Flagged {
+					flg = "★"
+				}
+				sec := q.ActiveSeconds
+				if i == s.CurrentIndex && s.Status == internalexam.StatusActive {
+					sec = m.currentQuestionElapsedSec()
+				}
+				fmt.Fprintf(&b, "%s Q%-2d %s %s %-24s %s\n",
+					cur, q.Index, vis, flg, trimRunes(q.Exercise, 24), formatMMSS(sec))
+			}
+			raw = b.String()
+		} else {
+			raw = "No exam session active."
+		}
+		lines := wrapLines(raw, innerW)
+		start := m.examScroll
+		if start >= len(lines) {
+			start = max(0, len(lines)-1)
+		}
+		end := min(len(lines), start+max(4, innerH-3))
+		body = strings.Join(lines[start:end], "\n")
+
 	case TabBrief:
 		var b strings.Builder
 		if m.cfg.Context != nil {
@@ -959,7 +1367,11 @@ func (m Model) renderFooter(width int) string {
 		help = "Ctrl+\\ / Ctrl+Space Normal+Scroll  ·  Wheel / Shift+PgUp/Dn Scroll  ·  Ctrl+Q Quit"
 	case ModeNormal:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(" [NORMAL] ")
-		help = ":cmd (:brief :answers :check :coach :zen :q)  ·  k/j Ctrl+U/D g/G Scroll  ·  z Zen  ·  i Terminal"
+		if m.hasActiveExam() {
+			help = ":next :prev :goto :flag :status :submit! :brief :answers :zen :q  ·  </> Nav  ·  f Flag  ·  i Term"
+		} else {
+			help = ":cmd (:brief :answers :check :coach :zen :q)  ·  k/j Ctrl+U/D g/G Scroll  ·  z Zen  ·  i Terminal"
+		}
 	case ModePanel:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Render(" [PANEL] ")
 		help = "Esc Normal  ·  Ctrl+\\ Normal  ·  Ctrl+K Check  ·  Ctrl+Q Quit"
@@ -970,6 +1382,16 @@ func (m Model) renderFooter(width int) string {
 		notice = "  |  " + m.statusNotice
 	}
 	return modeBadge + lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Render(help+notice)
+}
+
+func trimRunes(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 1 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-1] + "…"
 }
 
 func wrapLines(text string, width int) []string {

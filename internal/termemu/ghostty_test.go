@@ -42,7 +42,7 @@ func TestGhosttyStartAndSnapshot(t *testing.T) {
 	}
 
 	// Generate enough output to create scrollback, then verify ScrollDelta/Top/Bottom.
-	_, _ = term.WriteInput([]byte("seq 1 40; echo SCROLL_END\n"))
+	_, _ = term.WriteInput([]byte("seq 1 40; printf 'SCROLL_%s\\n' END\n"))
 	deadline = time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		snap, err = term.Snapshot(100)

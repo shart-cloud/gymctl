@@ -12,6 +12,7 @@ const (
 	EventQuizFail  EventKind = "quiz_fail"
 	EventExamPass  EventKind = "exam_pass"
 	EventExamFail  EventKind = "exam_fail"
+	EventBaseline  EventKind = "baseline"
 )
 
 // File persists append-only local learning telemetry at ~/.gym/telemetry.yaml.
@@ -35,6 +36,21 @@ type Event struct {
 	DurationSeconds int64     `yaml:"durationSeconds,omitempty" json:"durationSeconds,omitempty"`
 	TargetSeconds   int64     `yaml:"targetSeconds,omitempty" json:"targetSeconds,omitempty"`
 	Tier            int       `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Source          string    `yaml:"source,omitempty" json:"source,omitempty"`
+	Rating          int       `yaml:"rating,omitempty" json:"rating,omitempty"`
+	MaxRating       int       `yaml:"maxRating,omitempty" json:"maxRating,omitempty"`
+}
+
+// BaselineEntry defines one topic/domain prior imported from an external score
+// report (for example, GIAC star ratings) or self-assessment.
+type BaselineEntry struct {
+	Topic     string   `yaml:"topic" json:"topic"`
+	Domain    string   `yaml:"domain,omitempty" json:"domain,omitempty"`
+	Tags      []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Objective string   `yaml:"objective,omitempty" json:"objective,omitempty"`
+	Rating    int      `yaml:"rating" json:"rating"`
+	MaxRating int      `yaml:"maxRating,omitempty" json:"maxRating,omitempty"`
+	Note      string   `yaml:"note,omitempty" json:"note,omitempty"`
 }
 
 // TopicStats summarizes observed performance on one technical topic or objective.
@@ -47,7 +63,10 @@ type TopicStats struct {
 	Fails          int      `json:"fails"`
 	HintsUsed      int      `json:"hintsUsed"`
 	CoachTurns     int      `json:"coachTurns"`
+	SlowCount      int      `json:"slowCount,omitempty"`
 	AvgSeconds     int64    `json:"avgSeconds,omitempty"`
+	TargetSeconds  int64    `json:"targetSeconds,omitempty"`
+	Baseline       string   `json:"baseline,omitempty"`
 	FailedChecks   []string `json:"failedChecks,omitempty"`
 	CoachQuestions []string `json:"coachQuestions,omitempty"`
 	Exercises      []string `json:"exercises,omitempty"`
@@ -61,6 +80,7 @@ type Profile struct {
 	WeakTopics        []TopicStats `json:"weakTopics"`
 	DevelopingTopics  []TopicStats `json:"developingTopics"`
 	StrongTopics      []TopicStats `json:"strongTopics"`
+	SlowTopics        []TopicStats `json:"slowTopics,omitempty"`
 	TopFailedChecks   []string     `json:"topFailedChecks,omitempty"`
 	RecentCoachTopics []string     `json:"recentCoachTopics,omitempty"`
 }

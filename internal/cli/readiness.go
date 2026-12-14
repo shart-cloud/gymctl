@@ -13,6 +13,7 @@ import (
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 type rankedDrill struct {
@@ -237,6 +238,33 @@ func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.Rea
 		passTarget = 70
 	}
 
+	// Load optional telemetry profile so weak/slow topics (including seeded exam baselines)
+	// immediately boost matching drills to the top of `gymctl drill` and `gymctl readiness`.
+	var telByTopic map[string]telemetry.TopicStats
+	if prof, err := loadTelemetryProfile(target); err == nil && prof != nil && prof.TotalEvents > 0 {
+		telByTopic = make(map[string]telemetry.TopicStats)
+		addTopics := func(list []telemetry.TopicStats) {
+			for _, t := range list {
+				key := normalizeTopicKey(t.Topic)
+				if existing, ok := telByTopic[key]; !ok || t.Score < existing.Score {
+					telByTopic[key] = t
+				}
+			}
+		}
+		addTopics(prof.StrongTopics)
+		addTopics(prof.DevelopingTopics)
+		addTopics(prof.WeakTopics)
+		for _, t := range prof.SlowTopics {
+			key := normalizeTopicKey(t.Topic)
+			if existing, ok := telByTopic[key]; ok {
+				existing.SlowCount = max(existing.SlowCount, t.SlowCount)
+				telByTopic[key] = existing
+			} else {
+				telByTopic[key] = t
+			}
+		}
+	}
+
 	// Score every candidate drill for highest training ROI.
 	for i := range candidates {
 		c := &candidates[i]
@@ -250,10 +278,18 @@ func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.Rea
 			c.Reason = fmt.Sprintf("needs fast cold solve (%s)", c.Domain)
 		case progress.ReadinessUnseen:
 			c.Priority = 200 + domWeakness*60
-			c.Reason = fmt.Sprintf("unseen · weak domain (%s)", c.Domain)
+			c.Reason = fmt.Sprintf("unseen · %s", c.Domain)
 		default:
 			c.Priority = 100 + (1.0-c.Retrievability)*80
 			c.Reason = fmt.Sprintf("maintenance review (%.0f%% retention)", c.Retrievability*100)
+		}
+
+		if len(telByTopic) > 0 {
+			boost, note := evaluateTelemetryPriority(c.Entry.Exercise, c.Domain, telByTopic)
+			c.Priority += boost
+			if note != "" {
+				c.Reason = note + " · " + c.Reason
+			}
 		}
 	}
 
@@ -349,4 +385,91 @@ func renderReadinessMarkdown(out io.Writer, r *mcpserver.ReadinessReport) {
 			fmt.Fprintf(out, "%d. `%s` (%dm) — %s\n", i+1, rec.Exercise, rec.EstimatedMinutes, rec.Reason)
 		}
 	}
+}
+
+func normalizeTopicKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", "-")
+	s = strings.ReplaceAll(s, " ", "-")
+	return s
+}
+
+func evaluateTelemetryPriority(ex *scenario.Exercise, domain string, tel map[string]telemetry.TopicStats) (float64, string) {
+	if ex == nil || len(tel) == 0 {
+		return 0, ""
+	}
+
+	keys := map[string]bool{}
+	add := func(raw string) {
+		if k := normalizeTopicKey(raw); k != "" {
+			keys[k] = true
+		}
+	}
+	for _, tag := range ex.Spec.Tags {
+		add(tag)
+	}
+	if ex.Metadata.GXObjective != "" {
+		add(ex.Metadata.GXObjective)
+		if ex.Metadata.Track != "" {
+			add(ex.Metadata.Track + ":" + ex.Metadata.GXObjective)
+		}
+	}
+	add(domain)
+
+	// Also allow clean slug matches on exercise name tokens (e.g. ipv6, silk, wireshark, ip-header).
+	nameLower := strings.ToLower(ex.Metadata.Name + " " + ex.Metadata.Title)
+	for topicKey := range tel {
+		if len(topicKey) >= 4 && strings.Contains(nameLower, topicKey) {
+			keys[topicKey] = true
+		}
+	}
+
+	var worst *telemetry.TopicStats
+	var slowMatch *telemetry.TopicStats
+	strongHits := 0
+	matchedAny := false
+
+	for k := range keys {
+		st, ok := tel[k]
+		if !ok {
+			continue
+		}
+		matchedAny = true
+		stCopy := st
+		if worst == nil || stCopy.Score < worst.Score {
+			worst = &stCopy
+		}
+		if stCopy.SlowCount > 0 && (slowMatch == nil || stCopy.SlowCount > slowMatch.SlowCount) {
+			slowMatch = &stCopy
+		}
+		if stCopy.Strength == "strong" {
+			strongHits++
+		}
+	}
+	if !matchedAny || worst == nil {
+		return 0, ""
+	}
+
+	boost := 0.0
+	note := ""
+	switch {
+	case worst.Score < 55:
+		boost += (60.0 - float64(worst.Score)) * 2.5
+		note = fmt.Sprintf("weak %s (%d%%)", worst.Topic, worst.Score)
+	case worst.Score < 75:
+		boost += (75.0 - float64(worst.Score)) * 1.5
+		note = fmt.Sprintf("speed/polish %s (%d%%)", worst.Topic, worst.Score)
+	case strongHits > 0 && worst.Score >= 80:
+		boost -= 35.0
+	}
+
+	if slowMatch != nil {
+		boost += 45.0
+		if note == "" {
+			note = fmt.Sprintf("slow pace %s", slowMatch.Topic)
+		} else {
+			note += " + slow"
+		}
+	}
+	return boost, note
 }

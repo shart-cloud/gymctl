@@ -24,7 +24,7 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
-		if cmd.Name() == "shell-init" || cmd.Name() == "validate" {
+		if cmd.Name() == "shell-init" || cmd.Name() == "validate" || cmd.Name() == "hex" || cmd.Name() == "seed" || cmd.Name() == "clear-baseline" {
 			return nil
 		}
 
@@ -100,5 +100,6 @@ func init() {
 		newReadinessCmd(),
 		newTelemetryCmd(),
 		newCheatsheetCmd(),
+		newHexCmd(),
 	)
 }

@@ -124,10 +124,10 @@ func BuildCheatsheetPrompts(target string, prof *telemetry.Profile, readiness *m
 	systemPrompt = strings.TrimSpace(`
 You are a senior GIAC / CKA exam coach generating a compact, high-density open-book cheat sheet in Markdown.
 Rules:
-- Prioritize the learner's WEAK topics, failed checks, and recent coach questions first.
-- Give exact copy-pasteable CLI one-liners (tshark, tcpdump, suricata, zeek, kubectl, etc.), key flags, protocol offsets, and common traps.
+- Prioritize the learner's WEAK topics, SLOW topics (over exam pace), failed checks, and recent coach questions first.
+- Give exact copy-pasteable CLI one-liners (tshark, tcpdump, rwfilter/rwstats/rwcut, suricata, zeek, scapy, kubectl, etc.), key flags, protocol offsets (IPv4/IPv6/TCP/UDP/ICMPv6), and common exam traps.
 - Explicitly SKIP or keep to 1 line any topic marked STRONG — don't waste precious open-book page space on mastered skills.
-- Organize cleanly with scannable Markdown headers and tables suitable for fast lookup under exam clock pressure.
+- Organize cleanly with scannable Markdown headers and tables suitable for fast lookup under exam clock pressure (9.6 min/challenge).
 - Never reproduce proprietary course text; rely strictly on open-source tools, RFCs, and public protocol/CLI knowledge.`)
 
 	var b strings.Builder
@@ -146,6 +146,9 @@ Rules:
 			b.WriteString("\nWEAK topics (MUST cover thoroughly with concrete one-liners & gotchas):\n")
 			for _, t := range prof.WeakTopics {
 				fmt.Fprintf(&b, "- %s [%s] score=%d%% (pass=%d fail=%d hints=%d coach=%d)", t.Topic, t.Kind, t.Score, t.Passes, t.Fails, t.HintsUsed, t.CoachTurns)
+				if t.Baseline != "" {
+					fmt.Fprintf(&b, " baseline=%s", t.Baseline)
+				}
 				if len(t.FailedChecks) > 0 {
 					fmt.Fprintf(&b, " failed_checks=[%s]", strings.Join(t.FailedChecks, ", "))
 				}
@@ -155,10 +158,20 @@ Rules:
 				b.WriteByte('\n')
 			}
 		}
+		if len(prof.SlowTopics) > 0 {
+			b.WriteString("\nSLOW topics (learner exceeds target pace — include fast copy-paste templates & triage shortcuts):\n")
+			for _, t := range prof.SlowTopics {
+				fmt.Fprintf(&b, "- %s [%s] avg=%ds target=%ds slow_solves=%d\n", t.Topic, t.Kind, t.AvgSeconds, t.TargetSeconds, t.SlowCount)
+			}
+		}
 		if len(prof.DevelopingTopics) > 0 {
 			b.WriteString("\nDEVELOPING topics (include brief quick-reference):\n")
 			for _, t := range prof.DevelopingTopics {
-				fmt.Fprintf(&b, "- %s [%s] score=%d%%\n", t.Topic, t.Kind, t.Score)
+				fmt.Fprintf(&b, "- %s [%s] score=%d%%", t.Topic, t.Kind, t.Score)
+				if t.Baseline != "" {
+					fmt.Fprintf(&b, " baseline=%s", t.Baseline)
+				}
+				b.WriteByte('\n')
 			}
 		}
 		if len(prof.StrongTopics) > 0 {

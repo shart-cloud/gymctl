@@ -24,6 +24,7 @@ func nowUTC() time.Time {
 func newExamStartCmd() *cobra.Command {
 	opts := &examOptions{}
 	var mode string
+	var openCockpit bool
 
 	cmd := &cobra.Command{
 		Use:   "start <exam-id>",
@@ -155,7 +156,18 @@ func newExamStartCmd() *cobra.Command {
 			}
 			fmt.Fprintln(out)
 
-			return switchExamQuestion(ctx, cmd, gymDir, session, 0)
+			if err := switchExamQuestion(ctx, cmd, gymDir, session, 0); err != nil {
+				return err
+			}
+			if openCockpit {
+				cockpitCmd := newCockpitCmd()
+				cockpitCmd.SetOut(cmd.OutOrStdout())
+				cockpitCmd.SetErr(cmd.ErrOrStderr())
+				cockpitCmd.SetIn(cmd.InOrStdin())
+				cockpitCmd.SetArgs(nil)
+				return cockpitCmd.ExecuteContext(ctx)
+			}
+			return nil
 		},
 	}
 
@@ -164,6 +176,7 @@ func newExamStartCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Master random seed for reproducible exam set + per-question artifacts")
 	cmd.Flags().StringVar(&opts.backend, "backend", "", "Backend for this exam run (defaults by exam)")
 	cmd.Flags().StringVar(&mode, "mode", internalexam.ModeStrict, "Exam mode: strict (locks coach/hints) or practice")
+	cmd.Flags().BoolVar(&openCockpit, "cockpit", false, "Launch directly into `gymctl cockpit` with live exam navigation and pace bar")
 	cmd.Flags().BoolVar(&opts.domainBalanced, "domain-balanced", true, "Bias question selection to exam domain spread")
 	cmd.Flags().BoolVar(&opts.includeScaffold, "include-scaffold", false, "Include scaffolded exercises")
 	return cmd
@@ -313,86 +326,9 @@ func newExamSubmitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			session, err := internalexam.LoadActiveSession(gymDir)
+			_, scorecard, reportPath, err := submitActiveExam(ctx, gymDir)
 			if err != nil {
-				return fmt.Errorf("no active exam session")
-			}
-
-			now := nowUTC()
-			session.AccrueCurrentTime(now)
-
-			backend := liveMCPBackend{}
-			progressPath, _ := resolveProgressFile()
-			pf, _ := progress.Load(progressPath)
-			passedQuestions := 0
-			for i := range session.Questions {
-				q := &session.Questions[i]
-				if sum, err := backend.RunCheck(ctx, q.Exercise); err == nil && sum != nil {
-					q.ChecksPassed = sum.PassedCount
-					q.ChecksTotal = sum.TotalCount
-					q.Passed = sum.AllPassed
-				}
-				if q.Passed {
-					passedQuestions++
-				}
-				if pf != nil && (q.Visited || q.Passed) {
-					targetSec := int64(q.EstimatedMinutes) * 60
-					progress.RecordAttempt(pf, progress.AttemptRecord{
-						Exercise:        q.Exercise,
-						Seed:            q.Seed,
-						ExamSessionID:   session.ID,
-						CompletedAt:     now.Format(time.RFC3339),
-						DurationSeconds: q.ActiveSeconds,
-						Passed:          q.Passed,
-						ChecksPassed:    q.ChecksPassed,
-						ChecksTotal:     q.ChecksTotal,
-					}, targetSec)
-					evKind := telemetry.EventExamFail
-					if q.Passed {
-						evKind = telemetry.EventExamPass
-					}
-					var tags []string
-					var obj string
-					if entry, err := backend.resolveExercise(q.Exercise); err == nil {
-						tags = entry.Exercise.Spec.Tags
-						obj = entry.Exercise.Metadata.GXObjective
-					}
-					recordTelemetryEvent(telemetry.Event{
-						Kind:            evKind,
-						Exercise:        q.Exercise,
-						Track:           session.ExamID,
-						Objective:       obj,
-						Domain:          q.Domain,
-						Tags:            tags,
-						DurationSeconds: q.ActiveSeconds,
-						TargetSeconds:   targetSec,
-					})
-				}
-			}
-			if pf != nil && progressPath != "" {
-				_ = progress.Save(progressPath, pf)
-			}
-
-			pct := 0
-			if len(session.Questions) > 0 {
-				pct = (passedQuestions * 100) / len(session.Questions)
-			}
-			session.TotalScorePercent = pct
-			session.Passed = pct >= session.PassingScorePercent
-			session.Status = internalexam.StatusSubmitted
-			session.SubmittedAt = now.Format(time.RFC3339)
-
-			if err := internalexam.SaveSession(gymDir, session); err != nil {
 				return err
-			}
-			if err := internalexam.ClearActiveSession(gymDir); err != nil {
-				return err
-			}
-
-			scorecard := session.RenderScorecard()
-			reportPath := filepath.Join(internalexam.SessionDir(gymDir, session.ID), internalexam.ScorecardFilename)
-			if err := os.WriteFile(reportPath, []byte(scorecard), 0o644); err != nil {
-				return fmt.Errorf("write scorecard: %w", err)
 			}
 
 			out := cmd.OutOrStdout()
@@ -401,6 +337,109 @@ func newExamSubmitCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session, string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	session, err := internalexam.LoadActiveSession(gymDir)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("no active exam session")
+	}
+
+	now := nowUTC()
+	session.AccrueCurrentTime(now)
+
+	backend := liveMCPBackend{}
+	progressPath, _ := resolveProgressFile()
+	pf, _ := progress.Load(progressPath)
+	paceTargetSec := int64(0)
+	if session.DurationMinutes > 0 && len(session.Questions) > 0 {
+		paceTargetSec = int64(session.DurationMinutes*60) / int64(len(session.Questions))
+	}
+
+	passedQuestions := 0
+	for i := range session.Questions {
+		q := &session.Questions[i]
+		var failedChecks []string
+		if sum, err := backend.RunCheck(ctx, q.Exercise); err == nil && sum != nil {
+			q.ChecksPassed = sum.PassedCount
+			q.ChecksTotal = sum.TotalCount
+			q.Passed = sum.AllPassed
+			for _, c := range sum.Checks {
+				if !c.Passed {
+					failedChecks = append(failedChecks, c.Name)
+				}
+			}
+		}
+		if q.Passed {
+			passedQuestions++
+		}
+		if pf != nil && (q.Visited || q.Passed) {
+			targetSec := paceTargetSec
+			if targetSec <= 0 {
+				targetSec = int64(q.EstimatedMinutes) * 60
+			}
+			progress.RecordAttempt(pf, progress.AttemptRecord{
+				Exercise:        q.Exercise,
+				Seed:            q.Seed,
+				ExamSessionID:   session.ID,
+				CompletedAt:     now.Format(time.RFC3339),
+				DurationSeconds: q.ActiveSeconds,
+				Passed:          q.Passed,
+				ChecksPassed:    q.ChecksPassed,
+				ChecksTotal:     q.ChecksTotal,
+			}, targetSec)
+			evKind := telemetry.EventExamFail
+			if q.Passed {
+				evKind = telemetry.EventExamPass
+			}
+			var tags []string
+			var obj string
+			if entry, err := backend.resolveExercise(q.Exercise); err == nil {
+				tags = entry.Exercise.Spec.Tags
+				obj = entry.Exercise.Metadata.GXObjective
+			}
+			recordTelemetryEvent(telemetry.Event{
+				Kind:            evKind,
+				Exercise:        q.Exercise,
+				Track:           session.ExamID,
+				Objective:       obj,
+				Domain:          q.Domain,
+				Tags:            tags,
+				FailedChecks:    failedChecks,
+				DurationSeconds: q.ActiveSeconds,
+				TargetSeconds:   targetSec,
+			})
+		}
+	}
+	if pf != nil && progressPath != "" {
+		_ = progress.Save(progressPath, pf)
+	}
+
+	pct := 0
+	if len(session.Questions) > 0 {
+		pct = (passedQuestions * 100) / len(session.Questions)
+	}
+	session.TotalScorePercent = pct
+	session.Passed = pct >= session.PassingScorePercent
+	session.Status = internalexam.StatusSubmitted
+	session.SubmittedAt = now.Format(time.RFC3339)
+
+	if err := internalexam.SaveSession(gymDir, session); err != nil {
+		return nil, "", "", err
+	}
+	if err := internalexam.ClearActiveSession(gymDir); err != nil {
+		return nil, "", "", err
+	}
+
+	scorecard := session.RenderScorecard()
+	reportPath := filepath.Join(internalexam.SessionDir(gymDir, session.ID), internalexam.ScorecardFilename)
+	if err := os.WriteFile(reportPath, []byte(scorecard), 0o644); err != nil {
+		return nil, "", "", fmt.Errorf("write scorecard: %w", err)
+	}
+	return session, scorecard, reportPath, nil
 }
 
 func newExamAbortCmd() *cobra.Command {
@@ -446,9 +485,12 @@ func navigateExamRelative(cmd *cobra.Command, delta int) error {
 	return switchExamQuestion(cmd.Context(), cmd, gymDir, session, next)
 }
 
-func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, session *internalexam.Session, idx int) error {
+func activateExamQuestion(ctx context.Context, gymDir string, session *internalexam.Session, idx int) (scenario.CatalogEntry, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if idx < 0 || idx >= len(session.Questions) {
+		return scenario.CatalogEntry{}, "", fmt.Errorf("question index %d out of range", idx)
 	}
 	now := nowUTC()
 	session.AccrueCurrentTime(now)
@@ -457,13 +499,17 @@ func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, 
 
 	entries, err := loadCatalogEntries()
 	if err != nil {
-		return err
+		return scenario.CatalogEntry{}, "", err
 	}
 	entry, found := scenario.FindByName(entries, q.Exercise)
 	if !found {
-		return fmt.Errorf("exam question exercise not found: %s", q.Exercise)
+		return scenario.CatalogEntry{}, "", fmt.Errorf("exam question exercise not found: %s", q.Exercise)
 	}
 
+	workDir, err := resolveWorkDir(q.Exercise)
+	if err != nil {
+		return scenario.CatalogEntry{}, "", err
+	}
 	// Only regenerate workspace on first visit so returning to an earlier question
 	// preserves in-progress files and answer.txt!
 	if entry.Exercise.Spec.Environment.Type == "local" {
@@ -472,18 +518,31 @@ func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, 
 			wsOpts.Fresh = true
 			wsOpts.Seed = q.Seed
 		}
-		if _, err := prepareLocalWorkspaceWithOptions(ctx, entry.Exercise, entry.Dir, wsOpts); err != nil {
-			return err
+		workDir, err = prepareLocalWorkspaceWithOptions(ctx, entry.Exercise, entry.Dir, wsOpts)
+		if err != nil {
+			return scenario.CatalogEntry{}, "", err
 		}
+	} else {
+		_ = os.MkdirAll(workDir, 0o755)
 	}
 
 	q.Visited = true
 	if err := internalexam.SaveSession(gymDir, session); err != nil {
-		return err
+		return scenario.CatalogEntry{}, "", err
 	}
 	if err := writeCurrentExercise(q.Exercise); err != nil {
+		return scenario.CatalogEntry{}, "", err
+	}
+	return *entry, workDir, nil
+}
+
+func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, session *internalexam.Session, idx int) error {
+	_, workDir, err := activateExamQuestion(ctx, gymDir, session, idx)
+	if err != nil {
 		return err
 	}
+	now := nowUTC()
+	q := session.Questions[idx]
 
 	out := cmd.OutOrStdout()
 	flag := ""
@@ -493,7 +552,7 @@ func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, 
 	ColorHeader.Fprintf(out, "Q%d/%d%s — %s  [%s remaining]\n",
 		q.Index, len(session.Questions), flag, q.Title, formatClock(session.Remaining(now)))
 	fmt.Fprintf(out, "Exercise: %s  |  Domain: %s  |  Seed: %d\n", q.Exercise, q.Domain, q.Seed)
-	if workDir, err := resolveWorkDir(q.Exercise); err == nil {
+	if workDir != "" {
 		fmt.Fprintf(out, "Workspace: %s\n", workDir)
 	}
 	fmt.Fprintln(out)
