@@ -15,6 +15,7 @@ import (
 	"gymctl/internal/progress"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
+	"gymctl/internal/termemu"
 )
 
 // liveMCPBackend implements mcpserver.Backend against local gymctl state while
@@ -179,6 +180,11 @@ func (b liveMCPBackend) RunCheck(ctx context.Context, exerciseName string) (*mcp
 }
 
 func (b liveMCPBackend) HintLadder(_ context.Context, exerciseName string, unlockNext bool) (*mcpserver.HintSnapshot, error) {
+	if gymDir, err := resolveGymDir(); err == nil {
+		if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
+			return nil, fmt.Errorf("strict exam %s is in progress — hints are locked until `gymctl exam submit`", active.ID)
+		}
+	}
 	entry, err := b.resolveExercise(exerciseName)
 	if err != nil {
 		return nil, err
@@ -389,6 +395,14 @@ func (b liveMCPBackend) RecordQuizResult(_ context.Context, rec questions.QuizAt
 	}
 	st.History = append(st.History, rec)
 	return questions.SaveTutorState(gymDir, st)
+}
+
+func (b liveMCPBackend) TerminalSnapshot(ctx context.Context, maxLines int) (termemu.Snapshot, error) {
+	gymDir, err := resolveGymDir()
+	if err != nil {
+		return termemu.Snapshot{Active: false}, err
+	}
+	return termemu.FetchSnapshot(ctx, gymDir, maxLines)
 }
 
 func resolveActiveQuestionsDirs() []string {

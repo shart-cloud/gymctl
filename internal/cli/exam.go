@@ -127,6 +127,17 @@ func newExamCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.domainBalanced, "domain-balanced", true, "Bias task selection to exam domain spread")
 	cmd.Flags().BoolVar(&opts.includeScaffold, "include-scaffold", false, "Include scaffolded exercises")
 
+	cmd.AddCommand(
+		newExamStartCmd(),
+		newExamStatusCmd(),
+		newExamNextCmd(),
+		newExamPrevCmd(),
+		newExamGotoCmd(),
+		newExamFlagCmd(),
+		newExamSubmitCmd(),
+		newExamAbortCmd(),
+	)
+
 	return cmd
 }
 

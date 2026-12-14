@@ -6,6 +6,7 @@ import (
 
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/questions"
+	"gymctl/internal/termemu"
 )
 
 // BuildSocraticSystemPrompt returns the concise, zero-fluff senior-engineer
@@ -44,8 +45,9 @@ Hard rules:
 - Always end with one clear next observation or question for the learner to test in their terminal.`, tierRule)
 }
 
-// BuildCoachUserPrompt formats the spoiler-proof exercise context + learner's question.
-func BuildCoachUserPrompt(ec *mcpserver.ExerciseContext, checkSummary *mcpserver.CheckSummary, learnerQuestion string) string {
+// BuildCoachUserPrompt formats the spoiler-proof exercise context, optional
+// live terminal snapshot (from libghostty-vt cockpit), and learner's question.
+func BuildCoachUserPrompt(ec *mcpserver.ExerciseContext, checkSummary *mcpserver.CheckSummary, termSnap *termemu.Snapshot, learnerQuestion string) string {
 	var b strings.Builder
 	if ec != nil {
 		fmt.Fprintf(&b, "Active Exercise: %s (%s)\n", ec.Name, ec.Title)
@@ -75,6 +77,11 @@ func BuildCoachUserPrompt(ec *mcpserver.ExerciseContext, checkSummary *mcpserver
 				fmt.Fprintf(&b, "- [%s] %s\n", mark, c.Name)
 			}
 		}
+	}
+	if termSnap != nil && termSnap.Active && strings.TrimSpace(termSnap.Text) != "" {
+		b.WriteString("\nLive terminal output (from embedded libghostty-vt cockpit):\n```\n")
+		b.WriteString(strings.TrimSpace(termSnap.Text))
+		b.WriteString("\n```\n")
 	}
 	fmt.Fprintf(&b, "\nLearner says:\n%s\n", strings.TrimSpace(learnerQuestion))
 	return b.String()

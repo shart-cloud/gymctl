@@ -11,8 +11,10 @@ import (
 
 	"gymctl/internal/agent"
 	"gymctl/internal/config"
+	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/questions"
+	"gymctl/internal/termemu"
 )
 
 type coachOptions struct {
@@ -150,6 +152,10 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	if err != nil {
 		return err
 	}
+	if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
+		return fmt.Errorf("strict exam %s is active (%s remaining) — coaching is locked until `gymctl exam submit`",
+			active.ID, active.Remaining(nowUTC()))
+	}
 	cfg, err := config.Load(gymDir)
 	if err != nil {
 		return err
@@ -196,8 +202,12 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		if !ec.Solved {
 			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
 		}
+		var termSnap *termemu.Snapshot
+		if snap, err := backend.TerminalSnapshot(ctx, 80); err == nil && snap.Active {
+			termSnap = &snap
+		}
 		sysPrompt := agent.BuildSocraticSystemPrompt(ec, tier)
-		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, question)
+		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, termSnap, question)
 
 		modeLabel := fmt.Sprintf("Socratic L%d", tier)
 		if ec.Solved {

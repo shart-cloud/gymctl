@@ -1,0 +1,36 @@
+package termemu
+
+// Options configures an embedded PTY + virtual terminal instance.
+type Options struct {
+	Cols    uint16
+	Rows    uint16
+	Command string
+	Args    []string
+	Env     []string
+	Dir     string
+	OnDirty func()
+}
+
+// Snapshot is the ANSI-stripped screen/scrollback payload exposed over the
+// cockpit Unix socket to `gymctl mcp` and the Socratic Coach.
+type Snapshot struct {
+	Active      bool   `json:"active"`
+	Text        string `json:"text"`
+	PWD         string `json:"pwd,omitempty"`
+	PromptCount int    `json:"promptCount,omitempty"`
+	Cols        uint16 `json:"cols,omitempty"`
+	Rows        uint16 `json:"rows,omitempty"`
+}
+
+// Terminal abstracts an embedded PTY-backed terminal emulator.
+// When gymctl is built with `-tags ghostty`, this is backed by libghostty-vt;
+// pure-Go builds compile cleanly with Available() == false.
+type Terminal interface {
+	WriteInput(p []byte) (int, error)
+	Resize(cols, rows uint16) error
+	RenderANSI(focused bool) (string, error)
+	PlainSnapshot(maxLines int) (string, error)
+	HTMLSnapshot() (string, error)
+	Snapshot(maxLines int) (Snapshot, error)
+	Close()
+}

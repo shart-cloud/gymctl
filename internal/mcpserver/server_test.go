@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gymctl/internal/questions"
+	"gymctl/internal/termemu"
 )
 
 type fakeBackend struct {
@@ -71,6 +72,10 @@ func (f *fakeBackend) RecordQuizResult(_ context.Context, rec questions.QuizAtte
 	return nil
 }
 
+func (f *fakeBackend) TerminalSnapshot(_ context.Context, _ int) (termemu.Snapshot, error) {
+	return termemu.Snapshot{Active: true, Text: "$ tshark -r $PCAP -Y http\n(0 packets)"}, nil
+}
+
 func TestMCPServerToolRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeBackend{}
@@ -92,8 +97,8 @@ func TestMCPServerToolRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 6 {
-		t.Fatalf("expected 6 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 7 {
+		t.Fatalf("expected 7 MCP tools, got %d", len(tools.Tools))
 	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gym_context"})

@@ -95,5 +95,6 @@ func init() {
 		newAnswerCmd(),
 		newCoachCmd(),
 		newMCPCmd(),
+		newCockpitCmd(),
 	)
 }

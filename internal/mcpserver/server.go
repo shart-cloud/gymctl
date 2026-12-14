@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gymctl/internal/questions"
+	"gymctl/internal/termemu"
 )
 
 // ExerciseContext is the strictly spoiler-proof view of an exercise exposed to
@@ -90,6 +91,7 @@ type Backend interface {
 	SelectQuestions(ctx context.Context, opts questions.SelectOptions) ([]questions.Question, error)
 	RecordCoachTier(ctx context.Context, exerciseName string, tier int) error
 	RecordQuizResult(ctx context.Context, rec questions.QuizAttemptRecord) error
+	TerminalSnapshot(ctx context.Context, maxLines int) (termemu.Snapshot, error)
 }
 
 // New constructs a configured gymctl MCP server with all spoiler-proof tools.
@@ -215,6 +217,24 @@ func New(version string, backend Backend) *mcp.Server {
 			}
 		}
 		return jsonResult(map[string]any{"ok": true}), nil, nil
+	})
+
+	type termArgs struct {
+		Lines int `json:"lines,omitempty" jsonschema:"Maximum recent lines to return from the embedded terminal (default 80)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "gym_terminal_snapshot",
+		Description: "Read the ANSI-stripped live terminal viewport and recent scrollback from a running `gymctl cockpit` session (libghostty-vt).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args termArgs) (*mcp.CallToolResult, any, error) {
+		lines := args.Lines
+		if lines <= 0 {
+			lines = 80
+		}
+		snap, err := backend.TerminalSnapshot(ctx, lines)
+		if err != nil {
+			return errorResult(err), nil, nil
+		}
+		return jsonResult(snap), nil, nil
 	})
 
 	return srv

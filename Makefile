@@ -18,11 +18,17 @@ LDFLAGS=-ldflags "-X gymctl/internal/cli.Version=$(VERSION)"
 all: build
 
 # Build the binary
-.PHONY: build
+.PHONY: build build-ghostty
 build:
 	@echo "Building $(BINARY_NAME)..."
 	@mkdir -p $(BUILD_DIR)
 	$(GO) build $(GOFLAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_PATH)/main.go
+
+# Build with embedded libghostty-vt terminal cockpit (requires libghostty-vt via pkg-config)
+build-ghostty:
+	@echo "Building $(BINARY_NAME) with embedded libghostty-vt..."
+	@mkdir -p $(BUILD_DIR)
+	CGO_ENABLED=1 $(GO) build -tags ghostty $(GOFLAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) ./$(CMD_PATH)
 
 # Run the application
 .PHONY: run
