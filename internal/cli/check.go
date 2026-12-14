@@ -15,6 +15,7 @@ import (
 	"gymctl/internal/progress"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 type checkOptions struct {
@@ -141,17 +142,28 @@ func newCheckCmd() *cobra.Command {
 			}
 
 			passedCount := 0
+			var failedNames []string
 			for _, result := range results {
 				if result.Passed {
 					passedCount++
+				} else {
+					failedNames = append(failedNames, result.Name)
 				}
 			}
 			for _, result := range mcqResults {
 				if result.Passed {
 					passedCount++
+				} else {
+					failedNames = append(failedNames, result.ID)
 				}
 			}
 			totalCount := len(results) + len(mcqResults)
+
+			if allPassed {
+				recordExerciseTelemetry(exercise, telemetry.EventCheckPass, nil, "", 0, 0)
+			} else if totalCount > 0 {
+				recordExerciseTelemetry(exercise, telemetry.EventCheckFail, failedNames, "", 0, 0)
+			}
 
 			if isJSONOutput() {
 				type checkResultJSON struct {

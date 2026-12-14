@@ -16,6 +16,7 @@ import (
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -162,6 +163,9 @@ func newCockpitCmd() *cobra.Command {
 						tier++
 					}
 					_ = backend.RecordCoachTier(askCtx, ex.Metadata.Name, tier)
+					if !curCtx.Solved {
+						recordExerciseTelemetry(ex, telemetry.EventCoachUsed, nil, question, tier, 0)
+					}
 					curCtx.CoachTier = tier
 
 					sum, _ := backend.RunCheck(askCtx, ex.Metadata.Name)

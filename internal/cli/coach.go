@@ -14,6 +14,7 @@ import (
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/questions"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -201,6 +202,9 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	askOnce := func(question string) error {
 		if !ec.Solved {
 			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
+			if entry, err := backend.resolveExercise(ec.Name); err == nil {
+				recordExerciseTelemetry(entry.Exercise, telemetry.EventCoachUsed, nil, question, tier, 0)
+			}
 		}
 		var termSnap *termemu.Snapshot
 		if snap, err := backend.TerminalSnapshot(ctx, 80); err == nil && snap.Active {

@@ -17,12 +17,22 @@ const (
 	RegistryFilename = "packs.yaml"
 )
 
-// DefaultWorkspaceEnvRules preserves the historical $PCAP behavior when no pack
-// manifest defines custom workspaceEnv rules.
+// DefaultWorkspaceEnvRules provides standard capture/keylog shell variables
+// when a pack manifest does not override workspaceEnv rules.
 var DefaultWorkspaceEnvRules = []WorkspaceEnvRule{
 	{
 		Name:       "PCAP",
 		Globs:      []string{"artifacts/*.pcap", "artifacts/*.pcapng", "artifacts/*.cap"},
+		WhenSingle: true,
+	},
+	{
+		Name:       "CAPTURE_FILE",
+		Globs:      []string{"artifacts/*.pcap", "artifacts/*.pcapng", "artifacts/*.cap"},
+		WhenSingle: true,
+	},
+	{
+		Name:       "KEYLOG_FILE",
+		Globs:      []string{"artifacts/*.keylog", "artifacts/*sslkey*.log", "artifacts/*keylog*.log"},
 		WhenSingle: true,
 	},
 }

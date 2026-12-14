@@ -30,7 +30,7 @@ const (
 
 // workspaceEnvKeys are the variables a drill exports into the user's shell.
 // They are unset before each start so values from a previous drill never leak.
-var workspaceEnvKeys = []string{"GYM_EXERCISE", "GYM_WORKDIR", "GYM_SEED", "PCAP", "EVTX"}
+var workspaceEnvKeys = []string{"GYM_EXERCISE", "GYM_WORKDIR", "GYM_SEED", "PCAP", "CAPTURE_FILE", "KEYLOG_FILE", "EVTX"}
 
 type localWorkspaceOptions struct {
 	Fresh    bool
@@ -294,7 +294,10 @@ func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, atte
 			fmt.Fprintf(&b, "- %s\n", f)
 		}
 		if pcap := workspacePcap(workDir); pcap != "" {
-			fmt.Fprintf(&b, "\n`$PCAP` = %s\n", pcap)
+			fmt.Fprintf(&b, "\n`$PCAP` / `$CAPTURE_FILE` = %s\n", pcap)
+		}
+		if keylog := pack.ResolveWorkspaceEnv(workDir, activePackWorkspaceEnvRules())["KEYLOG_FILE"]; keylog != "" {
+			fmt.Fprintf(&b, "`$KEYLOG_FILE` = %s\n", keylog)
 		}
 	}
 

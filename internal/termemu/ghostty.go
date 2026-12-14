@@ -29,6 +29,7 @@ type ghosttyTerm struct {
 	cols        uint16
 	rows        uint16
 	closed      bool
+	scrolledUp  bool
 	onDirty     func()
 	lastPWD     string
 	promptCount int
@@ -158,6 +159,57 @@ func (gt *ghosttyTerm) Resize(cols, rows uint16) error {
 		_ = pty.Setsize(gt.ptmx, &pty.Winsize{Rows: rows, Cols: cols})
 	}
 	return nil
+}
+
+func (gt *ghosttyTerm) ScrollDelta(delta int) error {
+	gt.mu.Lock()
+	defer gt.mu.Unlock()
+	if gt.closed || gt.term == nil {
+		return nil
+	}
+	if err := gt.term.ScrollViewportDelta(delta); err != nil {
+		return err
+	}
+	gt.refreshScrolledFlagLocked()
+	return nil
+}
+
+func (gt *ghosttyTerm) ScrollTop() error {
+	gt.mu.Lock()
+	defer gt.mu.Unlock()
+	if gt.closed || gt.term == nil {
+		return nil
+	}
+	if err := gt.term.ScrollViewportTop(); err != nil {
+		return err
+	}
+	gt.refreshScrolledFlagLocked()
+	return nil
+}
+
+func (gt *ghosttyTerm) ScrollBottom() error {
+	gt.mu.Lock()
+	defer gt.mu.Unlock()
+	if gt.closed || gt.term == nil {
+		return nil
+	}
+	if err := gt.term.ScrollViewportBottom(); err != nil {
+		return err
+	}
+	gt.scrolledUp = false
+	return nil
+}
+
+func (gt *ghosttyTerm) IsScrolledUp() bool {
+	gt.mu.Lock()
+	defer gt.mu.Unlock()
+	return gt.scrolledUp
+}
+
+func (gt *ghosttyTerm) refreshScrolledFlagLocked() {
+	if sb, err := gt.term.Scrollbar(); err == nil {
+		gt.scrolledUp = sb.Offset+sb.Len < sb.Total
+	}
 }
 
 func (gt *ghosttyTerm) RenderANSI(focused bool) (string, error) {

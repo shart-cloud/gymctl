@@ -15,6 +15,7 @@ import (
 	"gymctl/internal/config"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 type quizOptions struct {
@@ -231,6 +232,18 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 			Passed:     passed,
 			Score:      score,
 			Feedback:   feedback,
+		})
+		evKind := telemetry.EventQuizFail
+		if passed {
+			evKind = telemetry.EventQuizPass
+		}
+		recordTelemetryEvent(telemetry.Event{
+			Kind:      evKind,
+			Exercise:  q.Exercise,
+			Track:     q.Track,
+			Objective: q.Objective,
+			Tags:      q.Tags,
+			Note:      q.ID,
 		})
 		fmt.Fprintln(out)
 

@@ -6,6 +6,7 @@ import (
 
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/questions"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -114,5 +115,65 @@ Followed by:
 		fmt.Fprintf(&b, "\nReference note:\n%s\n", q.Explanation)
 	}
 	fmt.Fprintf(&b, "\nLearner's answer:\n%s\n", strings.TrimSpace(learnerAnswer))
+	return systemPrompt, b.String()
+}
+
+// BuildCheatsheetPrompts builds prompts for an AI agent to synthesize a compact,
+// exam-ready open-book cheat sheet focused strictly on the learner's weak spots.
+func BuildCheatsheetPrompts(target string, prof *telemetry.Profile, readiness *mcpserver.ReadinessReport) (systemPrompt, userPrompt string) {
+	systemPrompt = strings.TrimSpace(`
+You are a senior GIAC / CKA exam coach generating a compact, high-density open-book cheat sheet in Markdown.
+Rules:
+- Prioritize the learner's WEAK topics, failed checks, and recent coach questions first.
+- Give exact copy-pasteable CLI one-liners (tshark, tcpdump, suricata, zeek, kubectl, etc.), key flags, protocol offsets, and common traps.
+- Explicitly SKIP or keep to 1 line any topic marked STRONG — don't waste precious open-book page space on mastered skills.
+- Organize cleanly with scannable Markdown headers and tables suitable for fast lookup under exam clock pressure.
+- Never reproduce proprietary course text; rely strictly on open-source tools, RFCs, and public protocol/CLI knowledge.`)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Target exam/track: %s\n", strings.ToUpper(target))
+	if readiness != nil {
+		fmt.Fprintf(&b, "Overall readiness: %d%% (target %d%% · %s)\n", readiness.OverallReadinessPct, readiness.PassingTargetPct, readiness.Verdict)
+		b.WriteString("\nDomain readiness:\n")
+		for _, d := range readiness.Domains {
+			fmt.Fprintf(&b, "- %s: %d%% (ready=%d rusty=%d learning=%d unseen=%d)\n",
+				d.Domain, d.ReadinessPct, d.Ready, d.Rusty, d.Learning, d.Unseen)
+		}
+	}
+	if prof != nil {
+		fmt.Fprintf(&b, "\nTelemetry signals: %d\n", prof.TotalEvents)
+		if len(prof.WeakTopics) > 0 {
+			b.WriteString("\nWEAK topics (MUST cover thoroughly with concrete one-liners & gotchas):\n")
+			for _, t := range prof.WeakTopics {
+				fmt.Fprintf(&b, "- %s [%s] score=%d%% (pass=%d fail=%d hints=%d coach=%d)", t.Topic, t.Kind, t.Score, t.Passes, t.Fails, t.HintsUsed, t.CoachTurns)
+				if len(t.FailedChecks) > 0 {
+					fmt.Fprintf(&b, " failed_checks=[%s]", strings.Join(t.FailedChecks, ", "))
+				}
+				if len(t.CoachQuestions) > 0 {
+					fmt.Fprintf(&b, " asked=[%s]", strings.Join(t.CoachQuestions, " | "))
+				}
+				b.WriteByte('\n')
+			}
+		}
+		if len(prof.DevelopingTopics) > 0 {
+			b.WriteString("\nDEVELOPING topics (include brief quick-reference):\n")
+			for _, t := range prof.DevelopingTopics {
+				fmt.Fprintf(&b, "- %s [%s] score=%d%%\n", t.Topic, t.Kind, t.Score)
+			}
+		}
+		if len(prof.StrongTopics) > 0 {
+			b.WriteString("\nSTRONG topics (learner already knows cold — keep minimal or omit):\n")
+			for _, t := range prof.StrongTopics {
+				fmt.Fprintf(&b, "- %s [%s] score=%d%%\n", t.Topic, t.Kind, t.Score)
+			}
+		}
+		if len(prof.RecentCoachTopics) > 0 {
+			b.WriteString("\nRecent sticking points asked to Coach:\n")
+			for _, q := range prof.RecentCoachTopics {
+				fmt.Fprintf(&b, "- %s\n", q)
+			}
+		}
+	}
+	b.WriteString("\nGenerate the Markdown cheat sheet now.\n")
 	return systemPrompt, b.String()
 }

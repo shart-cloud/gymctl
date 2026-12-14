@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gymctl/internal/questions"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -80,6 +81,10 @@ func (f *fakeBackend) Readiness(_ context.Context, target string) (*ReadinessRep
 	return &ReadinessReport{Target: target, Name: "GX-IA", OverallReadinessPct: 42, Verdict: "BUILDING"}, nil
 }
 
+func (f *fakeBackend) Telemetry(_ context.Context, track string) (*telemetry.Profile, error) {
+	return &telemetry.Profile{Track: track, TotalEvents: 4}, nil
+}
+
 func TestMCPServerToolRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeBackend{}
@@ -101,8 +106,8 @@ func TestMCPServerToolRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 8 {
-		t.Fatalf("expected 8 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 9 {
+		t.Fatalf("expected 9 MCP tools, got %d", len(tools.Tools))
 	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gym_context"})

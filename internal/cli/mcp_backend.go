@@ -15,6 +15,7 @@ import (
 	"gymctl/internal/progress"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -408,6 +409,10 @@ func (b liveMCPBackend) TerminalSnapshot(ctx context.Context, maxLines int) (ter
 func (b liveMCPBackend) Readiness(_ context.Context, target string) (*mcpserver.ReadinessReport, error) {
 	report, _, err := computeReadinessReport(target, false)
 	return report, err
+}
+
+func (b liveMCPBackend) Telemetry(_ context.Context, track string) (*telemetry.Profile, error) {
+	return loadTelemetryProfile(track)
 }
 
 func resolveActiveQuestionsDirs() []string {

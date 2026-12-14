@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"gymctl/internal/questions"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -128,6 +129,7 @@ type Backend interface {
 	RecordQuizResult(ctx context.Context, rec questions.QuizAttemptRecord) error
 	TerminalSnapshot(ctx context.Context, maxLines int) (termemu.Snapshot, error)
 	Readiness(ctx context.Context, target string) (*ReadinessReport, error)
+	Telemetry(ctx context.Context, track string) (*telemetry.Profile, error)
 }
 
 // New constructs a configured gymctl MCP server with all spoiler-proof tools.
@@ -285,6 +287,20 @@ func New(version string, backend Backend) *mcp.Server {
 			return errorResult(err), nil, nil
 		}
 		return jsonResult(rep), nil, nil
+	})
+
+	type telemetryArgs struct {
+		Track string `json:"track,omitempty" jsonschema:"Optional track or exam ID filter (e.g. gx-ia, gx-cs, cka)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "gym_telemetry",
+		Description: "Return strong, developing, and weak topics aggregated from check failures, hints, coach questions, quizzes, and exams — ideal for generating targeted open-book cheat sheets.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args telemetryArgs) (*mcp.CallToolResult, any, error) {
+		prof, err := backend.Telemetry(ctx, args.Track)
+		if err != nil {
+			return errorResult(err), nil, nil
+		}
+		return jsonResult(prof), nil, nil
 	})
 
 	return srv

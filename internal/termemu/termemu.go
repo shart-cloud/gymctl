@@ -28,6 +28,10 @@ type Snapshot struct {
 type Terminal interface {
 	WriteInput(p []byte) (int, error)
 	Resize(cols, rows uint16) error
+	ScrollDelta(delta int) error
+	ScrollTop() error
+	ScrollBottom() error
+	IsScrolledUp() bool
 	RenderANSI(focused bool) (string, error)
 	PlainSnapshot(maxLines int) (string, error)
 	HTMLSnapshot() (string, error)

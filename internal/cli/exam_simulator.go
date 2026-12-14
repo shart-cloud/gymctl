@@ -14,6 +14,7 @@ import (
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 func nowUTC() time.Time {
@@ -346,6 +347,26 @@ func newExamSubmitCmd() *cobra.Command {
 						ChecksPassed:    q.ChecksPassed,
 						ChecksTotal:     q.ChecksTotal,
 					}, targetSec)
+					evKind := telemetry.EventExamFail
+					if q.Passed {
+						evKind = telemetry.EventExamPass
+					}
+					var tags []string
+					var obj string
+					if entry, err := backend.resolveExercise(q.Exercise); err == nil {
+						tags = entry.Exercise.Spec.Tags
+						obj = entry.Exercise.Metadata.GXObjective
+					}
+					recordTelemetryEvent(telemetry.Event{
+						Kind:            evKind,
+						Exercise:        q.Exercise,
+						Track:           session.ExamID,
+						Objective:       obj,
+						Domain:          q.Domain,
+						Tags:            tags,
+						DurationSeconds: q.ActiveSeconds,
+						TargetSeconds:   targetSec,
+					})
 				}
 			}
 			if pf != nil && progressPath != "" {

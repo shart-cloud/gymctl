@@ -98,5 +98,7 @@ func init() {
 		newCockpitCmd(),
 		newDrillCmd(),
 		newReadinessCmd(),
+		newTelemetryCmd(),
+		newCheatsheetCmd(),
 	)
 }

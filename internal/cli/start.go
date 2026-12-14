@@ -309,8 +309,13 @@ func printWorkspaceFooter(cmd *cobra.Command, exercise *scenario.Exercise, workD
 		if seed := wsEnv["GYM_SEED"]; seed != "" {
 			fmt.Fprintf(out, "Seed:      %s  (reproduce with: gymctl start %s --seed %s)\n", seed, exercise.Metadata.Name, seed)
 		}
-		if pcap := wsEnv["PCAP"]; pcap != "" {
+		if pcap := wsEnv["CAPTURE_FILE"]; pcap != "" {
+			fmt.Fprintf(out, "$CAPTURE_FILE / $PCAP: %s\n", pcap)
+		} else if pcap := wsEnv["PCAP"]; pcap != "" {
 			fmt.Fprintf(out, "$PCAP:     %s\n", pcap)
+		}
+		if keylog := wsEnv["KEYLOG_FILE"]; keylog != "" {
+			fmt.Fprintf(out, "$KEYLOG_FILE:          %s\n", keylog)
 		}
 		if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
 			ColorDim.Fprintln(out, "Submit answers with `gymctl answer` or write answer.txt directly.")
