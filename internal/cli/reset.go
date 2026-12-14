@@ -19,6 +19,7 @@ type resetOptions struct {
 	noCluster bool
 	keepWork  bool
 	backup    bool
+	seed      int64
 }
 
 func newResetCmd() *cobra.Command {
@@ -194,7 +195,14 @@ func newResetCmd() *cobra.Command {
 			}
 
 			if exercise.Spec.Environment.Type == "local" {
-				if workDir, err = prepareLocalWorkspace(exercise, entry.Dir, !opts.keepWork); err != nil {
+				wsOpts := localWorkspaceOptions{
+					Fresh: !opts.keepWork,
+					Seed:  opts.seed,
+					OnNotice: func(msg string) {
+						ColorWarning.Fprintf(cmd.OutOrStdout(), "⚠ %s\n", msg)
+					},
+				}
+				if workDir, err = prepareLocalWorkspaceWithOptions(ctx, exercise, entry.Dir, wsOpts); err != nil {
 					return err
 				}
 				if err := rememberCurrentTasksDirs(); err != nil {
@@ -212,6 +220,7 @@ func newResetCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "Skip kubernetes cluster recreation")
 	cmd.Flags().BoolVar(&opts.keepWork, "keep-work", false, "Keep work directory contents")
 	cmd.Flags().BoolVar(&opts.backup, "backup", false, "Create a backup before resetting")
+	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Seed for procedural scenario generation")
 	return cmd
 }
 

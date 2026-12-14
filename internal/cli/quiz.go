@@ -1,272 +1,272 @@
 package cli
 
 import (
+	"bufio"
+	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
+	"gymctl/internal/agent"
+	"gymctl/internal/config"
+	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 )
 
 type quizOptions struct {
-	spec string
+	count   int
+	mode    string
+	seed    int64
+	backend string
+	model   string
+	noAI    bool
 }
 
-type quizSaveMsg struct {
-	questionIndex int
-	letter        string
-	err           error
-}
-
-type quizModel struct {
-	exerciseName string
-	labPath      string
-	questions    []*scenario.LabMCQPrompt
-	current      int
-	cursor       int
-	status       string
-	saving       bool
-	width        int
-	height       int
-	quitting     bool
-}
+var verdictScoreRe = regexp.MustCompile(`(?i)VERDICT:\s*(PASS|NEEDS\s+WORK)\s*\((\d+)\s*/\s*100\)`)
 
 func newQuizCmd() *cobra.Command {
 	opts := &quizOptions{}
+
 	cmd := &cobra.Command{
-		Use:   "quiz [exercise-name]",
-		Short: "Answer quiz questions from lab.md",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "quiz [track-or-exercise]",
+		Aliases: []string{"viva"},
+		Short:   "Run a stochastic MCQ, viva, and counterfactual quiz session",
+		Long: `Launch a stochastic Question Engine round anchored to your active exercise
+or across a track/exam.
+
+Examples:
+  gymctl quiz                       # post-solve viva & twists for current exercise
+  gymctl quiz gx-ia --count 3       # 3 stochastic GX-IA questions (mixed)
+  gymctl quiz gx-ia --mode mcq      # instant deterministic MCQ sprint
+  gymctl quiz gx-ia --mode viva     # oral/counterfactual probes graded by coach`,
+		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exercise, exerciseDir, err := resolveDescribeTarget(args, opts.spec)
-			if err != nil {
-				return err
-			}
-
-			labPath := filepath.Join(exerciseDir, "lab.md")
-			data, err := os.ReadFile(labPath)
-			if err != nil {
-				return fmt.Errorf("read lab markdown: %w", err)
-			}
-
-			sections, err := scenario.ParseLabSections(data)
-			if err != nil {
-				return fmt.Errorf("parse lab markdown: %w", err)
-			}
-
-			questions := make([]*scenario.LabMCQPrompt, 0)
-			for _, section := range sections {
-				if section.MCQ != nil {
-					prompt := *section.MCQ
-					questions = append(questions, &prompt)
-				}
-			}
-			if len(questions) == 0 {
-				return fmt.Errorf("no quiz questions found in %s", labPath)
-			}
-
-			m := newQuizModel(exercise.Metadata.Name, labPath, questions)
-			p := tea.NewProgram(m)
-			result, err := p.Run()
-			if err != nil {
-				return err
-			}
-
-			finalModel, ok := result.(quizModel)
-			if !ok {
-				return nil
-			}
-			if finalModel.status != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), finalModel.status)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Saved quiz answers in %s\n", labPath)
-			fmt.Fprintf(cmd.OutOrStdout(), "Run %q to grade your answers.\n", "gymctl check "+exercise.Metadata.Name)
-			return nil
+			return runQuiz(cmd, args, opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.spec, "spec", "", "Path to an exercise spec file")
+	cmd.Flags().IntVarP(&opts.count, "count", "n", 3, "Number of questions in this round")
+	cmd.Flags().StringVarP(&opts.mode, "mode", "m", "mixed", "Question mode: mixed|mcq|viva|counterfactual|short_answer")
+	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Seed for reproducible question selection")
+	cmd.Flags().StringVar(&opts.backend, "agent", "", "Override AI grading backend for viva/counterfactual questions")
+	cmd.Flags().StringVar(&opts.model, "model", "", "Override model for AI grading")
+	cmd.Flags().BoolVar(&opts.noAI, "no-ai", false, "Self-check mode (reveal rubric instead of calling an AI grader)")
+
 	return cmd
 }
 
-func newQuizModel(exerciseName, labPath string, questions []*scenario.LabMCQPrompt) quizModel {
-	m := quizModel{
-		exerciseName: exerciseName,
-		labPath:      labPath,
-		questions:    questions,
-		status:       "Select an answer with Enter. Use left/right to move between questions.",
-	}
-	m.syncCursorToQuestion()
-	return m
-}
-
-func (m quizModel) Init() tea.Cmd { return nil }
-
-func (m quizModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		return m, nil
-	case quizSaveMsg:
-		m.saving = false
-		if msg.err != nil {
-			m.status = fmt.Sprintf("Could not save answer: %v", msg.err)
-			return m, nil
-		}
-		q := m.questions[msg.questionIndex]
-		q.Selected = []string{msg.letter}
-		for i := range q.Options {
-			q.Options[i].Selected = q.Options[i].Letter == msg.letter
-		}
-		m.status = fmt.Sprintf("Saved %s -> %s", q.ID, msg.letter)
-		return m, nil
-	case tea.KeyPressMsg:
-		return m.handleKey(msg)
-	}
-	return m, nil
-}
-
-func (m quizModel) View() tea.View {
-	if len(m.questions) == 0 {
-		return tea.NewView("No quiz questions found.\n")
+func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	q := m.questions[m.current]
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Quiz: %s\n\n", m.exerciseName))
-	b.WriteString(renderQuizProgress(m.questions, m.current))
-	b.WriteString("\n\n")
-	b.WriteString(fmt.Sprintf("Question %d/%d  %s\n", m.current+1, len(m.questions), q.ID))
-	b.WriteString(strings.Repeat("-", max(24, len(q.ID)+16)))
-	b.WriteString("\n")
-	if q.Question != "" {
-		b.WriteString(q.Question)
-		b.WriteString("\n\n")
+	selOpts := questions.SelectOptions{
+		Mode:  opts.mode,
+		Count: opts.count,
+		Seed:  opts.seed,
 	}
 
-	for i, option := range q.Options {
-		cursor := "  "
-		if i == m.cursor {
-			cursor = "› "
-		}
-		selected := "[ ]"
-		if option.Selected {
-			selected = "[x]"
-		}
-		b.WriteString(fmt.Sprintf("%s%s %s. %s\n", cursor, selected, option.Letter, option.Text))
-	}
-
-	b.WriteString("\n")
-	if m.saving {
-		b.WriteString("Saving selection...\n")
-	} else if m.status != "" {
-		b.WriteString(m.status)
-		b.WriteString("\n")
-	}
-	b.WriteString("\nKeys: ↑/↓ move  enter select  ←/→ question  q quit\n")
-	v := tea.NewView(b.String())
-	v.AltScreen = true
-	v.WindowTitle = "gymctl quiz"
-	return v
-}
-
-func (m quizModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if len(m.questions) == 0 {
-		return m, tea.Quit
-	}
-
-	switch msg.String() {
-	case "ctrl+c", "q":
-		m.quitting = true
-		return m, tea.Quit
-	case "up", "k":
-		if m.cursor > 0 {
-			m.cursor--
-		}
-		return m, nil
-	case "down", "j":
-		if m.cursor < len(m.questions[m.current].Options)-1 {
-			m.cursor++
-		}
-		return m, nil
-	case "left", "h":
-		if m.current > 0 {
-			m.current--
-			m.syncCursorToQuestion()
-		}
-		return m, nil
-	case "right", "l":
-		if m.current < len(m.questions)-1 {
-			m.current++
-			m.syncCursorToQuestion()
-		}
-		return m, nil
-	case "enter", " ":
-		if m.saving {
-			return m, nil
-		}
-		option := m.questions[m.current].Options[m.cursor]
-		m.saving = true
-		m.status = fmt.Sprintf("Saving %s -> %s...", m.questions[m.current].ID, option.Letter)
-		questionIndex := m.current
-		return m, func() tea.Msg {
-			data, err := os.ReadFile(m.labPath)
-			if err != nil {
-				return quizSaveMsg{questionIndex: questionIndex, letter: option.Letter, err: fmt.Errorf("read lab markdown: %w", err)}
+	if len(args) == 1 {
+		target := strings.TrimSpace(args[0])
+		if entries, err := loadCatalogEntries(); err == nil {
+			if entry, found := scenario.FindByName(entries, target); found {
+				selOpts.Exercise = entry.Exercise.Metadata.Name
+				selOpts.Track = entry.Exercise.Metadata.Track
+			} else {
+				selOpts.Track = target
 			}
-			updated, err := scenario.SetMCQSelection(data, m.questions[questionIndex].ID, option.Letter)
-			if err != nil {
-				return quizSaveMsg{questionIndex: questionIndex, letter: option.Letter, err: err}
+		} else {
+			selOpts.Track = target
+		}
+	} else if cur, err := loadCurrentExercise(); err == nil {
+		selOpts.Exercise = cur
+		if entries, err := loadCatalogEntries(); err == nil {
+			if entry, found := scenario.FindByName(entries, cur); found {
+				selOpts.Track = entry.Exercise.Metadata.Track
 			}
-			if err := os.WriteFile(m.labPath, updated, 0o644); err != nil {
-				return quizSaveMsg{questionIndex: questionIndex, letter: option.Letter, err: fmt.Errorf("write lab markdown: %w", err)}
+		}
+	}
+
+	backend := liveMCPBackend{}
+	selected, err := backend.SelectQuestions(ctx, selOpts)
+	if err != nil {
+		return err
+	}
+
+	gymDir, _ := resolveGymDir()
+	cfg, _ := config.Load(gymDir)
+	backendPref := "auto"
+	modelPref := ""
+	var customCmd []string
+	if cfg != nil {
+		backendPref = cfg.Agent.Backend
+		modelPref = cfg.Agent.Model
+		customCmd = cfg.Agent.CustomCommand
+	}
+	if strings.TrimSpace(opts.backend) != "" {
+		backendPref = opts.backend
+	}
+	if strings.TrimSpace(opts.model) != "" {
+		modelPref = opts.model
+	}
+
+	var resolvedAgent *agent.BackendInfo
+	if !opts.noAI {
+		if b, err := agent.ResolveBackend(backendPref, customCmd); err == nil {
+			resolvedAgent = &b
+		}
+	}
+
+	out := cmd.OutOrStdout()
+	reader := bufio.NewReader(cmd.InOrStdin())
+	exePath, _ := os.Executable()
+
+	ColorHeader.Fprintf(out, "Quiz Session (%d question(s) · mode=%s)\n", len(selected), opts.mode)
+	if resolvedAgent != nil {
+		ColorDim.Fprintf(out, "Viva grader: %s (%s)\n", resolvedAgent.ID, resolvedAgent.Kind)
+	} else {
+		ColorDim.Fprintln(out, "Viva grader: self-check rubric mode")
+	}
+	fmt.Fprintln(out)
+
+	passedTotal := 0
+	for i, q := range selected {
+		headerMeta := string(q.Type)
+		if q.Objective != "" {
+			headerMeta += " · obj " + q.Objective
+		}
+		if q.Exercise != "" {
+			headerMeta += " · " + q.Exercise
+		}
+		ColorBold.Fprintf(out, "Q%d/%d [%s]\n", i+1, len(selected), headerMeta)
+		fmt.Fprintln(out, strings.TrimSpace(q.Prompt))
+		fmt.Fprintln(out)
+
+		if len(q.Choices) > 0 {
+			for _, ch := range q.Choices {
+				fmt.Fprintf(out, "  %s) %s\n", strings.ToUpper(ch.Key), ch.Text)
 			}
-			return quizSaveMsg{questionIndex: questionIndex, letter: option.Letter}
+			fmt.Fprintln(out)
+		}
+
+		fmt.Fprint(out, "answer> ")
+		line, readErr := reader.ReadString('\n')
+		ans := strings.TrimSpace(line)
+		if strings.EqualFold(ans, "/quit") || strings.EqualFold(ans, "quit") {
+			fmt.Fprintln(out, "\nQuiz ended early.")
+			break
+		}
+
+		var passed bool
+		var score int
+		var feedback string
+
+		switch q.Type {
+		case questions.TypeMCQ, questions.TypeShortAnswer:
+			var detail string
+			passed, detail = questions.GradeDeterministic(q, ans)
+			if passed {
+				score = 100
+				ColorSuccess.Fprintln(out, "✓ Correct")
+			} else {
+				score = 0
+				ColorError.Fprintf(out, "✗ Incorrect (%s)\n", detail)
+			}
+			if q.Explanation != "" {
+				ColorDim.Fprintf(out, "  %s\n", strings.TrimSpace(q.Explanation))
+			}
+			feedback = detail
+
+		default:
+			if ans == "" {
+				ColorWarning.Fprintln(out, "◌ Skipped.")
+			} else if resolvedAgent != nil {
+				sysPrompt, userPrompt := agent.BuildVivaGradePrompts(q, ans)
+				fmt.Fprintln(out)
+				reply, runErr := agent.Run(ctx, agent.RunRequest{
+					Backend:       resolvedAgent.ID,
+					Model:         modelPref,
+					CustomCommand: customCmd,
+					GymctlBin:     exePath,
+					TasksDir:      tasksDir,
+					SystemPrompt:  sysPrompt,
+					UserPrompt:    userPrompt,
+					OnChunk: func(chunk string) {
+						fmt.Fprint(out, chunk)
+					},
+				})
+				fmt.Fprintln(out)
+				if runErr != nil {
+					ColorWarning.Fprintf(out, "Grader unavailable (%v); showing rubric instead:\n", runErr)
+					printRubric(out, q)
+				} else {
+					passed, score = parseVivaVerdict(reply)
+					feedback = firstLine(reply)
+				}
+			} else {
+				printRubric(out, q)
+				fmt.Fprint(out, "Did your answer hit the rubric? [y/N]: ")
+				selfLine, _ := reader.ReadString('\n')
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(selfLine)), "y") {
+					passed = true
+					score = 100
+				}
+			}
+		}
+
+		if passed {
+			passedTotal++
+		}
+		_ = backend.RecordQuizResult(ctx, questions.QuizAttemptRecord{
+			QuestionID: q.ID,
+			Type:       q.Type,
+			Track:      q.Track,
+			Objective:  q.Objective,
+			Exercise:   q.Exercise,
+			Passed:     passed,
+			Score:      score,
+			Feedback:   feedback,
+		})
+		fmt.Fprintln(out)
+
+		if readErr != nil {
+			break
 		}
 	}
 
-	return m, nil
+	ColorHeader.Fprintf(out, "Session complete: %d/%d passed\n", passedTotal, len(selected))
+	return nil
 }
 
-func (m *quizModel) syncCursorToQuestion() {
-	if len(m.questions) == 0 || len(m.questions[m.current].Options) == 0 {
-		m.cursor = 0
-		return
-	}
-	q := m.questions[m.current]
-	for i, option := range q.Options {
-		if option.Selected {
-			m.cursor = i
-			return
+func printRubric(out interface{ Write([]byte) (int, error) }, q questions.Question) {
+	if len(q.Rubric) > 0 {
+		ColorInfo.Fprintln(out, "Rubric:")
+		for _, item := range q.Rubric {
+			fmt.Fprintf(out, "  • %s\n", item)
 		}
 	}
-	m.cursor = 0
+	if q.Explanation != "" {
+		ColorDim.Fprintf(out, "Note: %s\n", strings.TrimSpace(q.Explanation))
+	}
 }
 
-func renderQuizProgress(questions []*scenario.LabMCQPrompt, current int) string {
-	parts := make([]string, 0, len(questions))
-	for i, q := range questions {
-		status := "○"
-		if len(q.Selected) > 0 {
-			status = "●"
+func parseVivaVerdict(reply string) (passed bool, score int) {
+	m := verdictScoreRe.FindStringSubmatch(reply)
+	if len(m) == 3 {
+		verdict := strings.ToUpper(strings.TrimSpace(m[1]))
+		if n, err := strconv.Atoi(m[2]); err == nil {
+			score = n
 		}
-		if i == current {
-			parts = append(parts, fmt.Sprintf("[%s %s]", status, q.ID))
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%s %s", status, q.ID))
+		return verdict == "PASS" || score >= 70, score
 	}
-	return strings.Join(parts, "   ")
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
+	upper := strings.ToUpper(reply)
+	if strings.Contains(upper, "VERDICT: PASS") {
+		return true, 85
 	}
-	return b
+	return false, 0
 }

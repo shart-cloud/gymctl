@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
 )
 
@@ -44,9 +45,38 @@ func resolveTasksDirectories() ([]string, error) {
 		return resolved, nil
 	}
 
-	// 3. Check local directory (development mode)
-	if _, err := os.Stat("tasks"); err == nil {
-		return []string{"tasks"}, nil
+	// 3. Check local directory (development mode) and combine with any
+	// explicitly registered packs in ~/.gym/packs.yaml (deduplicated).
+	var combined []string
+	seen := map[string]bool{}
+	addUnique := func(dir string) {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			abs = filepath.Clean(dir)
+		}
+		if seen[abs] {
+			return
+		}
+		seen[abs] = true
+		combined = append(combined, abs)
+	}
+
+	if root, m := pack.FindPackRoot("."); m != nil {
+		if absCwd, err := filepath.Abs("."); err == nil && root == absCwd {
+			td := pack.ResolvePackTasksDir(root, m)
+			if info, err := os.Stat(td); err == nil && info.IsDir() {
+				addUnique(td)
+			}
+		}
+	} else if _, err := os.Stat("tasks"); err == nil {
+		addUnique("tasks")
+	}
+
+	for _, pd := range installedPackTasksDirs() {
+		addUnique(pd)
+	}
+	if len(combined) > 0 {
+		return combined, nil
 	}
 
 	// 3b. Tasks directories the current exercise was started from, so
@@ -283,4 +313,64 @@ func loadCurrentTasksDirs() []string {
 		dirs = append(dirs, dir)
 	}
 	return dirs
+}
+
+func installedPackTasksDirs() []string {
+	gymDir, err := resolveGymDir()
+	if err != nil {
+		return nil
+	}
+	packs, err := pack.ListInstalled(gymDir)
+	if err != nil || len(packs) == 0 {
+		return nil
+	}
+	dirs := make([]string, 0, len(packs))
+	seen := map[string]bool{}
+	for _, p := range packs {
+		if p.TasksDir == "" || seen[p.TasksDir] {
+			continue
+		}
+		seen[p.TasksDir] = true
+		dirs = append(dirs, p.TasksDir)
+	}
+	return dirs
+}
+
+// resolveActiveExamsDirs returns candidate exams/ directories from the active
+// tasks directories' pack roots and all registered packs.
+func resolveActiveExamsDirs() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		if strings.TrimSpace(dir) == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if seen[clean] {
+			return
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+
+	for _, td := range parseTasksDirList(tasksDir) {
+		if root, m := pack.FindPackRoot(td); root != "" {
+			add(pack.ResolvePackExamsDir(root, m))
+		}
+		// Fallback for repos without pack.yaml: sibling exams/ next to tasks/
+		if abs, err := filepath.Abs(td); err == nil {
+			add(filepath.Join(filepath.Dir(abs), "exams"))
+		}
+	}
+
+	if gymDir, err := resolveGymDir(); err == nil {
+		if packs, err := pack.ListInstalled(gymDir); err == nil {
+			for _, p := range packs {
+				add(p.ExamsDir)
+			}
+		}
+	}
+	return out
 }

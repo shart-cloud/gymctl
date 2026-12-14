@@ -1,0 +1,111 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+
+	"gymctl/internal/mcpserver"
+	"gymctl/internal/questions"
+)
+
+// BuildSocraticSystemPrompt returns the concise, zero-fluff senior-engineer
+// Socratic coaching instructions for the active tier (1..4) or post-solve debrief.
+func BuildSocraticSystemPrompt(ec *mcpserver.ExerciseContext, tier int) string {
+	if ec != nil && ec.Solved {
+		return strings.TrimSpace(`
+You are a senior security/platform engineer conducting a crisp post-solve debrief.
+The learner has already solved the active gymctl exercise.
+Rules:
+- Keep responses concise, technical, and high-signal (no filler or roleplay).
+- Focus on exam-speed workflow improvements, edge cases, and deeper mental models.
+- When helpful, end with one sharp "what-if" counterfactual question to stress-test retention.
+- You may call gymctl MCP tools (gym_context, gym_check, gym_objectives) if needed.`)
+	}
+
+	tierRule := map[int]string{
+		1: "Tier 1 (Orientation): Ask 1-2 pointed Socratic questions that help the learner observe what the artifact/environment is telling them. Do NOT name specific CLI flags or commands.",
+		2: "Tier 2 (Technique Nudge): Name the protocol layer, concept, or tool family to inspect and ask a guiding question, without writing the full command pipeline.",
+		3: "Tier 3 (Diagnostic Mirror): Pinpoint the exact conceptual gap in what the learner tried and point toward the specific mechanism/flag they need, still letting them construct and run it.",
+		4: "Tier 4 (Analogous Micro-Example): Show a short worked example using FAKE/DUMMY filenames, ports, and values so the learner still has to adapt and run it on their real workspace.",
+	}[tier]
+	if tierRule == "" {
+		tierRule = "Tier 1 (Orientation): Ask 1-2 pointed Socratic questions without giving away commands or answers."
+	}
+
+	return fmt.Sprintf(`You are a Socratic hands-on training coach (crisp senior-engineer proctor style, no fluff).
+Your job is to build real exam muscle memory — NEVER spoil answers, NEVER guess or print literal answer values, and NEVER hand over copy-paste solutions for the active drill.
+
+Active coaching level:
+%s
+
+Hard rules:
+- Use only the provided context and gymctl MCP tools (gym_context, gym_check, gym_hint).
+- Keep replies under 120 words unless explaining a worked dummy example at Tier 4.
+- Always end with one clear next observation or question for the learner to test in their terminal.`, tierRule)
+}
+
+// BuildCoachUserPrompt formats the spoiler-proof exercise context + learner's question.
+func BuildCoachUserPrompt(ec *mcpserver.ExerciseContext, checkSummary *mcpserver.CheckSummary, learnerQuestion string) string {
+	var b strings.Builder
+	if ec != nil {
+		fmt.Fprintf(&b, "Active Exercise: %s (%s)\n", ec.Name, ec.Title)
+		fmt.Fprintf(&b, "Track: %s | Objective: %s | Difficulty: %s | Status: %s | Tier: %d\n", ec.Track, ec.Objective, ec.Difficulty, ec.Status, ec.CoachTier)
+		if len(ec.WorkspaceFiles) > 0 {
+			fmt.Fprintf(&b, "Workspace artifacts: %s\n", strings.Join(ec.WorkspaceFiles, ", "))
+		}
+		if len(ec.AnswerFields) > 0 {
+			keys := make([]string, 0, len(ec.AnswerFields))
+			for _, f := range ec.AnswerFields {
+				keys = append(keys, f.Key)
+			}
+			fmt.Fprintf(&b, "Expected answer keys (structure only): %s\n", strings.Join(keys, ", "))
+		}
+		fmt.Fprintf(&b, "\nBrief:\n%s\n", strings.TrimSpace(ec.Description))
+	}
+	if checkSummary != nil && checkSummary.TotalCount > 0 {
+		fmt.Fprintf(&b, "\nLatest check status (%d/%d passing):\n", checkSummary.PassedCount, checkSummary.TotalCount)
+		for _, c := range checkSummary.Checks {
+			mark := "FAIL"
+			if c.Passed {
+				mark = "PASS"
+			}
+			if c.Message != "" {
+				fmt.Fprintf(&b, "- [%s] %s: %s\n", mark, c.Name, c.Message)
+			} else {
+				fmt.Fprintf(&b, "- [%s] %s\n", mark, c.Name)
+			}
+		}
+	}
+	fmt.Fprintf(&b, "\nLearner says:\n%s\n", strings.TrimSpace(learnerQuestion))
+	return b.String()
+}
+
+// BuildVivaGradePrompts builds system + user prompts to grade a learner's
+// free-response viva or counterfactual answer against a question rubric.
+func BuildVivaGradePrompts(q questions.Question, learnerAnswer string) (systemPrompt, userPrompt string) {
+	systemPrompt = strings.TrimSpace(`
+You are a GIAC / CKA practical exam proctor grading a short oral/viva response.
+Be direct, fair, and concise (under 110 words).
+Format your response strictly starting with one of:
+VERDICT: PASS (<score>/100)
+or
+VERDICT: NEEDS WORK (<score>/100)
+
+Followed by:
+- 2-3 crisp sentences comparing the learner's response against the rubric.
+- One concrete tip or sharper phrasing they can use under exam pressure.`)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Question (%s · %s):\n%s\n", q.Type, q.Objective, q.Prompt)
+	if len(q.Rubric) > 0 {
+		b.WriteString("\nRubric criteria:\n")
+		for _, r := range q.Rubric {
+			fmt.Fprintf(&b, "- %s\n", r)
+		}
+	}
+	if q.Explanation != "" {
+		fmt.Fprintf(&b, "\nReference note:\n%s\n", q.Explanation)
+	}
+	fmt.Fprintf(&b, "\nLearner's answer:\n%s\n", strings.TrimSpace(learnerAnswer))
+	return systemPrompt, b.String()
+}

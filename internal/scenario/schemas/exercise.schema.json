@@ -25,7 +25,11 @@
     },
     "spec": {
       "type": "object",
-      "required": ["difficulty", "description", "environment", "checks", "hints"],
+      "required": ["difficulty", "description", "environment", "hints"],
+      "anyOf": [
+        {"required": ["checks"]},
+        {"required": ["answers"]}
+      ],
       "properties": {
         "difficulty": {
           "type": "string",
@@ -168,9 +172,65 @@
           },
           "additionalProperties": true
         },
+        "generator": {
+          "type": "object",
+          "required": ["command"],
+          "properties": {
+            "command": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string"}
+            },
+            "answerKey": {"type": "string"},
+            "fallbackStatic": {"type": "boolean"},
+            "timeout": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        "answers": {
+          "type": "object",
+          "required": ["fields"],
+          "properties": {
+            "file": {"type": "string"},
+            "format": {
+              "type": "string",
+              "enum": ["kv", "json"]
+            },
+            "answerKey": {"type": "string"},
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                  "key": {"type": "string"},
+                  "prompt": {"type": "string"},
+                  "type": {
+                    "type": "string",
+                    "enum": ["string", "int", "number", "set", "file_sha256"]
+                  },
+                  "filePath": {"type": "string"},
+                  "caseInsensitive": {"type": "boolean"},
+                  "tolerance": {"type": "number"},
+                  "separator": {"type": "string"},
+                  "expect": {
+                    "type": "object",
+                    "properties": {
+                      "fromKey": {"type": "string"},
+                      "value": {}
+                    },
+                    "additionalProperties": true
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        },
         "checks": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "object",
             "required": ["name", "type"]

@@ -136,12 +136,21 @@ func newObjectivesCmd() *cobra.Command {
 }
 
 func loadObjectiveDefinitions(track, path string, entries []scenario.CatalogEntry) ([]objectiveSummary, string, error) {
+	examsDirs := resolveActiveExamsDirs()
 	examName := strings.ToUpper(track)
-	if def, ok := internalexam.BuiltIn(track); ok {
+	var resolvedDef *internalexam.Definition
+	if def, ok := internalexam.Resolve(track, examsDirs); ok {
 		examName = def.Name
+		resolvedDef = &def
 	}
 
 	if strings.TrimSpace(path) == "" {
+		// Prefer objectives embedded directly in a pack's exam.yaml when present.
+		if resolvedDef != nil {
+			if defs := objectivesFromExamDef(*resolvedDef); len(defs) > 0 {
+				return defs, examName, nil
+			}
+		}
 		path = defaultObjectivesFile(track)
 	}
 
@@ -320,10 +329,29 @@ func domainNameForObjective(objectiveID, track string) string {
 	if len(parts) == 0 {
 		return "Objectives"
 	}
-	if def, ok := internalexam.BuiltIn(track); ok {
+	if def, ok := internalexam.Resolve(track, resolveActiveExamsDirs()); ok {
 		return def.DomainNameByID(parts[0])
 	}
 	return "Objectives"
+}
+
+func objectivesFromExamDef(def internalexam.Definition) []objectiveSummary {
+	var defs []objectiveSummary
+	for _, domain := range def.Domains {
+		for _, obj := range domain.Objectives {
+			title := strings.TrimSpace(obj.Title)
+			if title == "" {
+				title = obj.Text
+			}
+			defs = append(defs, objectiveSummary{
+				ID:     obj.ID,
+				Title:  title,
+				Domain: domain.Name,
+			})
+		}
+	}
+	sort.Slice(defs, func(i, j int) bool { return defs[i].ID < defs[j].ID })
+	return defs
 }
 
 func domainNameForObjectiveWithFallback(objectiveID, fallback, track string) string {

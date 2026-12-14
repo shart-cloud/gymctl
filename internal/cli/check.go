@@ -79,7 +79,7 @@ func newCheckCmd() *cobra.Command {
 			if err := configureExerciseKubeconfigEnv(ctx, exercise); err != nil {
 				return err
 			}
-			if err := exportCheckEnv(exercise); err != nil {
+			if err := exportCheckEnv(exercise, exerciseDir); err != nil {
 				return err
 			}
 
@@ -102,7 +102,23 @@ func newCheckCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout())
 			}
 
-			results, allPassed := checks.RunExerciseChecks(ctx, exercise, workDir)
+			var results []checks.Result
+			allPassed := true
+			if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
+				gymWorkDir, err := resolveWorkDir(exercise.Metadata.Name)
+				if err != nil {
+					return err
+				}
+				keyPath := resolveExerciseAnswerKey(exercise, exerciseDir)
+				ansResults, ansPassed := checks.RunAnswerChecks(exercise, gymWorkDir, keyPath)
+				results = append(results, ansResults...)
+				allPassed = allPassed && ansPassed
+			}
+			if len(exercise.Spec.Checks) > 0 {
+				checkResults, checksPassed := checks.RunExerciseChecks(ctx, exercise, workDir)
+				results = append(results, checkResults...)
+				allPassed = allPassed && checksPassed
+			}
 
 			var mcqResults []checks.MCQResult
 			checksFile, _, err := scenario.LoadChecksFileIfExists(exerciseDir)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,16 +10,17 @@ import (
 	"sort"
 	"strings"
 
+	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
 )
 
 // Local exercises are drilled in a per-exercise workspace under
 // ~/.gym/workdir/<name> instead of inside the task repo. Start copies the
-// task's artifacts in (answer keys excluded, so they can't be read while
-// solving) and writes QUESTION.md so the brief is always one `cat` away.
-// Checks still run from the task directory, so task.yaml paths like
-// artifacts/<key>.json keep working unchanged; they find the user's output
-// files (answer.txt, rules, ...) through $GYM_WORKDIR.
+// task's artifacts in (or runs spec.generator with a fresh seed), excluding
+// answer keys so they can't be read while solving, and writes QUESTION.md so
+// the brief is always one `cat` away.
+// Checks run with $GYM_WORKDIR pointing to the workspace and $GYM_ANSWER_KEY
+// pointing to the active attempt's private answer key (when present).
 
 const (
 	workspaceArtifactsDir = "artifacts"
@@ -28,12 +30,22 @@ const (
 
 // workspaceEnvKeys are the variables a drill exports into the user's shell.
 // They are unset before each start so values from a previous drill never leak.
-var workspaceEnvKeys = []string{"GYM_EXERCISE", "GYM_WORKDIR", "PCAP"}
+var workspaceEnvKeys = []string{"GYM_EXERCISE", "GYM_WORKDIR", "GYM_SEED", "PCAP", "EVTX"}
+
+type localWorkspaceOptions struct {
+	Fresh    bool
+	Seed     int64
+	OnNotice func(string)
+}
 
 // prepareLocalWorkspace builds the drill workspace. A fresh attempt moves the
 // previous attempt's files into previous-attempt/ so stale answers can't pass
 // the new attempt; resuming (fresh=false) leaves them in place.
 func prepareLocalWorkspace(exercise *scenario.Exercise, taskDir string, fresh bool) (string, error) {
+	return prepareLocalWorkspaceWithOptions(context.Background(), exercise, taskDir, localWorkspaceOptions{Fresh: fresh})
+}
+
+func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Exercise, taskDir string, opts localWorkspaceOptions) (string, error) {
 	workDir, err := resolveWorkDir(exercise.Metadata.Name)
 	if err != nil {
 		return "", err
@@ -41,31 +53,78 @@ func prepareLocalWorkspace(exercise *scenario.Exercise, taskDir string, fresh bo
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return "", fmt.Errorf("create workspace: %w", err)
 	}
-	if fresh {
+	if opts.Fresh || opts.Seed > 0 {
 		if err := archivePreviousAttempt(workDir); err != nil {
 			return "", err
 		}
 	}
 
-	// Refresh artifacts on every start so they always match the task and any
-	// accidental edits from a previous attempt are undone. Everything else in
-	// the workspace (notes, extracted files) is left alone.
 	dst := filepath.Join(workDir, workspaceArtifactsDir)
-	if err := os.RemoveAll(dst); err != nil {
-		return "", fmt.Errorf("refresh workspace artifacts: %w", err)
-	}
-	src := filepath.Join(taskDir, workspaceArtifactsDir)
-	if info, err := os.Stat(src); err == nil && info.IsDir() {
-		if err := copyArtifacts(src, dst); err != nil {
+	var attempt *AttemptState
+
+	if exercise.Spec.Generator != nil && len(exercise.Spec.Generator.Command) > 0 {
+		existing, existingErr := loadAttemptState(exercise.Metadata.Name)
+		resumeGenerated := !opts.Fresh && opts.Seed == 0 && existingErr == nil && existing.Generated && hasWorkspaceArtifacts(workDir)
+
+		if resumeGenerated {
+			attempt = existing
+		} else {
+			genState, genErr := runExerciseGenerator(ctx, exercise, taskDir, dst, opts.Seed)
+			if genErr == nil {
+				attempt = genState
+			} else if generatorFallbackStatic(exercise.Spec.Generator) && hasStaticArtifacts(taskDir) {
+				if opts.OnNotice != nil {
+					opts.OnNotice(fmt.Sprintf("generator unavailable (%v); using static artifacts", genErr))
+				}
+				if err := refreshStaticArtifacts(taskDir, dst); err != nil {
+					return "", err
+				}
+				fallback := AttemptState{
+					Exercise:     exercise.Metadata.Name,
+					Generated:    false,
+					FallbackNote: genErr.Error(),
+				}
+				_ = saveAttemptState(fallback)
+				attempt = &fallback
+			} else {
+				return "", genErr
+			}
+		}
+	} else {
+		// Static exercise: refresh artifacts on every start so they always match
+		// the task and any accidental edits from a previous attempt are undone.
+		if err := refreshStaticArtifacts(taskDir, dst); err != nil {
 			return "", err
 		}
 	}
 
-	question := renderQuestion(exercise, workDir)
+	question := renderQuestionWithAttempt(exercise, workDir, attempt)
 	if err := os.WriteFile(filepath.Join(workDir, workspaceQuestionFile), []byte(question), 0o644); err != nil {
 		return "", fmt.Errorf("write %s: %w", workspaceQuestionFile, err)
 	}
 	return workDir, nil
+}
+
+func hasStaticArtifacts(taskDir string) bool {
+	info, err := os.Stat(filepath.Join(taskDir, workspaceArtifactsDir))
+	return err == nil && info.IsDir()
+}
+
+func hasWorkspaceArtifacts(workDir string) bool {
+	return len(listWorkspaceArtifacts(workDir)) > 0
+}
+
+func refreshStaticArtifacts(taskDir, dst string) error {
+	if err := os.RemoveAll(dst); err != nil {
+		return fmt.Errorf("refresh workspace artifacts: %w", err)
+	}
+	src := filepath.Join(taskDir, workspaceArtifactsDir)
+	if info, err := os.Stat(src); err == nil && info.IsDir() {
+		if err := copyArtifacts(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isAnswerKeyFile(name string) bool {
@@ -136,8 +195,8 @@ func workspacePcap(workDir string) string {
 	return found[0]
 }
 
-// localWorkspaceEnv returns GYM_WORKDIR and PCAP for a local exercise whose
-// workspace has been prepared.
+// localWorkspaceEnv returns GYM_WORKDIR, GYM_SEED (when generated), and any
+// pack-configured workspaceEnv variables (defaulting to $PCAP) for a local exercise.
 func localWorkspaceEnv(exercise *scenario.Exercise) map[string]string {
 	env := map[string]string{}
 	if exercise.Spec.Environment.Type != "local" {
@@ -151,13 +210,42 @@ func localWorkspaceEnv(exercise *scenario.Exercise) map[string]string {
 		return env
 	}
 	env["GYM_WORKDIR"] = workDir
-	if pcap := workspacePcap(workDir); pcap != "" {
-		env["PCAP"] = pcap
+
+	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil && st.Generated && st.Seed > 0 {
+		env["GYM_SEED"] = fmt.Sprintf("%d", st.Seed)
+	}
+
+	rules := activePackWorkspaceEnvRules()
+	for k, v := range pack.ResolveWorkspaceEnv(workDir, rules) {
+		env[k] = v
 	}
 	return env
 }
 
+func activePackWorkspaceEnvRules() []pack.WorkspaceEnvRule {
+	var rules []pack.WorkspaceEnvRule
+	seen := map[string]bool{}
+	for _, td := range parseTasksDirList(tasksDir) {
+		if _, m := pack.FindPackRoot(td); m != nil {
+			for _, r := range m.Spec.WorkspaceEnv {
+				if !seen[r.Name] {
+					seen[r.Name] = true
+					rules = append(rules, r)
+				}
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return pack.DefaultWorkspaceEnvRules
+	}
+	return rules
+}
+
 func renderQuestion(exercise *scenario.Exercise, workDir string) string {
+	return renderQuestionWithAttempt(exercise, workDir, nil)
+}
+
+func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, attempt *AttemptState) string {
 	var b strings.Builder
 	title := exercise.Metadata.DisplayTitle()
 	fmt.Fprintf(&b, "# %s\n\n", title)
@@ -172,9 +260,32 @@ func renderQuestion(exercise *scenario.Exercise, workDir string) string {
 	if exercise.Spec.EstimatedTime != "" {
 		meta = append(meta, exercise.Spec.EstimatedTime)
 	}
+	if attempt != nil && attempt.Generated && attempt.Seed > 0 {
+		meta = append(meta, fmt.Sprintf("seed %d", attempt.Seed))
+	}
 	fmt.Fprintf(&b, "%s\n\n", strings.Join(meta, " · "))
 
 	fmt.Fprintf(&b, "%s\n", strings.TrimRight(exercise.Spec.Description, "\n"))
+
+	if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
+		ansFile := exercise.Spec.Answers.File
+		if strings.TrimSpace(ansFile) == "" {
+			ansFile = "answer.txt"
+		}
+		fmt.Fprintf(&b, "\n## Answer Format (`%s`)\n\n", ansFile)
+		for _, field := range exercise.Spec.Answers.Fields {
+			if field.Type == "file_sha256" && field.FilePath != "" {
+				fmt.Fprintf(&b, "- File `%s`: %s\n", field.FilePath, field.Prompt)
+				continue
+			}
+			if field.Prompt != "" {
+				fmt.Fprintf(&b, "- `%s=<value>` — %s\n", field.Key, field.Prompt)
+			} else {
+				fmt.Fprintf(&b, "- `%s=<value>`\n", field.Key)
+			}
+		}
+		b.WriteString("\nTip: run `gymctl answer` to fill these interactively.\n")
+	}
 
 	files := listWorkspaceArtifacts(workDir)
 	if len(files) > 0 {
@@ -188,7 +299,7 @@ func renderQuestion(exercise *scenario.Exercise, workDir string) string {
 	}
 
 	b.WriteString("\nWrite answer files (answer.txt, rules, extracted files) in this directory.\n")
-	b.WriteString("\n---\n`gymctl q` re-shows this · `gymctl check` grades · `gymctl hint` costs points\n")
+	b.WriteString("\n---\n`gymctl q` re-shows this · `gymctl answer` fills answers · `gymctl check` grades · `gymctl hint` costs points\n")
 	return b.String()
 }
 
@@ -242,9 +353,10 @@ func archivePreviousAttempt(workDir string) error {
 	return nil
 }
 
-// exportCheckEnv makes the drill workspace visible to check scripts, which
-// run from the task directory and read the user's files via $GYM_WORKDIR.
-func exportCheckEnv(exercise *scenario.Exercise) error {
+// exportCheckEnv makes the drill workspace and active answer key visible to
+// check scripts, which run from the task directory and read the user's files
+// via $GYM_WORKDIR and the active key via $GYM_ANSWER_KEY.
+func exportCheckEnv(exercise *scenario.Exercise, taskDir string) error {
 	if exercise.Spec.Environment.Type != "local" {
 		return nil
 	}
@@ -252,5 +364,13 @@ func exportCheckEnv(exercise *scenario.Exercise) error {
 	if err != nil {
 		return err
 	}
-	return os.Setenv("GYM_WORKDIR", workDir)
+	if err := os.Setenv("GYM_WORKDIR", workDir); err != nil {
+		return err
+	}
+	if keyPath := resolveExerciseAnswerKey(exercise, taskDir); keyPath != "" {
+		_ = os.Setenv("GYM_ANSWER_KEY", keyPath)
+	} else {
+		_ = os.Unsetenv("GYM_ANSWER_KEY")
+	}
+	return nil
 }
