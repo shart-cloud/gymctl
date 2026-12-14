@@ -236,7 +236,7 @@ func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario
 	}
 
 	if allPassed {
-		if err := markCompleted(entry.Exercise); err != nil {
+		if err := markCompleted(entry.Exercise, passedCount, len(results)); err != nil {
 			ColorDim.Fprintf(out, "  warning: could not save progress: %v\n", err)
 		}
 		pet.RenderCLI(out, entry.Exercise.Spec.JerryDialog, "onComplete", entry.Exercise.Metadata.Name)

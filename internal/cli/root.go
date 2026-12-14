@@ -96,5 +96,7 @@ func init() {
 		newCoachCmd(),
 		newMCPCmd(),
 		newCockpitCmd(),
+		newDrillCmd(),
+		newReadinessCmd(),
 	)
 }

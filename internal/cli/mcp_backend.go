@@ -405,6 +405,11 @@ func (b liveMCPBackend) TerminalSnapshot(ctx context.Context, maxLines int) (ter
 	return termemu.FetchSnapshot(ctx, gymDir, maxLines)
 }
 
+func (b liveMCPBackend) Readiness(_ context.Context, target string) (*mcpserver.ReadinessReport, error) {
+	report, _, err := computeReadinessReport(target, false)
+	return report, err
+}
+
 func resolveActiveQuestionsDirs() []string {
 	var out []string
 	seen := map[string]bool{}

@@ -12,6 +12,7 @@ import (
 	"gymctl/internal/environment"
 	"gymctl/internal/pet"
 	"gymctl/internal/progress"
+	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 	"gymctl/internal/ui"
 )
@@ -284,6 +285,12 @@ func markStarted(exercise *scenario.Exercise) (bool, error) {
 		entry.StartedAt = time.Now().UTC().Format(time.RFC3339)
 		entry.HintsUsed = 0
 		entry.Resets = 0
+		if gymDir, err := resolveGymDir(); err == nil {
+			if ts, err := questions.LoadTutorState(gymDir); err == nil {
+				delete(ts.CoachTiers, exercise.Metadata.Name)
+				_ = questions.SaveTutorState(gymDir, ts)
+			}
+		}
 	}
 	entry.Status = "in_progress"
 	progressFile.Exercises[exercise.Metadata.Name] = entry

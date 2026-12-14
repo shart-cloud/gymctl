@@ -81,6 +81,41 @@ type ObjectiveItemSummary struct {
 	Tasks  []string `json:"tasks,omitempty"`
 }
 
+type ReadinessReport struct {
+	Target              string                `json:"target"`
+	Name                string                `json:"name"`
+	OverallReadinessPct int                   `json:"overallReadinessPct"`
+	PassingTargetPct    int                   `json:"passingTargetPct"`
+	Verdict             string                `json:"verdict"`
+	Ready               int                   `json:"ready"`
+	Rusty               int                   `json:"rusty"`
+	Learning            int                   `json:"learning"`
+	Unseen              int                   `json:"unseen"`
+	Total               int                   `json:"total"`
+	Domains             []DomainReadiness     `json:"domains"`
+	RecommendedNext     []DrillRecommendation `json:"recommendedNext"`
+}
+
+type DomainReadiness struct {
+	Domain       string `json:"domain"`
+	Ready        int    `json:"ready"`
+	Rusty        int    `json:"rusty"`
+	Learning     int    `json:"learning"`
+	Unseen       int    `json:"unseen"`
+	Total        int    `json:"total"`
+	ColdPassPct  int    `json:"coldPassPct"`
+	ReadinessPct int    `json:"readinessPct"`
+}
+
+type DrillRecommendation struct {
+	Exercise         string `json:"exercise"`
+	Title            string `json:"title"`
+	Domain           string `json:"domain"`
+	EstimatedMinutes int    `json:"estimatedMinutes"`
+	Readiness        string `json:"readiness"`
+	Reason           string `json:"reason"`
+}
+
 // Backend supplies live gymctl state to the MCP server without exposing
 // filesystem secrets or answer keys.
 type Backend interface {
@@ -92,6 +127,7 @@ type Backend interface {
 	RecordCoachTier(ctx context.Context, exerciseName string, tier int) error
 	RecordQuizResult(ctx context.Context, rec questions.QuizAttemptRecord) error
 	TerminalSnapshot(ctx context.Context, maxLines int) (termemu.Snapshot, error)
+	Readiness(ctx context.Context, target string) (*ReadinessReport, error)
 }
 
 // New constructs a configured gymctl MCP server with all spoiler-proof tools.
@@ -235,6 +271,20 @@ func New(version string, backend Backend) *mcp.Server {
 			return errorResult(err), nil, nil
 		}
 		return jsonResult(snap), nil, nil
+	})
+
+	type readinessArgs struct {
+		Target string `json:"target" jsonschema:"Exam or track ID (e.g. gx-ia, gx-cs, cka, cks)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "gym_readiness",
+		Description: "Return honest exam readiness score, skill-decay counts (ready/rusty/learning/unseen), domain heatmap, and highest-ROI next drills.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args readinessArgs) (*mcp.CallToolResult, any, error) {
+		rep, err := backend.Readiness(ctx, args.Target)
+		if err != nil {
+			return errorResult(err), nil, nil
+		}
+		return jsonResult(rep), nil, nil
 	})
 
 	return srv

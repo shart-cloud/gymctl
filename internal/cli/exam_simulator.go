@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	internalexam "gymctl/internal/exam"
+	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 )
 
@@ -320,6 +321,8 @@ func newExamSubmitCmd() *cobra.Command {
 			session.AccrueCurrentTime(now)
 
 			backend := liveMCPBackend{}
+			progressPath, _ := resolveProgressFile()
+			pf, _ := progress.Load(progressPath)
 			passedQuestions := 0
 			for i := range session.Questions {
 				q := &session.Questions[i]
@@ -331,6 +334,22 @@ func newExamSubmitCmd() *cobra.Command {
 				if q.Passed {
 					passedQuestions++
 				}
+				if pf != nil && (q.Visited || q.Passed) {
+					targetSec := int64(q.EstimatedMinutes) * 60
+					progress.RecordAttempt(pf, progress.AttemptRecord{
+						Exercise:        q.Exercise,
+						Seed:            q.Seed,
+						ExamSessionID:   session.ID,
+						CompletedAt:     now.Format(time.RFC3339),
+						DurationSeconds: q.ActiveSeconds,
+						Passed:          q.Passed,
+						ChecksPassed:    q.ChecksPassed,
+						ChecksTotal:     q.ChecksTotal,
+					}, targetSec)
+				}
+			}
+			if pf != nil && progressPath != "" {
+				_ = progress.Save(progressPath, pf)
 			}
 
 			pct := 0

@@ -76,6 +76,10 @@ func (f *fakeBackend) TerminalSnapshot(_ context.Context, _ int) (termemu.Snapsh
 	return termemu.Snapshot{Active: true, Text: "$ tshark -r $PCAP -Y http\n(0 packets)"}, nil
 }
 
+func (f *fakeBackend) Readiness(_ context.Context, target string) (*ReadinessReport, error) {
+	return &ReadinessReport{Target: target, Name: "GX-IA", OverallReadinessPct: 42, Verdict: "BUILDING"}, nil
+}
+
 func TestMCPServerToolRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeBackend{}
@@ -97,8 +101,8 @@ func TestMCPServerToolRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 7 {
-		t.Fatalf("expected 7 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 8 {
+		t.Fatalf("expected 8 MCP tools, got %d", len(tools.Tools))
 	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gym_context"})

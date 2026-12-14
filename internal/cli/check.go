@@ -13,6 +13,7 @@ import (
 	"gymctl/internal/environment"
 	"gymctl/internal/pet"
 	"gymctl/internal/progress"
+	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 )
 
@@ -194,7 +195,7 @@ func newCheckCmd() *cobra.Command {
 
 				score := 0
 				if allPassed {
-					if err := markCompleted(exercise); err != nil {
+					if err := markCompleted(exercise, passedCount, totalCount); err != nil {
 						return err
 					}
 					resolvedProgressPath, err := resolveProgressFile()
@@ -261,7 +262,7 @@ func newCheckCmd() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout())
 
 			if allPassed {
-				if err := markCompleted(exercise); err != nil {
+				if err := markCompleted(exercise, passedCount, totalCount); err != nil {
 					return err
 				}
 				pet.RenderCLI(cmd.OutOrStdout(), exercise.Spec.JerryDialog, "onComplete", exercise.Metadata.Name)
@@ -305,7 +306,7 @@ func newCheckCmd() *cobra.Command {
 	return cmd
 }
 
-func markCompleted(exercise *scenario.Exercise) error {
+func markCompleted(exercise *scenario.Exercise, passedCount, totalCount int) error {
 	path, err := resolveProgressFile()
 	if err != nil {
 		return err
@@ -320,8 +321,9 @@ func markCompleted(exercise *scenario.Exercise) error {
 	if entry.Status == "completed" {
 		return nil
 	}
+	now := time.Now().UTC()
 	entry.Status = "completed"
-	entry.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	entry.CompletedAt = now.Format(time.RFC3339)
 	baseScore := defaultPoints(exercise.Spec.Points)
 	penalty := 0
 	for i := 0; i < entry.HintsUsed && i < len(exercise.Spec.Hints); i++ {
@@ -331,12 +333,40 @@ func markCompleted(exercise *scenario.Exercise) error {
 		penalty = baseScore
 	}
 	entry.Score = baseScore - penalty
+	var durationSec int64
 	if entry.StartedAt != "" {
 		if t, err := time.Parse(time.RFC3339, entry.StartedAt); err == nil {
-			entry.TimeSpent = formatDuration(time.Since(t).Round(time.Second))
+			d := now.Sub(t).Round(time.Second)
+			entry.TimeSpent = formatDuration(d)
+			durationSec = int64(d.Seconds())
 		}
 	}
 	progressFile.Exercises[exercise.Metadata.Name] = entry
+
+	var seed int64
+	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil && st != nil {
+		seed = st.Seed
+	}
+	coachTier := 0
+	if gymDir, err := resolveGymDir(); err == nil {
+		if ts, err := questions.LoadTutorState(gymDir); err == nil {
+			coachTier = ts.CoachTiers[exercise.Metadata.Name]
+		}
+	}
+
+	targetSec := int64(estimatedMinutes(exercise.Spec.EstimatedTime)) * 60
+	progress.RecordAttempt(progressFile, progress.AttemptRecord{
+		Exercise:        exercise.Metadata.Name,
+		Seed:            seed,
+		StartedAt:       entry.StartedAt,
+		CompletedAt:     entry.CompletedAt,
+		DurationSeconds: durationSec,
+		HintsUsed:       entry.HintsUsed,
+		CoachTierUsed:   coachTier,
+		Passed:          true,
+		ChecksPassed:    passedCount,
+		ChecksTotal:     totalCount,
+	}, targetSec)
 
 	return progress.Save(path, progressFile)
 }
