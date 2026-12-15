@@ -78,6 +78,53 @@ answers to `answer.txt`. Grading compares them with `answer-key.json` via
 
 The full field list is in `internal/scenario/schemas/exercise.schema.json`.
 
+## Answer fields
+
+Each entry in `spec.answers.fields` is one question. The learner answers it in
+`answer.txt` (`key=value`), with an `ANSWER_<KEY>` variable and `gymctl grade`,
+or in the `gymctl grade --form` window.
+
+| `type` | Learner types | Grading options |
+| --- | --- | --- |
+| `text` (or `string`) | free text | `caseInsensitive`; `contains: true` passes when the expected text appears in the answer |
+| `int` | a whole number | exact |
+| `number` | a number | `tolerance` (absolute) or `tolerancePercent` (of the expected value) |
+| `set` | comma-separated items | order ignored |
+| `choice` | the letter of one option | the chosen option must match `expect` |
+| `file_sha256` | nothing; grades a file in the workspace | hash of `path` |
+
+A `choice` field lists at least two `choices`, each with a `key` (the letter)
+and `text`. Add `value` when the answer key stores something other than the
+text, such as `"yes"`. Quote `yes`, `no`, `on` and `off` in YAML, or they load
+as booleans.
+
+```yaml
+answers:
+  file: answer.txt
+  answerKey: answer-key.json
+  fields:
+    - key: c2_domain
+      prompt: "Domain the beacon calls"
+      type: text
+      caseInsensitive: true
+      expect:
+        fromKey: ".c2_domain"
+    - key: scan_type
+      prompt: "Which scan is this?"
+      type: choice
+      choices:
+        - { key: A, text: "TCP connect scan", value: connect }
+        - { key: B, text: "SYN scan", value: syn }
+        - { key: C, text: "FIN scan", value: fin }
+      expect:
+        fromKey: ".scan_type"
+```
+
+The variable name is the key in capitals, with anything that is not a letter or
+digit turned into `_`: `c2_domain` becomes `ANSWER_C2_DOMAIN`. `gymctl
+validate` rejects two keys that map to the same variable, choices without
+`type: choice`, and options that only apply to another type.
+
 ## Check it
 
 ```sh
@@ -100,8 +147,8 @@ setup steps) and any validation issues.
 gymctl --tasks-dir ./log-basics start log-basics-first-steps
 cd ~/.gym/workdir/log-basics-first-steps
 grep -c "Failed password" artifacts/auth.log
-gymctl answer            # or write answer.txt yourself
-gymctl check
+export ANSWER_FAILED_LOGINS=5 ANSWER_TOP_USER=...
+gymctl grade             # or gymctl grade --form, or write answer.txt yourself
 ```
 
 To make the pack available to every command without `--tasks-dir`, register

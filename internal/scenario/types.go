@@ -271,14 +271,32 @@ type AnswerSpec struct {
 }
 
 type AnswerField struct {
-	Key             string        `yaml:"key"`
-	Prompt          string        `yaml:"prompt,omitempty"`
-	Type            string        `yaml:"type,omitempty"`
-	FilePath        string        `yaml:"filePath,omitempty"`
-	CaseInsensitive bool          `yaml:"caseInsensitive,omitempty"`
-	Tolerance       *float64      `yaml:"tolerance,omitempty"`
-	Separator       string        `yaml:"separator,omitempty"`
-	Expect          *AnswerExpect `yaml:"expect,omitempty"`
+	Key             string   `yaml:"key"`
+	Prompt          string   `yaml:"prompt,omitempty"`
+	Type            string   `yaml:"type,omitempty"`
+	FilePath        string   `yaml:"filePath,omitempty"`
+	CaseInsensitive bool     `yaml:"caseInsensitive,omitempty"`
+	Tolerance       *float64 `yaml:"tolerance,omitempty"`
+	// TolerancePercent allows a number answer within this percentage of the
+	// expected value, so a regenerated answer key keeps the same leniency.
+	TolerancePercent *float64 `yaml:"tolerancePercent,omitempty"`
+	// Contains passes a text answer that contains the expected value, for
+	// answers such as payloads that learners quote with surrounding text.
+	Contains  bool   `yaml:"contains,omitempty"`
+	Separator string `yaml:"separator,omitempty"`
+	// Choices makes a "choice" field multiple choice. The learner answers with
+	// a choice's key (A, B, ...), its value or its text.
+	Choices []AnswerChoice `yaml:"choices,omitempty"`
+	Expect  *AnswerExpect  `yaml:"expect,omitempty"`
+}
+
+// AnswerChoice is one option of a multiple-choice answer field. Value is what
+// the answer key holds for this option (for example "syn"); when empty, the
+// expected value is matched against Key and Text.
+type AnswerChoice struct {
+	Key   string `yaml:"key"`
+	Text  string `yaml:"text"`
+	Value string `yaml:"value,omitempty"`
 }
 
 type AnswerExpect struct {

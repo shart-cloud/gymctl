@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -62,6 +63,10 @@ func printQuestion(cmd *cobra.Command, exercise *scenario.Exercise) {
 	ColorDim.Fprintln(out, meta)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, exercise.Spec.Description)
+	if help := answerInstructions(exercise); help != "" {
+		fmt.Fprintln(out, strings.TrimSpace(help))
+		fmt.Fprintln(out)
+	}
 
 	env := localWorkspaceEnv(exercise)
 	if workDir := env["GYM_WORKDIR"]; workDir != "" {

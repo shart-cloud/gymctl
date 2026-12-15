@@ -252,6 +252,44 @@ func activePackWorkspaceEnvRules() []pack.WorkspaceEnvRule {
 	return rules
 }
 
+// answerInstructions explains how to answer an exercise with declared answer
+// fields: one ANSWER_<KEY> variable per field, then gymctl grade, or the form.
+// It returns "" for exercises graded only by checks.
+func answerInstructions(exercise *scenario.Exercise) string {
+	if exercise.Spec.Answers == nil || len(exercise.Spec.Answers.Fields) == 0 {
+		return ""
+	}
+	ansFile := exercise.Spec.Answers.File
+	if strings.TrimSpace(ansFile) == "" {
+		ansFile = "answer.txt"
+	}
+	var b strings.Builder
+	b.WriteString("\n## Answers\n\n")
+	hasChoice := false
+	for _, field := range exercise.Spec.Answers.Fields {
+		hasChoice = hasChoice || field.FieldType() == "choice"
+		if !field.TakesInput() {
+			fmt.Fprintf(&b, "- File `%s`: %s\n", field.FilePath, field.Prompt)
+			continue
+		}
+		line := fmt.Sprintf("- `%s`", field.EnvVar())
+		if field.Prompt != "" {
+			line += " — " + field.Prompt
+		}
+		b.WriteString(line + "\n")
+		for _, c := range field.Choices {
+			fmt.Fprintf(&b, "  - **%s** %s\n", c.Key, c.Text)
+		}
+	}
+	b.WriteString("\nExport each variable, then run `gymctl grade`.")
+	if hasChoice {
+		b.WriteString(" Multiple choice takes the letter.")
+	}
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "Or run `gymctl grade --form` to answer in a form, or write `key=value` lines to `%s`.\n", ansFile)
+	return b.String()
+}
+
 func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, attempt *AttemptState) string {
 	var b strings.Builder
 	title := exercise.Metadata.DisplayTitle()
@@ -274,25 +312,7 @@ func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, atte
 
 	fmt.Fprintf(&b, "%s\n", strings.TrimRight(exercise.Spec.Description, "\n"))
 
-	if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
-		ansFile := exercise.Spec.Answers.File
-		if strings.TrimSpace(ansFile) == "" {
-			ansFile = "answer.txt"
-		}
-		fmt.Fprintf(&b, "\n## Answer Format (`%s`)\n\n", ansFile)
-		for _, field := range exercise.Spec.Answers.Fields {
-			if field.Type == "file_sha256" && field.FilePath != "" {
-				fmt.Fprintf(&b, "- File `%s`: %s\n", field.FilePath, field.Prompt)
-				continue
-			}
-			if field.Prompt != "" {
-				fmt.Fprintf(&b, "- `%s=<value>` — %s\n", field.Key, field.Prompt)
-			} else {
-				fmt.Fprintf(&b, "- `%s=<value>`\n", field.Key)
-			}
-		}
-		b.WriteString("\nTip: run `gymctl answer` to fill these interactively.\n")
-	}
+	b.WriteString(answerInstructions(exercise))
 
 	files := listWorkspaceArtifacts(workDir)
 	if len(files) > 0 {

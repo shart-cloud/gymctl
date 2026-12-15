@@ -97,6 +97,18 @@ func newAnswerCmd() *cobra.Command {
 					}
 					existing[strings.TrimSpace(k)] = strings.TrimSpace(v)
 				}
+			} else if gradeIsInteractive(cmd) {
+				edited, ok, err := gradeRunForm(exercise.Metadata.DisplayTitle(), exercise.Spec.Answers.Fields, existing)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					ColorDim.Fprintln(out, "Answer form closed; nothing saved.")
+					return nil
+				}
+				for k, v := range edited {
+					existing[k] = v
+				}
 			} else {
 				ColorHeader.Fprintf(out, "Enter answers for %s\n", exercise.Metadata.DisplayTitle())
 				ColorDim.Fprintln(out, "Press Enter to keep the current value shown in brackets.")
@@ -104,13 +116,16 @@ func newAnswerCmd() *cobra.Command {
 
 				reader := bufio.NewReader(cmd.InOrStdin())
 				for _, f := range exercise.Spec.Answers.Fields {
-					if f.Type == "file_sha256" {
+					if !f.TakesInput() {
 						ColorDim.Fprintf(out, "  [file] %s — %s\n", f.FilePath, f.Prompt)
 						continue
 					}
 					label := f.Key
 					if f.Prompt != "" {
 						label = fmt.Sprintf("%s (%s)", f.Key, f.Prompt)
+					}
+					for _, c := range f.Choices {
+						ColorDim.Fprintf(out, "      %s  %s\n", c.Key, c.Text)
 					}
 					cur := existing[f.Key]
 					if cur != "" {

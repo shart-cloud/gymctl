@@ -280,11 +280,26 @@
                   "prompt": {"type": "string"},
                   "type": {
                     "type": "string",
-                    "enum": ["string", "int", "number", "set", "file_sha256"]
+                    "enum": ["string", "text", "int", "number", "set", "choice", "file_sha256"]
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "text"],
+                      "properties": {
+                        "key": {"type": "string"},
+                        "text": {"type": "string"},
+                        "value": {"type": "string"}
+                      },
+                      "additionalProperties": false
+                    }
                   },
                   "filePath": {"type": "string"},
                   "caseInsensitive": {"type": "boolean"},
                   "tolerance": {"type": "number"},
+                  "tolerancePercent": {"type": "number", "minimum": 0},
+                  "contains": {"type": "boolean"},
                   "separator": {"type": "string"},
                   "expect": {
                     "type": "object",
