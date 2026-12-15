@@ -372,7 +372,7 @@ func writeProfile(path string, p *config.Profile) error {
 	if err != nil {
 		return fmt.Errorf("write profile: %w", err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write profile: %w", err)

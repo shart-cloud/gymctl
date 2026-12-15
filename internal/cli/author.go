@@ -292,8 +292,8 @@ func renderMCQSection(answers []mcqAnswer) string {
 	var b strings.Builder
 	b.WriteString("mcqs:\n")
 	for _, answer := range answers {
-		b.WriteString(fmt.Sprintf("  - id: %s\n", answer.ID))
-		b.WriteString(fmt.Sprintf("    answer_hash: %q\n", answer.AnswerHash))
+		fmt.Fprintf(&b, "  - id: %s\n", answer.ID)
+		fmt.Fprintf(&b, "    answer_hash: %q\n", answer.AnswerHash)
 	}
 	return b.String()
 }

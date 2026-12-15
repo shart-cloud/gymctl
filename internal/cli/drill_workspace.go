@@ -252,10 +252,6 @@ func activePackWorkspaceEnvRules() []pack.WorkspaceEnvRule {
 	return rules
 }
 
-func renderQuestion(exercise *scenario.Exercise, workDir string) string {
-	return renderQuestionWithAttempt(exercise, workDir, nil)
-}
-
 func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, attempt *AttemptState) string {
 	var b strings.Builder
 	title := exercise.Metadata.DisplayTitle()

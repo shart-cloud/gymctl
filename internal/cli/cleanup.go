@@ -222,8 +222,9 @@ func detectDockerArtifacts(ctx context.Context, exercise *scenario.Exercise) (*D
 				sizeCmd := exec.CommandContext(ctx, "docker", "volume", "inspect", volumeName, "--format", "{{.UsageData.Size}}")
 				if sizeOutput, err := sizeCmd.Output(); err == nil {
 					var size int64
-					fmt.Sscanf(string(sizeOutput), "%d", &size)
-					artifacts.VolumeSize += size
+					if _, scanErr := fmt.Sscanf(string(sizeOutput), "%d", &size); scanErr == nil {
+						artifacts.VolumeSize += size
+					}
 				}
 			}
 		}
@@ -243,7 +244,7 @@ func cleanDockerImages(ctx context.Context, exercise *scenario.Exercise) (int64,
 
 	for _, imageID := range artifacts.Images {
 		cmd := exec.CommandContext(ctx, "docker", "rmi", "-f", imageID)
-		cmd.Run() // Ignore errors for individual images
+		_ = cmd.Run() // best-effort: image may already be gone
 	}
 
 	return totalSize, nil
@@ -258,7 +259,7 @@ func cleanDockerContainers(ctx context.Context, exercise *scenario.Exercise) err
 
 	for _, containerID := range artifacts.Containers {
 		cmd := exec.CommandContext(ctx, "docker", "rm", "-f", containerID)
-		cmd.Run() // Ignore errors for individual containers
+		_ = cmd.Run() // best-effort: container may already be gone
 	}
 
 	return nil
@@ -275,7 +276,7 @@ func cleanDockerVolumes(ctx context.Context, exercise *scenario.Exercise) (int64
 
 	for _, volumeName := range artifacts.Volumes {
 		cmd := exec.CommandContext(ctx, "docker", "volume", "rm", "-f", volumeName)
-		cmd.Run() // Ignore errors for individual volumes
+		_ = cmd.Run() // best-effort: volume may already be gone
 	}
 
 	return totalSize, nil
@@ -301,14 +302,18 @@ func parseDockerSize(sizeStr string) int64 {
 		if strings.HasSuffix(sizeStr, suffix) {
 			numStr := strings.TrimSuffix(sizeStr, suffix)
 			var num float64
-			fmt.Sscanf(numStr, "%f", &num)
+			if _, err := fmt.Sscanf(numStr, "%f", &num); err != nil {
+				return 0
+			}
 			return int64(num * float64(multiplier))
 		}
 	}
 
 	// Try to parse as raw number
 	var size int64
-	fmt.Sscanf(sizeStr, "%d", &size)
+	if _, err := fmt.Sscanf(sizeStr, "%d", &size); err != nil {
+		return 0
+	}
 	return size
 }
 
