@@ -75,6 +75,12 @@ type coachReplyMsg struct {
 	tier  int
 	err   error
 }
+
+// VTEventMsg carries a structured effect from the embedded libghostty-vt
+// terminal (OSC 9;4 progress, OSC 777 notification, bell, or prompt command end).
+type VTEventMsg struct {
+	Event termemu.Event
+}
 type examSwitchMsg struct {
 	payload *QuestionPayload
 	err     error
@@ -121,6 +127,15 @@ type Model struct {
 	coachHistory []string
 	coachRunning bool
 	coachUI      coachui.Model
+
+	// Embedded VT feedback state (driven by libghostty-vt effect callbacks and
+	// by cockpit-initiated checks). Drives terminal-pane flashes and toasts.
+	vtFlashTicks int
+	vtFlashState string // pass | fail | warn | ""
+	vtToast      string
+	vtToastTicks int
+	vtToastState string // pass | fail | info | warn | ""
+	vtPhase      int
 
 	// Exam hot-swap & submission state
 	examSwitching  bool
@@ -204,10 +219,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.coachUI.Step()
+		m.vtPhase++
+		if m.vtFlashTicks > 0 {
+			m.vtFlashTicks--
+			if m.vtFlashTicks == 0 {
+				m.vtFlashState = ""
+			}
+		}
+		if m.vtToastTicks > 0 {
+			m.vtToastTicks--
+			if m.vtToastTicks == 0 {
+				m.vtToast = ""
+				m.vtToastState = ""
+			}
+		}
 		return m, tickCmd()
 
 	case coachui.EventMsg:
 		m.coachUI.ApplyEvent(msg.Event)
+		return m, nil
+
+	case VTEventMsg:
+		m.applyVTEvent(msg.Event)
 		return m, nil
 
 	case tea.MouseWheelMsg:
@@ -251,8 +284,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.checkSummary = msg.summary
 			if msg.summary.AllPassed {
 				m.statusNotice = fmt.Sprintf("All %d/%d checks passed!", msg.summary.PassedCount, msg.summary.TotalCount)
+				m.triggerVTDrama("pass", fmt.Sprintf("✓ %d/%d checks passed", msg.summary.PassedCount, msg.summary.TotalCount))
 			} else {
 				m.statusNotice = fmt.Sprintf("Checks: %d/%d passing", msg.summary.PassedCount, msg.summary.TotalCount)
+				m.triggerVTDrama("fail", fmt.Sprintf("✗ %d/%d checks passing", msg.summary.PassedCount, msg.summary.TotalCount))
 			}
 		}
 		return m, nil
@@ -1202,6 +1237,135 @@ func (m Model) termDimensions() (uint16, uint16) {
 	return uint16(cols), uint16(rows)
 }
 
+func (m *Model) triggerVTDrama(state, msg string) {
+	m.vtFlashState = state
+	m.vtFlashTicks = 18
+	m.vtToastState = state
+	if strings.TrimSpace(msg) != "" {
+		m.vtToast = msg
+	}
+	m.vtToastTicks = max(m.vtToastTicks, 74)
+	if state == "pass" {
+		m.statusNotice = "✓ checks passed — nice work"
+	} else if state == "fail" {
+		m.statusNotice = "✗ not quite — check the failed items"
+	}
+}
+
+func (m *Model) applyVTEvent(ev termemu.Event) {
+	switch ev.Kind {
+	case termemu.EventProgress:
+		switch ev.ProgressState {
+		case "indeterminate":
+			m.statusNotice = "running checks in terminal…"
+		case "set":
+			if ev.Progress >= 100 {
+				m.triggerVTDrama("pass", "✓ checks passed")
+			}
+		case "error":
+			m.triggerVTDrama("fail", "✗ checks failed")
+		}
+	case termemu.EventNotification:
+		text := strings.TrimSpace(ev.Body)
+		if strings.TrimSpace(ev.Title) != "" {
+			if text != "" {
+				text = strings.TrimSpace(ev.Title) + " · " + text
+			} else {
+				text = strings.TrimSpace(ev.Title)
+			}
+		}
+		if text != "" {
+			m.vtToast = text
+			m.vtToastTicks = max(m.vtToastTicks, 80)
+			if m.vtToastState == "" {
+				m.vtToastState = "info"
+			}
+		}
+	case termemu.EventBell:
+		m.vtFlashState = "warn"
+		m.vtFlashTicks = max(m.vtFlashTicks, 10)
+	case termemu.EventCommandEnd:
+		// Semantic prompt hook: keep the hook point available for future
+		// command-aware reactions without producing noise today.
+	}
+}
+
+func (m Model) vtColors() (flash, toast string) {
+	flash, toast = "240", "240"
+	if m.vtFlashState == "pass" || m.vtToastState == "pass" {
+		flash, toast = "82", "82"
+	}
+	if m.vtFlashState == "fail" || m.vtToastState == "fail" {
+		flash, toast = "196", "196"
+	}
+	if m.vtFlashState == "warn" || m.vtToastState == "warn" {
+		flash, toast = "220", "220"
+	}
+	if m.vtToastState == "info" && m.vtFlashState == "" {
+		toast = "86"
+	}
+	// pulse between a bright and a dim tone while active
+	if m.vtPhase%8 >= 4 {
+		switch toast {
+		case "82":
+			toast = "46"
+		case "196":
+			toast = "203"
+		case "220":
+			toast = "214"
+		case "86":
+			toast = "45"
+		}
+	}
+	switch flash {
+	case "82":
+		if m.vtPhase%6 >= 3 {
+			flash = "78"
+		}
+	case "196":
+		if m.vtPhase%6 >= 3 {
+			flash = "203"
+		}
+	case "220":
+		if m.vtPhase%6 >= 3 {
+			flash = "214"
+		}
+	}
+	return flash, toast
+}
+
+func (m Model) vtToastBox() (string, bool) {
+	if m.vtToastTicks <= 0 || strings.TrimSpace(m.vtToast) == "" {
+		return "", false
+	}
+	_, toastCol := m.vtColors()
+	badgeText := "✦ NOTICE"
+	switch m.vtToastState {
+	case "pass":
+		badgeText = "✓ PASS"
+	case "fail":
+		badgeText = "✗ FAIL"
+	case "warn":
+		badgeText = "▲ HEADS UP"
+	}
+	boxW := min(max(40, m.width*42/100), max(40, m.width-8))
+	if boxW < 30 {
+		boxW = 30
+	}
+	innerW := max(12, boxW-4)
+	body := strings.Join(wrapLines(m.vtToast, innerW), "\n")
+	badge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("16")).Background(lipgloss.Color(toastCol)).Padding(0, 1).Render(badgeText)
+	inner := badge + "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(body)
+	box := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(lipgloss.Color(toastCol)).
+		Background(lipgloss.Color("235")).
+		Padding(0, 1).
+		Width(boxW).
+		Render(inner)
+	return box, true
+}
+
 func (m Model) View() tea.View {
 	w, h := m.width, m.height
 	if w < 60 {
@@ -1228,6 +1392,13 @@ func (m Model) View() tea.View {
 		leftBorderColor = lipgloss.Color("220")
 	case ModePanel:
 		leftBorderColor = lipgloss.Color("212")
+	}
+	if m.vtFlashTicks > 0 {
+		flashCol, _ := m.vtColors()
+		rightBorderColor = lipgloss.Color(flashCol)
+		if m.mode == ModeTerminal {
+			leftBorderColor = lipgloss.Color("212")
+		}
 	}
 
 	var rightContent string
@@ -1317,6 +1488,19 @@ func (m Model) View() tea.View {
 		comp := lipgloss.NewCompositor(
 			lipgloss.NewLayer(content).ID("base").Z(0),
 			lipgloss.NewLayer(modalBox).ID("modal").X(mx).Y(my).Z(10),
+		)
+		content = comp.Render()
+	}
+
+	// Feedback toast from embedded VT hooks / checks (double-border, pulsing).
+	if toastBox, ok := m.vtToastBox(); ok {
+		tw := lipgloss.Width(toastBox)
+		th := lipgloss.Height(toastBox)
+		tx := max(1, w-tw-2)
+		ty := max(2, h-th-2)
+		comp := lipgloss.NewCompositor(
+			lipgloss.NewLayer(content).ID("base").Z(0),
+			lipgloss.NewLayer(toastBox).ID("vt-toast").X(tx).Y(ty).Z(20),
 		)
 		content = comp.Render()
 	}

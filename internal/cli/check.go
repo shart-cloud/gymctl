@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,7 @@ import (
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
+	"gymctl/internal/ttyfx"
 )
 
 type checkOptions struct {
@@ -102,6 +104,7 @@ func newCheckCmd() *cobra.Command {
 					ColorDim.Fprintln(cmd.OutOrStdout(), "  bare-node mode: nodeExec checks can run before kubeadm bootstrap completes")
 				}
 				fmt.Fprintln(cmd.OutOrStdout())
+				ttyfx.EmitProgressStart(cmd.OutOrStdout())
 			}
 
 			var results []checks.Result
@@ -274,6 +277,16 @@ func newCheckCmd() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout())
 
 			if allPassed {
+				out := cmd.OutOrStdout()
+				ttyfx.EmitHook(out, true, "gymctl check", fmt.Sprintf("PASS %d/%d · %s", passedCount, totalCount, exercise.Metadata.Name))
+				ttyfx.PlayVerdict(out, ttyfx.Verdict{
+					Passed:      true,
+					Title:       "CHECK PASS",
+					Subtitle:    fmt.Sprintf("%d/%d checks · %s", passedCount, totalCount, exercise.Metadata.Name),
+					Detail:      "clean sweep — exercise complete",
+					PassedCount: passedCount,
+					TotalCount:  totalCount,
+				})
 				if err := markCompleted(exercise, passedCount, totalCount); err != nil {
 					return err
 				}
@@ -298,6 +311,20 @@ func newCheckCmd() *cobra.Command {
 				return nil
 			}
 
+			out := cmd.OutOrStdout()
+			detail := "use gymctl check --verbose for details"
+			if len(failedNames) > 0 {
+				detail = "next: " + strings.Join(failedNames, ", ")
+			}
+			ttyfx.EmitHook(out, false, "gymctl check", fmt.Sprintf("FAIL %d/%d · %s", passedCount, totalCount, exercise.Metadata.Name))
+			ttyfx.PlayVerdict(out, ttyfx.Verdict{
+				Passed:      false,
+				Title:       "NOT YET",
+				Subtitle:    fmt.Sprintf("%d/%d checks · %s", passedCount, totalCount, exercise.Metadata.Name),
+				Detail:      detail,
+				PassedCount: passedCount,
+				TotalCount:  totalCount,
+			})
 			pet.RenderCLI(cmd.OutOrStdout(), exercise.Spec.JerryDialog, "onCheckFail", exercise.Metadata.Name)
 			fmt.Fprintln(cmd.OutOrStdout())
 			ColorWarning.Fprintf(cmd.OutOrStdout(), "⚠ Exercise not complete. %d/%d checks passed.\n", passedCount, totalCount)

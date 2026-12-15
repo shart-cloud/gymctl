@@ -156,6 +156,26 @@ layouts, modal layers with dimmed backdrops, animated border effects, hover and
 click handlers, and ambient motion. The TUI also uses Bubble Tea v2 terminal
 standards: OSC 9;4 progress and OSC 7501 program status.
 
+### TTY verdict animations & VT hooks
+
+`gymctl check` and `gymctl quiz` animate their verdicts in place when stdout is a
+real TTY: a sweeping border + progress bar for checks, and a pulsing
+correct/incorrect badge with the next-step hint for answers. The final frame stays
+on screen, so pipes, logs, and CI still get plain text. Disable with
+`GYMCTL_NO_FX=1` (or `GYMCTL_FX=off`); keep the animation but skip desktop
+notifications with `GYMCTL_NOTIFY=0`.
+
+The same verdicts drive the embedded terminal. gymctl emits structured terminal
+effects — OSC 9;4 progress (`set`/`error`/`indeterminate`), OSC 777
+notifications, and `BEL` — and the cockpit's libghostty-vt pane turns them into
+`termemu.Event`s (`progress`, `notification`, `bell`, `command_end`). The
+cockpit then flashes the terminal border green/red, raises a pulsing toast with
+the result, and updates its status line. That means running `gymctl check` or
+`gymctl quiz` inside the cockpit PTY — or pressing `:check` — gives immediate
+visual feedback without leaving the terminal. The event hook is a plain Go
+callback (`termemu.Options.OnEvent`), so other front-ends can consume the same
+signals.
+
 ### Drill workspaces (local exercises)
 
 `gymctl start` on a `local` exercise (analysis drills such as the SEC503 track)
