@@ -7,6 +7,8 @@ metadata:
   order: 1
 spec:
   difficulty: beginner
+  adaptive: true
+  skills: [data-aggregation]
   estimatedTime: 10m
   points: 100
   implementationStatus: ready
@@ -16,7 +18,7 @@ spec:
 
     Compute the requested aggregates and write them to `answer.txt`:
     - `target_region`: the region listed in `artifacts/brief.txt`
-    - `target_units`: total units sold (Q1 + Q2) in `target_region` (enter the option letter or the total)
+    - `target_units`: total units sold (Q1 + Q2) in `target_region`
     - `total_revenue`: combined revenue (`units * unit_price`) across all rows in `artifacts/sales.csv`
     - `avg_region_units`: average total units per region across all 4 regions
     - `featured_regions`: comma-separated list of the featured regions from `artifacts/brief.txt`

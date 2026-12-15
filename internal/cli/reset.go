@@ -196,8 +196,9 @@ func newResetCmd() *cobra.Command {
 
 			if exercise.Spec.Environment.Type == "local" {
 				wsOpts := localWorkspaceOptions{
-					Fresh: !opts.keepWork,
-					Seed:  opts.seed,
+					Entries: entries,
+					Fresh:   !opts.keepWork,
+					Seed:    opts.seed,
 					OnNotice: func(msg string) {
 						ColorWarning.Fprintf(cmd.OutOrStdout(), "⚠ %s\n", msg)
 					},

@@ -31,6 +31,7 @@
         {"required": ["answers"]}
       ],
       "properties": {
+        "adaptive": {"type": "boolean"},
         "difficulty": {
           "type": "string",
           "enum": ["beginner", "intermediate", "advanced"]

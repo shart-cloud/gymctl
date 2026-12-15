@@ -44,6 +44,12 @@ func TestValidateExerciseYAMLGeneratorModes(t *testing.T) {
 		wantErr   string
 	}{
 		{
+			name:      "adaptive difficulty needs a generator",
+			envType:   "local",
+			generator: "  adaptive: true\n",
+			wantErr:   "adaptive difficulty requires",
+		},
+		{
 			name:    "legacy script command without explicit mode",
 			envType: "local",
 			generator: `  generator:

@@ -542,7 +542,7 @@ func activateExamQuestion(ctx context.Context, gymDir string, session *internale
 	// Only regenerate workspace on first visit so returning to an earlier question
 	// preserves in-progress files and answer.txt!
 	if entry.Exercise.Spec.Environment.Type == "local" {
-		wsOpts := localWorkspaceOptions{Fresh: false}
+		wsOpts := localWorkspaceOptions{Exam: true}
 		if !q.Visited {
 			wsOpts.Fresh = true
 			wsOpts.Seed = q.Seed

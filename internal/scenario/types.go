@@ -25,6 +25,7 @@ func (m ExerciseMeta) DisplayTitle() string {
 }
 
 type ExerciseSpec struct {
+	Adaptive             bool            `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
 	Difficulty           string          `yaml:"difficulty"`
 	EstimatedTime        string          `yaml:"estimatedTime,omitempty"`
 	Points               int             `yaml:"points,omitempty"`

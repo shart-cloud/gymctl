@@ -73,3 +73,26 @@ func TestPlacementCoverage(t *testing.T) {
 		t.Fatal("over budget")
 	}
 }
+
+func TestTypedHintLimit(t *testing.T) {
+	ex := makeEntry("a", "lab", 1, 1, "10m", withTags("storage", "network")).Exercise
+	ex.Spec.Hints = make([]scenario.Hint, 3)
+	for _, tt := range []struct {
+		level string
+		want  int
+	}{
+		{"unassessed", -1}, {"learning", -1}, {"review", -1},
+		{"demonstrated", 2}, {"mastered", 0},
+	} {
+		t.Run(tt.level, func(t *testing.T) {
+			got := TypedHintLimit(ex, []Skill{{Name: "storage", Level: tt.level}, {Name: "network", Level: "mastered"}})
+			if tt.want < 0 {
+				if got != nil {
+					t.Fatalf("expected guided practice, got %d hints", *got)
+				}
+			} else if got == nil || *got != tt.want {
+				t.Fatalf("expected typed practice with %d hints, got %v", tt.want, got)
+			}
+		})
+	}
+}

@@ -167,3 +167,23 @@ func Placement(ranked []Recommendation, budget int) []Recommendation {
 	}
 	return plan
 }
+
+// TypedHintLimit returns nil for guided practice. The least advanced skill
+// determines the support available on a new attempt.
+func TypedHintLimit(ex *scenario.Exercise, skills []Skill) *int {
+	limit := 0
+	for _, name := range Skills(ex) {
+		i := slices.IndexFunc(skills, func(s Skill) bool { return s.Name == name })
+		if i < 0 {
+			return nil
+		}
+		switch skills[i].Level {
+		case "mastered":
+		case "demonstrated":
+			limit = max(0, len(ex.Spec.Hints)-1)
+		default:
+			return nil
+		}
+	}
+	return &limit
+}

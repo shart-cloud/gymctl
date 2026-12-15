@@ -164,7 +164,7 @@ func TestDeclarativeGeneratorReproducibilityPrivateKeyAndGrading(t *testing.T) {
 
 	ws1 := t.TempDir()
 	artDir1 := filepath.Join(ws1, workspaceArtifactsDir)
-	st1, err := runExerciseGenerator(context.Background(), ex, taskDir, artDir1, 4242)
+	st1, err := runExerciseGenerator(context.Background(), ex, taskDir, artDir1, 4242, nil)
 	if err != nil {
 		t.Fatalf("runExerciseGenerator(4242): %v", err)
 	}
@@ -207,7 +207,7 @@ func TestDeclarativeGeneratorReproducibilityPrivateKeyAndGrading(t *testing.T) {
 
 	wsSame := t.TempDir()
 	artDirSame := filepath.Join(wsSame, workspaceArtifactsDir)
-	stSame, err := runExerciseGenerator(context.Background(), ex, taskDir, artDirSame, 4242)
+	stSame, err := runExerciseGenerator(context.Background(), ex, taskDir, artDirSame, 4242, nil)
 	if err != nil {
 		t.Fatalf("runExerciseGenerator(4242) repeat: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestDeclarativeGeneratorReproducibilityPrivateKeyAndGrading(t *testing.T) {
 	// Re-seeding rotates the private answer key and invalidates stale answers.
 	ws2 := t.TempDir()
 	artDir2 := filepath.Join(ws2, workspaceArtifactsDir)
-	if _, err := runExerciseGenerator(context.Background(), ex, taskDir, artDir2, 7777); err != nil {
+	if _, err := runExerciseGenerator(context.Background(), ex, taskDir, artDir2, 7777, nil); err != nil {
 		t.Fatalf("runExerciseGenerator(7777): %v", err)
 	}
 	keyPath2 := resolveExerciseAnswerKey(ex, taskDir)
@@ -299,7 +299,7 @@ func TestDeclarativeGeneratorSafetyErrorsPreserveExistingArtifacts(t *testing.T)
 		},
 	}
 
-	if _, err := runExerciseGenerator(context.Background(), badEx, t.TempDir(), dst, 123); err == nil {
+	if _, err := runExerciseGenerator(context.Background(), badEx, t.TempDir(), dst, 123, nil); err == nil {
 		t.Fatalf("expected escaping path error")
 	}
 	if raw, err := os.ReadFile(sentinel); err != nil || string(raw) != "keep" {

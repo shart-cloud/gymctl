@@ -77,6 +77,23 @@ submitted exams also count. Repeating an exercise can refresh evidence but
 never increases the number of distinct exercises. The mastery report
 doesn't unlock prerequisites or change your exam score.
 
+### Adaptive difficulty
+
+Some generated exercises, including Quarterly Sales Aggregation, adjust
+the help available when you start a fresh attempt. Gymctl uses the least
+advanced skill on the exercise, based on the full loaded catalog.
+
+| Skill evidence | Generated questions | Available hints |
+|---|---|---|
+| Any skill is unassessed, learning or due for review | Multiple choice | All |
+| All skills are at least demonstrated, with one or more still at that level | Type the value | All except the last |
+| All skills are mastered | Type the value | None |
+
+Resuming preserves the original help level, even after a check changes
+your skill evidence. A fresh attempt with the same seed can give you the
+same data with less help. If your evidence becomes overdue, a new attempt
+can restore the choices and hints. Exam questions use the authored settings.
+
 ## A typical run
 
 ```sh

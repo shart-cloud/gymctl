@@ -188,8 +188,9 @@ func newStartCmd() *cobra.Command {
 			switch exercise.Spec.Environment.Type {
 			case "local":
 				wsOpts := localWorkspaceOptions{
-					Fresh: fresh,
-					Seed:  opts.seed,
+					Entries: entries,
+					Fresh:   fresh,
+					Seed:    opts.seed,
 					OnNotice: func(msg string) {
 						ColorWarning.Fprintf(cmd.OutOrStdout(), "⚠ %s\n", msg)
 					},
