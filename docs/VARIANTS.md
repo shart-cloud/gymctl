@@ -144,4 +144,11 @@ Each choice derives its own deterministic ChaCha8 PRNG stream from
 See `examples/variants/quarterly-sales-summary/task.yaml` for a standalone data
 aggregation exercise using `values`, `count`, stepped `range` choices,
 templated CSV and brief artifacts, nested `answerKey` expressions, and full
-`spec.answers` grading (`string`, `int`, `number` with tolerance, and `set`).
+`spec.answers` grading (`string`, `choice`, `int`, `number` with tolerance, and `set`).
+
+
+The `target_units` question uses [generated choices](AUTHORING.md#generated-choices).
+It draws distractors from the other regions’ totals. When totals tie, gymctl
+fills the remaining slots with nearby numbers. Enter the letter or the total.
+Resuming keeps the same options. Starting with a different seed rebuilds them
+from the new ledger.

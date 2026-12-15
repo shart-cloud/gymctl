@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -387,6 +388,42 @@ func staticAnswerKey(exercise *scenario.Exercise, taskDir string) string {
 		return key
 	}
 	return ""
+}
+
+// applyGeneratedChoices fills in the options of the exercise's distractors
+// answer fields from its active answer key, seeded by the attempt so they stay
+// the same between the form, the cockpit and grading. Without an answer key
+// (the exercise has not been started) those fields stay typed answers.
+func applyGeneratedChoices(exercise *scenario.Exercise, taskDir string) {
+	if exercise == nil || exercise.Spec.Answers == nil || !hasGeneratedChoices(exercise.Spec.Answers.Fields) {
+		return
+	}
+	keyPath := resolveExerciseAnswerKey(exercise, taskDir)
+	if keyPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return
+	}
+	var keyData any
+	if err := json.Unmarshal(raw, &keyData); err != nil {
+		return
+	}
+	var seed int64
+	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil {
+		seed = st.Seed
+	}
+	exercise.Spec.Answers.Fields = scenario.ResolveGeneratedChoices(exercise.Spec.Answers.Fields, keyData, seed)
+}
+
+func hasGeneratedChoices(fields []scenario.AnswerField) bool {
+	for _, f := range fields {
+		if f.Distractors != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func generatorFallbackStatic(gen *scenario.GeneratorSpec) bool {

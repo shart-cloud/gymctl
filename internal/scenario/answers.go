@@ -61,7 +61,7 @@ func (f AnswerField) MatchChoice(input string) (AnswerChoice, bool) {
 		}
 	}
 	for _, c := range f.Choices {
-		if (c.Value != "" && strings.EqualFold(in, c.Value)) || strings.EqualFold(in, strings.TrimSpace(c.Text)) {
+		if (c.Value != "" && normalizeChoiceValue(in) == normalizeChoiceValue(c.Value)) || strings.EqualFold(in, strings.TrimSpace(c.Text)) {
 			return c, true
 		}
 	}
@@ -79,6 +79,13 @@ func ChoiceMatchesExpected(c AnswerChoice, expected string) bool {
 		return strings.EqualFold(want, c.Value)
 	}
 	return strings.EqualFold(want, c.Key) || strings.EqualFold(want, strings.TrimSpace(c.Text))
+}
+
+// IsMultipleChoice reports whether the learner picks from a list of options.
+// A choice field whose options come from distractors has none until its
+// answer key exists, and is answered by typing the value until then.
+func (f AnswerField) IsMultipleChoice() bool {
+	return f.FieldType() == "choice" && len(f.Choices) > 0
 }
 
 // ChoiceKeys lists the choice keys, for prompts such as "A-D".
@@ -127,8 +134,14 @@ func ValidateAnswerSpec(spec *AnswerSpec) error {
 			return fmt.Errorf("answers.fields[%d] (%s): tolerance only applies to number fields", i, key)
 		}
 		if t != "choice" {
-			if len(f.Choices) > 0 {
-				return fmt.Errorf("answers.fields[%d] (%s): choices need type: choice", i, key)
+			if len(f.Choices) > 0 || f.Distractors != nil {
+				return fmt.Errorf("answers.fields[%d] (%s): choices and distractors need type: choice", i, key)
+			}
+			continue
+		}
+		if f.Distractors != nil {
+			if err := validateDistractors(f); err != nil {
+				return fmt.Errorf("answers.fields[%d] (%s): %w", i, key, err)
 			}
 			continue
 		}

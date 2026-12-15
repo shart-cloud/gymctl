@@ -16,7 +16,7 @@ spec:
 
     Compute the requested aggregates and write them to `answer.txt`:
     - `target_region`: the region listed in `artifacts/brief.txt`
-    - `target_units`: total units sold (Q1 + Q2) in `target_region`
+    - `target_units`: total units sold (Q1 + Q2) in `target_region` (enter the option letter or the total)
     - `total_revenue`: combined revenue (`units * unit_price`) across all rows in `artifacts/sales.csv`
     - `avg_region_units`: average total units per region across all 4 regions
     - `featured_regions`: comma-separated list of the featured regions from `artifacts/brief.txt`
@@ -126,7 +126,9 @@ spec:
           fromKey: ".target_region"
       - key: target_units
         prompt: "Total units sold (Q1 + Q2) in the target region"
-        type: int
+        type: choice
+        distractors:
+          fromKey: ".region_units[]"
         expect:
           fromKey: ".region_units[.target_region]"
       - key: total_revenue

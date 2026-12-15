@@ -214,7 +214,11 @@ func (v *verification) verifyFields(ex *scenario.Exercise, raw []byte, seed int6
 		v.Issues = append(v.Issues, prefix+"invalid answer key JSON")
 		return
 	}
-	for _, f := range ex.Spec.Answers.Fields {
+	fields := ex.Spec.Answers.Fields
+	if !ex.Spec.Generator.IsCommand() {
+		fields = scenario.ResolveGeneratedChoices(fields, key, seed)
+	}
+	for _, f := range fields {
 		if !f.TakesInput() {
 			v.NeedsRuntime = true
 		}
