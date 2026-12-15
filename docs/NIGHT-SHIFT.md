@@ -103,17 +103,15 @@ SEAMSWEEP is now a **roguelike packet-survival run**, not a checklist:
   usage/cost meters refreshed from `session/update`. Extend the Claude Code
   stream-json fixture with a diff + notice + usage sequence and cover the parser
   with tests. No raw answer values in any event.
-- [ ] **NS-7 — Cross-surface survival hooks.**
+- [ ] **NS-7 — Cross-surface hooks, polish & morning briefing.**
   Make the survival loop visible outside the game: `gymctl hex` emits structured
   terminal effects on run start, breach, and run end using `internal/ttyfx`
   (OSC 9;4 progress + notifications; no per-keystroke spam), and the run summary
-  prints a compact HULL/damage/threat line. Add a demo tape that shows a breach
-  and a clean carve. Tests for the emit helper and summary line.
-- [ ] **NS-8 — Morning polish & briefing.**
-  Final pass: help/intro copy matches the survival loop, README section for the
-  roguelike mode, `demos/` GIFs recorded for relic draft + survival run, full
-  test/vet/ghostty build, then write the *Morning briefing* below with the exact
-  play command and a 5-bullet changelog. Do not start new features.
+  prints a compact HULL/damage/threat line. Then polish: help/intro copy matches
+  the survival loop, README section for the roguelike mode, `demos/` GIFs
+  recorded for a survival run (breach + clean carve; relic draft if present),
+  full test/vet/ghostty build. Finally write the *Morning briefing* below with
+  the exact play command and a 5-bullet changelog. Do not start new features.
 
 ## Morning briefing
 
