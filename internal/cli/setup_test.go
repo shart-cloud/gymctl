@@ -316,3 +316,24 @@ func TestResolveProgressFilePrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupShellDetectsHook(t *testing.T) {
+	tests := []struct {
+		name       string
+		directives string
+		wantStatus string
+		wantText   string
+	}{
+		{name: "hook active", directives: "/tmp/gymctl-sh.abc", wantStatus: "ok", wantText: "shell integration is active"},
+		{name: "no hook", directives: "", wantStatus: "info", wantText: "gymctl shell-init"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(shellDirectivesEnv, tt.directives)
+			step := setupShell()
+			if step.Status != tt.wantStatus || !strings.Contains(step.Detail+step.Hint, tt.wantText) {
+				t.Fatalf("setupShell() = %+v; want status %q mentioning %q", step, tt.wantStatus, tt.wantText)
+			}
+		})
+	}
+}
