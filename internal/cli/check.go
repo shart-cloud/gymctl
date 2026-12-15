@@ -74,6 +74,9 @@ func newCheckCmd() *cobra.Command {
 				}
 				exercise = entry.Exercise
 				exerciseDir = entry.Dir
+				if err := usePracticeProgress(cmd, exercise.Metadata.Name); err != nil {
+					return err
+				}
 			}
 
 			ctx := cmd.Context()
@@ -362,7 +365,7 @@ func markCompleted(exercise *scenario.Exercise, passedCount, totalCount int) err
 	}
 	now := time.Now().UTC()
 	entry.Status = "completed"
-	entry.CompletedAt = now.Format(time.RFC3339)
+	entry.CompletedAt = now.Format(time.RFC3339Nano)
 	baseScore := defaultPoints(exercise.Spec.Points)
 	penalty := 0
 	for i := 0; i < entry.HintsUsed && i < len(exercise.Spec.Hints); i++ {

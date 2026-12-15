@@ -6,19 +6,42 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gymctl/internal/config"
+	"gymctl/internal/scenario"
 )
 
+// resolveProgressFile returns the learner state path: --progress-file, then
+// learnerState in config.yaml, then ~/.gym/progress.yaml. An unreadable config
+// is an error so progress is never written to the wrong file.
 func resolveProgressFile() (string, error) {
 	if progressFile != "" {
 		return progressFile, nil
 	}
+	gymDir, err := resolveGymDir()
+	if err != nil {
+		return "", err
+	}
+	cfg, err := config.Load(gymDir)
+	if err != nil {
+		return "", fmt.Errorf("find learner state: %w", err)
+	}
+	if path := strings.TrimSpace(cfg.LearnerState); path != "" {
+		return expandHomePath(path)
+	}
+	return filepath.Join(gymDir, "progress.yaml"), nil
+}
 
+// expandHomePath expands a leading ~/ to the user's home directory.
+func expandHomePath(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-
-	return filepath.Join(home, ".gym", "progress.yaml"), nil
+	return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
 }
 
 func resolveGymDir() (string, error) {
@@ -101,4 +124,23 @@ func defaultPoints(points int) int {
 		return 100
 	}
 	return points
+}
+
+// defaultCatalogTarget picks a practice target when no profile or flag names
+// one: the track of the current exercise if it is in the catalog, otherwise
+// the first catalog track. It returns the target and where it came from.
+func defaultCatalogTarget(entries []scenario.CatalogEntry) (string, string) {
+	if current, err := loadCurrentExercise(); err == nil {
+		for _, e := range entries {
+			if e.Exercise.Metadata.Name == current && e.Exercise.Metadata.Track != "" {
+				return e.Exercise.Metadata.Track, "current exercise's track"
+			}
+		}
+	}
+	for _, e := range entries {
+		if e.Exercise.Metadata.Track != "" {
+			return e.Exercise.Metadata.Track, "first catalog track"
+		}
+	}
+	return "", ""
 }

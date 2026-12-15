@@ -55,6 +55,20 @@ Requires Go 1.27+.
 
 ## Quick Start
 
+New here? Run `gymctl setup`. It finds or adds exercises, creates a daily
+practice profile and checks for a coach. Run it again any time; it only fills
+in what is missing.
+
+```bash
+gymctl setup                                   # check what is ready
+gymctl setup --pack <git-url-or-directory>     # add exercises
+gymctl create pack my-training && gymctl setup --pack ./my-training
+```
+
+Then run `gymctl` in a terminal to open the [daily dashboard](docs/HOME.md).
+Use `j`/`k` or the arrow keys to select an action, Enter to start, and `q` to quit.
+For a text preview run `gymctl home --plain`; scripts can use `gymctl home --json`.
+
 ![gymctl demo](demo-simple.gif)
 
 ```bash
@@ -85,6 +99,57 @@ gymctl exam cka --backend vagrant --duration-minutes 120 --seed 42
 
 ---
 
+## Personal practice
+
+Set defaults in `~/.gym/config.yaml` alongside your existing agent settings.
+Use a track from `gymctl list` or an installed exam as the target.
+
+```yaml
+practice:
+  target: k8s-fundamentals
+  minutes: 25
+  cockpit: false
+agent:
+  backend: auto
+```
+
+```bash
+gymctl practice --plan              # Preview the recommendations
+gymctl practice                     # Start the first recommended exercise
+gymctl resume                       # Return to an unfinished session
+gymctl practice --next              # Advance after a passing check
+gymctl practice --summary           # Review this session or the last one
+gymctl review                       # See independent and assisted solves
+gymctl review --history --limit 5   # List the five most recent sessions
+gymctl practice --end               # Archive an unfinished session
+gymctl practice 10m --cockpit=false # Override defaults for this run
+gymctl progress                     # See your results
+```
+
+See [saved practice sessions](docs/PRACTICE.md) and [session reviews](docs/REVIEW.md) for the full workflow.
+Without preferences, practice uses 20 minutes and the track of your current
+exercise (or the first catalog track).
+`gymctl next` points to the saved session unless you request a specific track
+or profile. [Recommendations](docs/RECOMMENDATIONS.md) account for prerequisites
+and skill history. If nothing fits the estimated time budget, practice warns
+you and selects the highest-ranked exercise. `drill` and
+`status` remain aliases for `practice` and `progress`.
+
+Use [profiles and named coaches](docs/PROFILES.md) to switch practice settings
+and teaching styles. The cockpit reloads them before each question. A reply in
+progress keeps its settings. If an edit is invalid, the cockpit warns you and
+uses the last valid coach when available. Quiz grading and cheatsheets share
+the selected backend and model but use their own task-specific prompts.
+
+### Optional SQLite learner history
+
+Exercises stay in YAML. To keep your learner history in SQLite instead, run
+`gymctl setup --sqlite`. It imports `~/.gym/progress.yaml`, keeps that file as
+a backup, and every command uses the database from then on. See
+[learner state](docs/LEARNER-STATE.md).
+
+Upgrading from 1.x? See [migrating to 2.0](docs/MIGRATING.md).
+
 ## Commands
 
 | Command | Description |
@@ -93,7 +158,8 @@ gymctl exam cka --backend vagrant --duration-minutes 120 --seed 42
 | `gymctl start <name>` | Set up the exercise environment and display the brief |
 | `gymctl check [name]` | Validate your solution against all checks |
 | `gymctl hint [name]` | Reveal the next hint (deducts points) |
-| `gymctl status` | Show overall progress and scores across all exercises |
+| `gymctl practice` | Plan practice and start the first exercise (`drill`) |
+| `gymctl progress` | Show overall progress and scores (`status`) |
 | `gymctl stop [name]` | Tear down the exercise environment |
 | `gymctl reset [name]` | Reset to the initial broken state |
 | `gymctl watch [name]` | Auto-run checks on file save (Docker) or on interval (Kubernetes) |
@@ -106,6 +172,7 @@ gymctl exam cka --backend vagrant --duration-minutes 120 --seed 42
 | `gymctl question [name]` (`q`) | Re-show the current exercise's question, elapsed time, workspace and `$PCAP` |
 | `gymctl env [name]` | Print `export` lines for the exercise (`eval "$(gymctl env)"`) |
 | `gymctl shell-init` | Print the shell integration; add `eval "$(gymctl shell-init)"` to `~/.bashrc` / `~/.zshrc` |
+| `gymctl arcade` | Offline hex-packet drills and arcade progress (see [arcade](docs/ARCADE.md)) |
 | `gymctl hex [pcap]` | SEAMSWEEP — arcade hex-packet TUI: lock protocol seams, steer falling layer tetrominoes, inspect every field with the Field Atlas, quiz yourself, and feed learning telemetry |
 
 ### SEAMSWEEP (`gymctl hex`)
@@ -129,7 +196,9 @@ packet decay floods the LAYER STACK:
   are recorded to `~/.gym/telemetry.yaml`. Weak topics (`ipv6`, `tcp-options`,
   `fragmentation`, `vlan`, …) become adaptive focus packets, feeding the same
   profile used by `gymctl telemetry`, `gymctl readiness`, and `gymctl cheatsheet`.
-  Best score is stored in `~/.gym/hex_best`.
+  Runs are saved to `~/.gym/arcade.yaml`; `gymctl arcade progress` shows
+  bests, accuracy and your trend. Arcade results never count toward exercise
+  passes or readiness. See [arcade](docs/ARCADE.md).
 
 ```bash
 gymctl hex                                  # adaptive arcade run
@@ -384,6 +453,27 @@ gymctl status
 ```
 
 ---
+
+## Create your own offline pack
+
+```bash
+gymctl create pack log-basics
+gymctl author preview log-basics/tasks/log-basics-first-steps
+gymctl --tasks-dir ./log-basics practice 10m log-basics
+```
+
+Edit the generated YAML, Markdown hints and sample data, or add an exercise
+with `gymctl create exercise second-pass --pack ./log-basics`.
+See the [authoring guide](docs/AUTHORING.md) for validation and grading.
+
+Try a [seeded exercise](docs/VARIANTS.md) with no external generator:
+
+```bash
+gymctl author preview examples/variants/quarterly-sales-summary
+gymctl --tasks-dir examples/variants start quarterly-sales-summary --seed 4242
+```
+
+Reuse the seed to reproduce the same dataset or change it to practice a new one.
 
 ## Exercise Structure
 

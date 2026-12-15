@@ -107,6 +107,8 @@ func computeCockpitTargetSec(ex *scenario.Exercise, sess *internalexam.Session) 
 
 func newCockpitCmd() *cobra.Command {
 	var seed int64
+	var sel config.Selection
+	var evidence bool
 	cmd := &cobra.Command{
 		Use:   "cockpit [exercise-name]",
 		Short: "Launch the split-pane CyberLive cockpit (embedded libghostty-vt terminal + brief/answers/checks/coach/exam)",
@@ -155,6 +157,20 @@ func newCockpitCmd() *cobra.Command {
 				return fmt.Errorf("exercise not found: %s", name)
 			}
 			ex := entry.Exercise
+
+			// Validate explicit selections before preparing a workspace or starting
+			// a terminal. A practice session pins its profile for its current item.
+			if err := pinPracticeSelection(cmd, gymDir, ex.Metadata.Name, &sel); err != nil {
+				return err
+			}
+			explicit := sel.Profile != "" || sel.Agent != ""
+			coaches := newCoachResolver(gymDir, sel, "", "")
+			if _, err := coaches.Settings(); err != nil {
+				if explicit && isCoachSettingsError(err) {
+					return err
+				}
+				ColorWarning.Fprintf(cmd.ErrOrStderr(), "⚠ coach: %v\n", err)
+			}
 
 			workDir, err := resolveWorkDir(ex.Metadata.Name)
 			if err != nil {
@@ -210,7 +226,6 @@ func newCockpitCmd() *cobra.Command {
 			}
 
 			initialKV := readExistingKV(resolveAnswerPath(ex, workDir))
-			cfgFile, _ := config.Load(gymDir)
 			exePath, _ := os.Executable()
 
 			m := cockpit.NewModel(cockpit.Config{
@@ -262,9 +277,19 @@ func newCockpitCmd() *cobra.Command {
 								if curCtx, cErr := backend.ExerciseContext(runCtx, curEx.Metadata.Name); cErr == nil && curCtx != nil {
 									coachTierUsed = curCtx.CoachTier
 								}
+								examID := ""
+								if curSess != nil {
+									examID = curSess.ID
+								}
+								var attemptSeed int64
+								if attempt, err := loadAttemptState(curEx.Metadata.Name); err == nil && attempt != nil && attempt.Generated {
+									attemptSeed = attempt.Seed
+								}
 								progress.RecordAttempt(pf, progress.AttemptRecord{
+									Seed:            attemptSeed,
+									ExamSessionID:   examID,
 									Exercise:        curEx.Metadata.Name,
-									CompletedAt:     nowUTC().Format(time.RFC3339),
+									CompletedAt:     nowUTC().Format(time.RFC3339Nano),
 									DurationSeconds: elapsedSec,
 									HintsUsed:       st.HintsUsed,
 									CoachTierUsed:   coachTierUsed,
@@ -290,6 +315,20 @@ func newCockpitCmd() *cobra.Command {
 					return sum, nil
 				},
 				AskCoach: func(askCtx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error) {
+					// Re-resolve per question so profile/agent edits apply live while a
+					// running request keeps the coach it started with.
+					res, err := coaches.ForTurn()
+					if err != nil {
+						return "", 0, err
+					}
+					if text, detail, severity := coachResolutionNotice(res); text != "" && program != nil {
+						program.Send(coachui.EventMsg{Event: agent.Event{
+							Kind:     agent.EventNotice,
+							Severity: severity,
+							Text:     text,
+							Detail:   detail,
+						}})
+					}
 					curEx, _, _ := ctrl.current()
 					if curEx == nil {
 						return "", 0, fmt.Errorf("no active exercise")
@@ -312,21 +351,18 @@ func newCockpitCmd() *cobra.Command {
 					curCtx.CoachTier = tier
 
 					sum, _ := backend.RunCheck(askCtx, curEx.Metadata.Name)
-					sysPrompt := agent.BuildSocraticSystemPrompt(curCtx, tier)
+					sysPrompt := agent.WithCoachInstructions(agent.BuildSocraticSystemPrompt(curCtx, tier), res.Coach.Instructions)
 					userPrompt := agent.BuildCoachUserPrompt(curCtx, sum, snap, question)
-
-					backendPref := "auto"
-					modelPref := ""
-					var customCmd []string
-					if cfgFile != nil {
-						backendPref = cfgFile.Agent.Backend
-						modelPref = cfgFile.Agent.Model
-						customCmd = cfgFile.Agent.CustomCommand
+					if evidence {
+						if ev, err := loadCoachEvidence(curEx.Metadata.Name); err == nil {
+							userPrompt = agent.WithAttemptEvidence(userPrompt, ev)
+						}
 					}
+
 					reply, err := agent.Run(askCtx, agent.RunRequest{
-						Backend:       backendPref,
-						Model:         modelPref,
-						CustomCommand: customCmd,
+						Backend:       res.Backend.ID,
+						Model:         res.Coach.Model,
+						CustomCommand: res.Coach.CustomCommand,
 						GymctlBin:     exePath,
 						TasksDir:      tasksDir,
 						SystemPrompt:  sysPrompt,
@@ -423,5 +459,8 @@ func newCockpitCmd() *cobra.Command {
 	}
 
 	cmd.Flags().Int64Var(&seed, "seed", 0, "Optional seed for procedural generation before opening cockpit")
+	cmd.Flags().StringVar(&sel.Profile, "profile", "", "Use this practice profile's coach for the session")
+	cmd.Flags().StringVar(&sel.Agent, "as", "", "Use this named coach definition for the session")
+	cmd.Flags().BoolVar(&evidence, "evidence", false, "Share derived counts from your recent attempts on the current exercise with the coach")
 	return cmd
 }

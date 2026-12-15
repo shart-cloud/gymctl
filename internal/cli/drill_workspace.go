@@ -62,11 +62,22 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 	dst := filepath.Join(workDir, workspaceArtifactsDir)
 	var attempt *AttemptState
 
-	if exercise.Spec.Generator != nil && len(exercise.Spec.Generator.Command) > 0 {
+	if hasConfiguredGenerator(exercise.Spec.Generator) {
 		existing, existingErr := loadAttemptState(exercise.Metadata.Name)
-		resumeGenerated := !opts.Fresh && opts.Seed == 0 && existingErr == nil && existing.Generated && hasWorkspaceArtifacts(workDir)
+		resumeGenerated := !opts.Fresh && opts.Seed == 0 && existingErr == nil && existing != nil && existing.Generated
+		if resumeGenerated && exercise.Spec.Generator.IsDeclarative() {
+			// Recover missing files from the original seed, not a different problem.
+			opts.Seed = existing.Seed
+			if existing.AnswerKeyPath != "" {
+				if _, err := os.Stat(existing.AnswerKeyPath); os.IsNotExist(err) {
+					resumeGenerated = false
+				} else if err != nil {
+					return "", fmt.Errorf("read generated key: %w", err)
+				}
+			}
+		}
 
-		if resumeGenerated {
+		if resumeGenerated && hasWorkspaceArtifacts(workDir) {
 			attempt = existing
 		} else {
 			genState, genErr := runExerciseGenerator(ctx, exercise, taskDir, dst, opts.Seed)

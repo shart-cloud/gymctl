@@ -1,0 +1,154 @@
+apiVersion: gym.jerry.io/v1
+kind: Exercise
+metadata:
+  name: quarterly-sales-summary
+  title: Quarterly Sales Aggregation
+  track: data-ops
+  order: 1
+spec:
+  difficulty: beginner
+  estimatedTime: 10m
+  points: 100
+  implementationStatus: ready
+  description: |
+    Inspect the generated quarterly ledger in `artifacts/sales.csv` and the
+    reporting instructions in `artifacts/brief.txt`.
+
+    Compute the requested aggregates and write them to `answer.txt`:
+    - `target_region`: the region listed in `artifacts/brief.txt`
+    - `target_units`: total units sold (Q1 + Q2) in `target_region`
+    - `total_revenue`: combined revenue (`units * unit_price`) across all rows in `artifacts/sales.csv`
+    - `avg_region_units`: average total units per region across all 4 regions
+    - `featured_regions`: comma-separated list of the featured regions from `artifacts/brief.txt`
+  learningOutcomes:
+    - Group and sum tabular CSV rows by region
+    - Compute aggregate totals and averages from raw line items
+  tags:
+    - data-aggregation
+    - csv
+    - variants
+  environment:
+    type: local
+  generator:
+    mode: declarative
+    variants:
+      choices:
+        - name: target_region
+          values: ["north", "south", "east", "west"]
+        - name: featured_regions
+          count: 2
+          values: ["north", "south", "east", "west"]
+        - name: unit_price
+          range:
+            min: 15
+            max: 35
+            step: 5
+        - name: north_q1
+          range:
+            min: 100
+            max: 240
+            step: 10
+        - name: north_q2
+          range:
+            min: 110
+            max: 250
+            step: 10
+        - name: south_q1
+          range:
+            min: 90
+            max: 230
+            step: 10
+        - name: south_q2
+          range:
+            min: 120
+            max: 260
+            step: 10
+        - name: east_q1
+          range:
+            min: 100
+            max: 240
+            step: 10
+        - name: east_q2
+          range:
+            min: 130
+            max: 270
+            step: 10
+        - name: west_q1
+          range:
+            min: 80
+            max: 220
+            step: 10
+        - name: west_q2
+          range:
+            min: 140
+            max: 280
+            step: 10
+      artifacts:
+        - path: "sales.csv"
+          template: |
+            region,quarter,units,unit_price
+            north,Q1,{{ .choices.north_q1 }},{{ .choices.unit_price }}
+            north,Q2,{{ .choices.north_q2 }},{{ .choices.unit_price }}
+            south,Q1,{{ .choices.south_q1 }},{{ .choices.unit_price }}
+            south,Q2,{{ .choices.south_q2 }},{{ .choices.unit_price }}
+            east,Q1,{{ .choices.east_q1 }},{{ .choices.unit_price }}
+            east,Q2,{{ .choices.east_q2 }},{{ .choices.unit_price }}
+            west,Q1,{{ .choices.west_q1 }},{{ .choices.unit_price }}
+            west,Q2,{{ .choices.west_q2 }},{{ .choices.unit_price }}
+        - path: "brief.txt"
+          template: |
+            Quarterly Sales Summary Batch
+            Batch ID: {{ .seed }}
+            Target Region: {{ .choices.target_region }}
+            Featured Regions: {{ join .choices.featured_regions ", " }}
+      answerKey:
+        target_region: "{{ .choices.target_region }}"
+        region_units:
+          north: "{{ add .choices.north_q1 .choices.north_q2 }}"
+          south: "{{ add .choices.south_q1 .choices.south_q2 }}"
+          east: "{{ add .choices.east_q1 .choices.east_q2 }}"
+          west: "{{ add .choices.west_q1 .choices.west_q2 }}"
+        total_units: "{{ sum .choices.north_q1 .choices.north_q2 .choices.south_q1 .choices.south_q2 .choices.east_q1 .choices.east_q2 .choices.west_q1 .choices.west_q2 }}"
+        total_revenue: "{{ mul (sum .choices.north_q1 .choices.north_q2 .choices.south_q1 .choices.south_q2 .choices.east_q1 .choices.east_q2 .choices.west_q1 .choices.west_q2) .choices.unit_price }}"
+        avg_region_units: "{{ round (div (sum .choices.north_q1 .choices.north_q2 .choices.south_q1 .choices.south_q2 .choices.east_q1 .choices.east_q2 .choices.west_q1 .choices.west_q2) 4) 2 }}"
+        featured_regions:
+          - "{{ index .choices.featured_regions 0 }}"
+          - "{{ index .choices.featured_regions 1 }}"
+  answers:
+    file: answer.txt
+    format: kv
+    fields:
+      - key: target_region
+        prompt: "Target region listed in artifacts/brief.txt"
+        type: string
+        caseInsensitive: true
+        expect:
+          fromKey: ".target_region"
+      - key: target_units
+        prompt: "Total units sold (Q1 + Q2) in the target region"
+        type: int
+        expect:
+          fromKey: ".region_units[.target_region]"
+      - key: total_revenue
+        prompt: "Combined revenue across all regions and quarters"
+        type: int
+        expect:
+          fromKey: ".total_revenue"
+      - key: avg_region_units
+        prompt: "Average total units per region across all 4 regions"
+        type: number
+        tolerance: 0.01
+        expect:
+          fromKey: ".avg_region_units"
+      - key: featured_regions
+        prompt: "Featured regions listed in artifacts/brief.txt (comma-separated)"
+        type: set
+        caseInsensitive: true
+        expect:
+          fromKey: ".featured_regions"
+  hints:
+    - cost: 10
+      content: "Read artifacts/brief.txt first to find the target region and featured regions for your seeded batch."
+    - cost: 20
+      content: "Sum Q1 and Q2 units per region from artifacts/sales.csv, multiply total units by unit_price for total_revenue, and divide total units by 4 for avg_region_units."
+  successMessage: "All quarterly sales aggregates match your seeded batch."

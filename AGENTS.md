@@ -10,7 +10,7 @@ This file is repository-specific and should override generic habits when they co
 - Entry point: `cmd/gymctl/main.go`
 - Primary packages: `internal/cli`, `internal/checks`, `internal/environment`, `internal/scenario`, `internal/progress`
 - Build artifact: `build/gymctl` (via Makefile)
-- CI baseline: `.github/workflows/ci.yml` currently builds `./cmd/gymctl`
+- CI baseline: `.github/workflows/ci.yml` runs `go vet ./...`, `go test ./...` and a `CGO_ENABLED=0` build of `./cmd/gymctl`
 
 ## Cursor / Copilot Rules
 

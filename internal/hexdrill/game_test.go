@@ -516,3 +516,101 @@ func TestWrongFieldAnswerDamagesHull(t *testing.T) {
 		t.Fatalf("expected wrong field to deal %d damage, hull=%d want=%d", damageForWrongField(m.level), m.hull, want)
 	}
 }
+
+func TestRunSummaryTracksSeamsLockedAndWrongFlags(t *testing.T) {
+	var summary *RunSummary
+	m := NewModel(Config{
+		Topic:       "ipv4",
+		InitialSeed: 3,
+		OnRunEnd: func(s RunSummary) {
+			cp := s
+			summary = &cp
+		},
+	})
+	if len(m.challenge.TrueSeams) == 0 {
+		t.Fatal("expected seams in generated packet")
+	}
+
+	// Trigger one wrong seam flag first.
+	for off := 1; off < len(m.challenge.Raw); off++ {
+		if !containsInt(m.challenge.TrueSeams, off) {
+			m.cursor = off
+			next, _ := m.Update(keyStr("s"))
+			m = next.(Model)
+			break
+		}
+	}
+	// Lock every true seam to clear the packet.
+	for _, seam := range m.challenge.TrueSeams {
+		m.cursor = seam
+		next, _ := m.Update(keyStr("s"))
+		m = next.(Model)
+	}
+	// Quit cleanly and confirm RunSummary carries honest seam counts.
+	next, _ := m.Update(keyStr("q"))
+	m = next.(Model)
+
+	if summary == nil {
+		t.Fatal("expected OnRunEnd summary on quit")
+	}
+	if summary.Activity != "seamsweep" {
+		t.Fatalf("activity = %q, want seamsweep", summary.Activity)
+	}
+	if summary.SeamsLocked != len(m.challenge.TrueSeams) {
+		t.Fatalf("seamsLocked = %d, want %d", summary.SeamsLocked, len(m.challenge.TrueSeams))
+	}
+	if summary.WrongFlags != 1 {
+		t.Fatalf("wrongFlags = %d, want 1", summary.WrongFlags)
+	}
+	if summary.PacketsCleared != 1 {
+		t.Fatalf("packetsCleared = %d, want 1", summary.PacketsCleared)
+	}
+}
+
+func TestStartModeFieldsAdvancesPacketsAndTracksActivity(t *testing.T) {
+	var summary *RunSummary
+	m := NewModel(Config{
+		Activity:    "fields",
+		StartMode:   ModeFields,
+		Topic:       "ipv6",
+		InitialSeed: 1,
+		OnRunEnd: func(s RunSummary) {
+			cp := s
+			summary = &cp
+		},
+	})
+	if m.mode != ModeFields {
+		t.Fatalf("expected initial mode ModeFields, got %v", m.mode)
+	}
+	initialSeed := m.seed
+	for i := range m.challenge.Fields {
+		m.fieldCursor = i
+		m.fieldInput = m.challenge.Fields[i].Expected[0]
+		next, _ := m.Update(keyStr("enter"))
+		m = next.(Model)
+	}
+	if !m.fieldsChecked || !m.cleared || m.packetsDone != 1 {
+		t.Fatalf("expected fields sweep to complete packet, fieldsChecked=%v cleared=%v packetsDone=%d", m.fieldsChecked, m.cleared, m.packetsDone)
+	}
+	// Empty Enter after all fields are checked advances directly to the next packet in ModeFields.
+	next, _ := m.Update(keyStr("enter"))
+	m = next.(Model)
+	if m.seed != initialSeed+1 || m.mode != ModeFields {
+		t.Fatalf("expected next packet in ModeFields, seed=%d (old=%d) mode=%v", m.seed, initialSeed, m.mode)
+	}
+	// Esc back to hex and quit to trigger summary.
+	next, _ = m.Update(keyStr("esc"))
+	m = next.(Model)
+	next, _ = m.Update(keyStr("q"))
+	m = next.(Model)
+
+	if summary == nil {
+		t.Fatal("expected OnRunEnd summary")
+	}
+	if summary.Activity != "fields" {
+		t.Fatalf("activity = %q, want fields", summary.Activity)
+	}
+	if summary.PacketsCleared != 1 || summary.FieldsAnswered == 0 || summary.FieldsCorrect != summary.FieldsAnswered {
+		t.Fatalf("unexpected fields summary: %+v", summary)
+	}
+}

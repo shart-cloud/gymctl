@@ -71,6 +71,9 @@ func newHintCmd() *cobra.Command {
 				}
 				exercise = entry.Exercise
 				baseDir = entry.Dir
+				if err := usePracticeProgress(cmd, exercise.Metadata.Name); err != nil {
+					return err
+				}
 			}
 
 			progressPath, err := resolveProgressFile()

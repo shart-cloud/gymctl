@@ -37,6 +37,7 @@ const (
 
 // RunSummary captures the final state of one arcade run.
 type RunSummary struct {
+	Activity       string   `json:"activity,omitempty"`
 	Score          int      `json:"score"`
 	Hull           int      `json:"hull"`
 	MaxHull        int      `json:"maxHull"`
@@ -45,6 +46,7 @@ type RunSummary struct {
 	BestCombo      int      `json:"bestCombo"`
 	PacketsCleared int      `json:"packetsCleared"`
 	Level          int      `json:"level"`
+	SeamsLocked    int      `json:"seamsLocked"`
 	WrongFlags     int      `json:"wrongFlags"`
 	HintsUsed      int      `json:"hintsUsed"`
 	FieldsAnswered int      `json:"fieldsAnswered"`
@@ -55,10 +57,14 @@ type RunSummary struct {
 	Seed           int64    `json:"seed"`
 	Topic          string   `json:"topic"`
 	Topics         []string `json:"topics,omitempty"`
+	BlindMode      bool     `json:"blindMode,omitempty"`
+	PCAP           bool     `json:"pcap,omitempty"`
 }
 
 // Config configures the Bubble Tea hex seam-finder & field-extractor TUI.
 type Config struct {
+	Activity     string
+	StartMode    Mode
 	Topic        string
 	InitialSeed  int64
 	PCAPPath     string
@@ -131,6 +137,7 @@ type Model struct {
 	breachTicks int
 	breachTotal int
 	packetsDone int
+	seamsLocked int
 	wrongFlags  int
 	hintsUsed   int
 	scansUsed   int
@@ -204,6 +211,7 @@ func (m *Model) resetRunState() {
 	m.damageTaken = 0
 	m.breaches = 0
 	m.packetsDone = 0
+	m.seamsLocked = 0
 	m.wrongFlags = 0
 	m.hintsUsed = 0
 	m.scansUsed = 0
@@ -265,13 +273,20 @@ func (m *Model) loadCurrentPacket() {
 	m.stackFlashRows = nil
 	m.stackFlashTick = 0
 	m.overlay = OverlayNone
-	m.mode = ModeSeams
+	m.mode = m.cfg.StartMode
+	if m.mode == ModeFields && len(m.challenge.Fields) == 0 {
+		m.mode = ModeSeams
+	}
 	for _, t := range m.challenge.Tags {
 		m.drilledTags[t] = true
 	}
-	m.statusNotice = fmt.Sprintf("Lock %d protocol seam(s) with Space/S · read the bytes, steer the falling layer stack", len(m.challenge.TrueSeams))
-	if len(m.challenge.TrueSeams) == 0 {
-		m.statusNotice = "No seams in this frame — press Enter for next packet"
+	if m.mode == ModeFields {
+		m.statusNotice = "FIELD QUIZ: type the decoded value · Enter grades · ? highlights bytes · Esc inspects hex"
+	} else {
+		m.statusNotice = fmt.Sprintf("Lock %d protocol seam(s) with Space/S · read the bytes, steer the falling layer stack", len(m.challenge.TrueSeams))
+		if len(m.challenge.TrueSeams) == 0 {
+			m.statusNotice = "No seams in this frame — press Enter for next packet"
+		}
 	}
 }
 
@@ -636,7 +651,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "Y":
 		return m.yankHexSelection(true)
 	case "n":
-		if m.cleared {
+		if m.cleared || (m.cfg.StartMode == ModeFields && m.fieldsChecked) {
 			m.advancePacket()
 		} else {
 			m.statusNotice = "Clear this packet first — then Enter/n advances"
@@ -774,6 +789,7 @@ func (m *Model) flagSeam(off int) {
 	}
 	if containsInt(m.challenge.TrueSeams, off) {
 		m.placedSeams[off] = true
+		m.seamsLocked++
 		m.combo++
 		if m.combo > m.bestCombo {
 			m.bestCombo = m.combo
@@ -1009,6 +1025,10 @@ func (m Model) handleFieldKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.fieldInput += " "
 		return m, nil
 	case "enter":
+		if m.cfg.StartMode == ModeFields && m.fieldsChecked && strings.TrimSpace(m.fieldInput) == "" {
+			m.advancePacket()
+			return m, nil
+		}
 		if m.fieldCursor < len(m.challenge.Fields) {
 			f := m.challenge.Fields[m.fieldCursor]
 			ok := CheckFieldAnswer(f, m.fieldInput)
@@ -1073,6 +1093,18 @@ func (m Model) handleFieldKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					if m.combo > m.bestCombo {
 						m.bestCombo = m.combo
 					}
+					if m.cfg.StartMode == ModeFields {
+						m.packetsDone++
+						m.cleared = true
+						newLevel := 1 + m.packetsDone/3
+						if newLevel > m.level {
+							m.level = newLevel
+						}
+					}
+				}
+				if m.cfg.StartMode == ModeFields {
+					m.roundIndex++
+					m.statusNotice = "All fields graded! Enter → next packet · Esc → inspect hex"
 				}
 				if m.cfg.OnResult != nil {
 					m.cfg.OnResult(m.challenge, allOK, "fields", int64(time.Since(m.roundStart).Seconds()), failed)
@@ -1209,7 +1241,16 @@ func (m *Model) finalizeRun(reason string) {
 		topics = append(topics, t)
 	}
 	sort.Strings(topics)
+	activity := strings.ToLower(strings.TrimSpace(m.cfg.Activity))
+	if activity == "" {
+		if m.cfg.StartMode == ModeFields {
+			activity = "fields"
+		} else {
+			activity = "seamsweep"
+		}
+	}
 	summary := RunSummary{
+		Activity:       activity,
 		Score:          m.score,
 		Hull:           m.hull,
 		MaxHull:        m.maxHull,
@@ -1218,6 +1259,7 @@ func (m *Model) finalizeRun(reason string) {
 		BestCombo:      m.bestCombo,
 		PacketsCleared: m.packetsDone,
 		Level:          m.level,
+		SeamsLocked:    m.seamsLocked,
 		WrongFlags:     m.wrongFlags,
 		HintsUsed:      m.hintsUsed,
 		FieldsAnswered: m.fieldAsked,
@@ -1228,6 +1270,8 @@ func (m *Model) finalizeRun(reason string) {
 		Seed:           m.seed,
 		Topic:          m.cfg.Topic,
 		Topics:         topics,
+		BlindMode:      m.cfg.BlindMode,
+		PCAP:           len(m.cfg.PCAPFrames) > 0,
 	}
 	if m.cfg.OnRunEnd != nil {
 		m.cfg.OnRunEnd(summary)
