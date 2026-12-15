@@ -86,17 +86,19 @@ fmt:
 	@echo "Formatting code..."
 	$(GO) fmt ./...
 
-# Run linter over the whole module (includes issues that predate CI linting)
+# Run linter over the whole module (what CI enforces). The limits are off so
+# repeated issues are never hidden.
+LINT_FLAGS ?= --max-issues-per-linter 0 --max-same-issues 0
 .PHONY: lint
 lint:
 	@echo "Running linter..."
-	$(GOLANGCI_LINT) run ./...
+	$(GOLANGCI_LINT) run $(LINT_FLAGS) ./...
 
-# Run linter, reporting only issues introduced since LINT_BASE (what CI enforces)
+# Run linter, reporting only issues introduced since LINT_BASE
 .PHONY: lint-new
 lint-new:
 	@echo "Running linter on changes since $(LINT_BASE)..."
-	$(GOLANGCI_LINT) run --new-from-rev=$(LINT_BASE) ./...
+	$(GOLANGCI_LINT) run $(LINT_FLAGS) --new-from-rev=$(LINT_BASE) ./...
 
 # Check for placeholders and stubbed code (requires antislop v0.3.0)
 .PHONY: antislop
@@ -168,7 +170,7 @@ dev: fmt vet test build
 
 # CI workflow - comprehensive checks
 .PHONY: ci
-ci: deps fmt vet lint-new test build
+ci: deps fmt vet lint test build
 
 # Docker variables
 DOCKER_IMAGE ?= gymctl
@@ -242,8 +244,8 @@ help:
 	@echo "  coverage      - Generate coverage report"
 	@echo "  clean         - Remove build artifacts"
 	@echo "  fmt           - Format code"
-	@echo "  lint          - Run golangci-lint over the whole module"
-	@echo "  lint-new      - Run golangci-lint on changes since LINT_BASE (as CI does)"
+	@echo "  lint          - Run golangci-lint over the whole module (as CI does)"
+	@echo "  lint-new      - Run golangci-lint on changes since LINT_BASE"
 	@echo "  antislop      - Check for TODOs and stubbed code (requires antislop)"
 	@echo "  vet           - Vet code"
 	@echo "  deps          - Download dependencies"
@@ -255,7 +257,7 @@ help:
 	@echo "  build-windows - Build for Windows"
 	@echo "  build-all     - Build for all platforms"
 	@echo "  dev           - Development workflow (fmt, vet, test, build)"
-	@echo "  ci            - CI workflow (deps, fmt, vet, lint-new, test, build)"
+	@echo "  ci            - CI workflow (deps, fmt, vet, lint, test, build)"
 	@echo ""
 	@echo "Docker Targets:"
 	@echo "  docker-build        - Build Docker image"

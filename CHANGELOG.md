@@ -12,10 +12,19 @@
 - SQLite learner databases move to schema version 3 the next time a command
   records progress. Viewing commands never upgrade the schema.
 
+### Fixed
+
+- A skipped viva question in `gymctl quiz` showed "VIVA NEEDS WORK" instead of
+  "SKIPPED".
+- `gymctl recover` reported success when a backup archive failed to finish
+  writing, or when restoring a file failed partway; both now return an error.
+- `gymctl cleanup` no longer counts a Docker size it could not parse.
+
 ### Development
 
-- CI runs golangci-lint on pull requests and fails on issues the change
-  introduces. `make lint` shows all issues; `make lint-new` shows only new ones.
+- CI runs golangci-lint (`make lint`) over the whole module and fails on any
+  issue. The existing issues were fixed; see below. `make lint-new` shows only
+  issues added since `origin/main`.
 - CI runs [antislop](https://github.com/skew202/antislop) (`make antislop`) and
   fails on `TODO`/`FIXME` markers and stubbed code. Rules are in `antislop.toml`.
 

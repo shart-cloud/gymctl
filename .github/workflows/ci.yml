@@ -11,8 +11,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -26,11 +24,8 @@ jobs:
       - name: Test
         run: go test ./...
 
-      # Fails only on lint issues a pull request adds; older issues are
-      # listed by `make lint` and cleaned up separately.
-      - name: Lint (new issues)
-        if: github.event_name == 'pull_request'
-        run: make lint-new LINT_BASE=origin/${{ github.base_ref }}
+      - name: Lint
+        run: make lint
 
       # antislop flags TODOs and stubbed code (rules in antislop.toml). The
       # release binary is pinned by version and checksum.

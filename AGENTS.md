@@ -10,7 +10,7 @@ This file is repository-specific and should override generic habits when they co
 - Entry point: `cmd/gymctl/main.go`
 - Primary packages: `internal/cli`, `internal/checks`, `internal/environment`, `internal/scenario`, `internal/progress`
 - Build artifact: `build/gymctl` (via Makefile)
-- CI baseline: `.github/workflows/ci.yml` runs `go vet ./...`, `go test ./...`, `make lint-new` on pull requests (golangci-lint, new issues only), `make antislop` (no TODOs or stubbed code; rules in `antislop.toml`) and a `CGO_ENABLED=0` build of `./cmd/gymctl`
+- CI baseline: `.github/workflows/ci.yml` runs `go vet ./...`, `go test ./...`, `make lint` (golangci-lint, whole module, must report 0 issues), `make antislop` (no TODOs or stubbed code; rules in `antislop.toml`) and a `CGO_ENABLED=0` build of `./cmd/gymctl`
 
 ## Cursor / Copilot Rules
 
@@ -45,8 +45,8 @@ Run commands from repo root: `/home/jg/git/shart-cloud-gh/containers/gymctl`.
 - `go fmt ./...` - format packages
 - `make vet` - runs `go vet ./...`
 - `go vet ./...`
-- `make lint` - runs golangci-lint (pinned, via `go run`) over the whole module, including older issues
-- `make lint-new` - only issues added since `origin/main`; this is what CI enforces
+- `make lint` - runs golangci-lint (pinned, via `go run`) over the whole module with no issue limits; this is what CI enforces and it must report 0 issues
+- `make lint-new` - only issues added since `origin/main` (quicker while iterating)
 - Lint settings live in `.golangci.yml`
 - `make antislop` - antislop v0.3.0 over the repo: fails on `TODO`/`FIXME` markers and stub code such as `panic("not implemented")`. Exercise content (`tasks/`, `scenarios/`, `examples/`) is excluded. Finish the work instead of leaving a marker.
 
@@ -76,7 +76,7 @@ Use `-run` with a regex and limit package scope whenever possible.
 ### Useful Dev Shortcuts
 
 - `make dev` - fmt + vet + test + build
-- `make ci` - deps + fmt + vet + lint-new + test + build
+- `make ci` - deps + fmt + vet + lint + test + build
 - `make tidy` - `go mod tidy`
 - `make deps` - `go mod download`
 
@@ -163,7 +163,7 @@ Before finishing, run the smallest relevant set:
 1. `go fmt ./...`
 2. `go test ./...` (or targeted package/test when iterating)
 3. `go vet ./...` for non-trivial logic changes
-4. `make lint-new` (golangci-lint on your changes) and `make antislop`
+4. `make lint` and `make antislop`
 5. `go build ./cmd/gymctl` for CLI-impacting changes
 
 If you only changed a narrow area, run targeted tests first, then broaden as needed.
