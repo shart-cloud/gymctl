@@ -65,3 +65,19 @@ func TestSkillMemoryLifecycleAndDecay(t *testing.T) {
 			st.StabilityDays, f.Exercises["ex-1"].StabilityDays)
 	}
 }
+
+func TestSkillHistoryAtMatchesRecordedMemory(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	pf := &File{}
+	for i, duration := range []int64{200, 800, 300, 1800, 400} {
+		rec := AttemptRecord{Exercise: "one", Passed: i != 2, HintsUsed: i % 2, DurationSeconds: duration, CompletedAt: now.AddDate(0, 0, i-4).Format(time.RFC3339)}
+		RecordAttempt(pf, rec, 600)
+	}
+	want := pf.Exercises["one"]
+	RecordAttempt(pf, AttemptRecord{Exercise: "one", Passed: false, CompletedAt: now.Add(time.Second).Format(time.RFC3339)}, 600)
+	past := SkillHistoryAt(pf.AttemptLog, map[string]int64{"one": 600}, now)
+	got := past.Exercises["one"]
+	if got.NextReviewAt != want.NextReviewAt || got.ColdPasses != want.ColdPasses || got.Attempts != want.Attempts || got.MedianColdSeconds != want.MedianColdSeconds || got.StabilityDays != want.StabilityDays {
+		t.Fatalf("history = %+v, want %+v", got, want)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -99,7 +100,7 @@ func refuseUnfinishedSession(gymDir string) error {
 		sess.ID, sess.Cursor+1, len(sess.Items), name)
 }
 
-func startPracticeSession(cmd *cobra.Command, opts drillOptions, target, targetName string, plan []rankedDrill) error {
+func startPracticeSession(cmd *cobra.Command, opts drillOptions, target, targetName string, items []practice.Item) error {
 	gymDir, err := resolveGymDir()
 	if err != nil {
 		return err
@@ -115,15 +116,6 @@ func startPracticeSession(cmd *cobra.Command, opts drillOptions, target, targetN
 	if err != nil {
 		return err
 	}
-	items := make([]practice.Item, 0, len(plan))
-	for _, d := range plan {
-		items = append(items, practice.Item{
-			Exercise:         d.Entry.Exercise.Metadata.Name,
-			Domain:           d.Domain,
-			EstimatedMinutes: d.EstimatedMin,
-			Reason:           d.Reason,
-		})
-	}
 	sess, err := practice.New(practice.Options{
 		Target:          target,
 		TargetName:      targetName,
@@ -136,6 +128,7 @@ func startPracticeSession(cmd *cobra.Command, opts drillOptions, target, targetN
 	if err != nil {
 		return err
 	}
+	sess.Placement = opts.placement
 	progressFile = path
 	return openCurrentItem(cmd, gymDir, sess, sess.Cockpit)
 }
@@ -155,6 +148,13 @@ func openCurrentItem(cmd *cobra.Command, gymDir string, sess *practice.Session, 
 	if !found {
 		return fmt.Errorf("exercise %s from practice session %s is not in the catalog; check --tasks-dir or run `gymctl practice --end`", item.Exercise, sess.ID)
 	}
+	// The cockpit bypasses start. Open a fresh attempt for a previously
+	// completed exercise only on first launch, never on resume.
+	if cockpit && item.LaunchedAt == "" {
+		if _, err := markStarted(entry.Exercise); err != nil {
+			return fmt.Errorf("start cockpit practice: %w", err)
+		}
+	}
 	if err := sess.MarkLaunched(practiceNow()); err != nil {
 		return err
 	}
@@ -162,11 +162,18 @@ func openCurrentItem(cmd *cobra.Command, gymDir string, sess *practice.Session, 
 		return err
 	}
 	out := cmd.OutOrStdout()
-	ColorInfo.Fprintf(out, "Practice %d/%d: %s", sess.Cursor+1, len(sess.Items), item.Exercise)
+	label := "Practice"
+	if sess.Placement {
+		label = "Placement"
+	}
+	ColorInfo.Fprintf(out, "%s %d/%d: %s", label, sess.Cursor+1, len(sess.Items), item.Exercise)
 	if item.Reason != "" {
 		ColorInfo.Fprintf(out, " (%s)", item.Reason)
 	}
 	fmt.Fprintln(out)
+	if sess.Placement {
+		ColorDim.Fprintln(out, "Try independently first. Use gymctl practice --skip to move on without credit.")
+	}
 	ColorDim.Fprintf(out, "After `gymctl check` passes, run `gymctl practice --next`. Come back later with `gymctl resume`.\n\n")
 	return practiceLauncher(cmd, entry, sess.Profile, cockpit)
 }
@@ -244,7 +251,11 @@ func runPracticeNext(cmd *cobra.Command, opts drillOptions) error {
 	if err != nil {
 		return err
 	}
-	finished, err := practice.Advance(sess, file, practiceNow())
+	advance := practice.Advance
+	if opts.skip {
+		advance = practice.Skip
+	}
+	finished, err := advance(sess, file, practiceNow())
 	if err != nil {
 		return err
 	}
@@ -312,7 +323,11 @@ func renderPracticeSummary(out io.Writer, sum practice.Summary) error {
 	if name == "" {
 		name = sum.Target
 	}
-	ColorHeader.Fprintf(out, "Practice %s — %s (%s)\n", sum.ID, name, sum.Status)
+	label := "Practice"
+	if sum.Placement {
+		label = "Placement"
+	}
+	ColorHeader.Fprintf(out, "%s %s — %s (%s)\n", label, sum.ID, name, sum.Status)
 	fmt.Fprintf(out, "  Passed %d/%d · cold solves %d · solve time %s · planned %dm\n",
 		sum.Passed, sum.Total, sum.ColdSolves, formatDuration(time.Duration(sum.ActiveSeconds)*time.Second), sum.PlannedMinutes)
 	if sum.Profile != "" {
@@ -327,16 +342,27 @@ func renderPracticeSummary(out io.Writer, sum practice.Summary) error {
 		detail := ""
 		if item.State == practice.ResultPassed {
 			detail = formatDuration(time.Duration(item.DurationSeconds) * time.Second)
-			if item.ColdSolve {
+			if sum.Placement {
+				detail += " " + item.Evidence
+			} else if item.ColdSolve {
 				detail += " cold"
 			} else if item.HintsUsed > 0 {
 				detail += fmt.Sprintf(" %d hint(s)", item.HintsUsed)
 			}
 		}
+		if sum.Placement {
+			detail += "  " + strings.Join(item.Skills, ", ")
+		}
 		fmt.Fprintf(out, "%s%d. %-32s %-8s %s\n", marker, i+1, item.Exercise, item.State, detail)
 	}
 	fmt.Fprintln(out)
 	switch {
+	case sum.Placement && sum.Status != practice.StatusActive:
+		fmt.Fprintf(out, "%d of %d exercises solved independently on pace.\n", sum.OnPace, sum.Total)
+		if sum.Focus != "" {
+			fmt.Fprintf(out, "Practice next: gymctl practice %dm %s --skill %s --progress-file %s\n", sum.PlannedMinutes, sum.Target, shellQuoteValue(sum.Focus), shellQuoteValue(sum.ProgressFile))
+		}
+		fmt.Fprintf(out, "See your skill evidence: gymctl skills %s --progress-file %s\n", sum.Target, shellQuoteValue(sum.ProgressFile))
 	case sum.Status != practice.StatusActive:
 		ColorDim.Fprintln(out, "Session closed. Start another with `gymctl practice`.")
 	case sum.CurrentVerified:

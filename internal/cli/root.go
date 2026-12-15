@@ -110,6 +110,7 @@ func init() {
 		newMCPCmd(),
 		newCockpitCmd(),
 		newDrillCmd(),
+		newPlacementCmd(), newSkillsCmd(),
 		newResumeCmd(),
 		newReviewCmd(),
 		newReadinessCmd(),

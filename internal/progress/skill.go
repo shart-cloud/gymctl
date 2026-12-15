@@ -44,12 +44,7 @@ func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
 	file.AttemptLog = append(file.AttemptLog, rec)
 
 	st := file.Exercises[rec.Exercise]
-	st.Attempts++
-	st.LastAttemptAt = rec.CompletedAt
-
-	if rec.ColdSolve {
-		st.ColdPasses++
-	}
+	updateMemory(&st, rec, now, targetSeconds)
 
 	// Recompute median cold solve duration from AttemptLog for this exercise.
 	var coldDurations []int64
@@ -61,6 +56,18 @@ func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
 	if len(coldDurations) > 0 {
 		sort.Slice(coldDurations, func(i, j int) bool { return coldDurations[i] < coldDurations[j] })
 		st.MedianColdSeconds = coldDurations[len(coldDurations)/2]
+	}
+
+	st.Readiness = ReadinessAt(st, now, targetSeconds)
+	file.Exercises[rec.Exercise] = st
+}
+
+func updateMemory(st *ExerciseStatus, rec AttemptRecord, now time.Time, targetSeconds int64) {
+	st.Attempts++
+	st.LastAttemptAt = rec.CompletedAt
+
+	if rec.ColdSolve {
+		st.ColdPasses++
 	}
 
 	// Update FSRS-inspired memory stability (in days).
@@ -94,8 +101,41 @@ func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
 
 	reviewDelay := time.Duration(st.StabilityDays * float64(24*time.Hour))
 	st.NextReviewAt = now.Add(reviewDelay).Format(time.RFC3339)
-	st.Readiness = ReadinessAt(st, now, targetSeconds)
-	file.Exercises[rec.Exercise] = st
+}
+
+// SkillHistoryAt estimates the skill state at a past instant using the current
+// catalog's pace targets. Replay only recorded attempts, sorting each exercise's
+// independent times once rather than scanning the entire log after every solve.
+func SkillHistoryAt(log []AttemptRecord, targets map[string]int64, cutoff time.Time) *File {
+	file := &File{Exercises: make(map[string]ExerciseStatus)}
+	times := make(map[string][]int64)
+	for _, rec := range log {
+		target, ok := targets[rec.Exercise]
+		if !ok {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, rec.CompletedAt)
+		if err != nil || at.After(cutoff) {
+			continue
+		}
+		st := file.Exercises[rec.Exercise]
+		updateMemory(&st, rec, at, target)
+		if rec.ColdSolve && rec.DurationSeconds > 0 {
+			times[rec.Exercise] = append(times[rec.Exercise], rec.DurationSeconds)
+		}
+		if rec.Passed && rec.ExamSessionID == "" {
+			st.Status = "completed"
+			st.CompletedAt = rec.CompletedAt
+		}
+		file.Exercises[rec.Exercise] = st
+	}
+	for name, durations := range times {
+		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+		st := file.Exercises[name]
+		st.MedianColdSeconds = durations[len(durations)/2]
+		file.Exercises[name] = st
+	}
+	return file
 }
 
 // Retrievability returns an exponential retention estimate in [0, 1] at `now`.

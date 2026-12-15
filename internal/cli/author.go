@@ -53,7 +53,7 @@ func newAuthorCmd() *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(newAuthorHashAnswersCmd(), newAuthorStatusCmd(), newAuthorPreviewCmd())
+	cmd.AddCommand(newAuthorHashAnswersCmd(), newAuthorStatusCmd(), newAuthorPreviewCmd(), newAuthorVerifyCmd())
 	return cmd
 }
 

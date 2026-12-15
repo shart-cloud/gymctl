@@ -1,16 +1,20 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"gymctl/internal/agent"
 	"gymctl/internal/arcade"
 	"gymctl/internal/config"
 	"gymctl/internal/progress"
+	"gymctl/internal/scenario"
 )
 
 // stubSetupBackends makes coach detection deterministic for one test.
@@ -91,6 +95,9 @@ func TestSetupProfileFlags(t *testing.T) {
 		{name: "existing profile needs force", prepare: []string{}, args: []string{"--minutes", "30"}, wantErr: "add --force"},
 		{name: "force replaces", prepare: []string{}, args: []string{"--minutes", "30", "--force"}, wantProfile: "daily", wantMinutes: 30},
 		{name: "invalid name", args: []string{"--profile", "Bad Name"}, wantErr: `invalid name "Bad Name"`},
+		{name: "zero minutes", args: []string{"--minutes", "0"}, wantErr: "--minutes must be positive"},
+		{name: "unsupported exam", args: []string{"--target", "cka"}, wantErr: "unknown target"},
+		{name: "conflicting packs", args: []string{"--official", "--pack", "./local"}, wantErr: "none of the others can be"},
 		{name: "negative minutes", args: []string{"--minutes", "-5"}, wantErr: "--minutes must be positive"},
 	}
 	for _, tt := range tests {
@@ -142,7 +149,7 @@ func TestSetupWithoutCatalogExplainsAndWritesNothing(t *testing.T) {
 	if report.Steps[0].Name != "exercises" || report.Steps[0].Status != "missing" || report.Steps[1].Status != "missing" {
 		t.Fatalf("steps = %+v", report.Steps)
 	}
-	if !strings.HasPrefix(report.Next, "gymctl setup --pack") {
+	if report.Next != "gymctl setup --official" {
 		t.Fatalf("next = %q", report.Next)
 	}
 	if _, err := os.Stat(h.gymDir); !os.IsNotExist(err) {
@@ -335,5 +342,69 @@ func TestSetupShellDetectsHook(t *testing.T) {
 				t.Fatalf("setupShell() = %+v; want status %q mentioning %q", step, tt.wantStatus, tt.wantText)
 			}
 		})
+	}
+}
+
+func TestSetupPracticePrompt(t *testing.T) {
+	newPracticeHarness(t)
+	entry := func(track, duration string) scenario.CatalogEntry {
+		ex := &scenario.Exercise{}
+		ex.Metadata.Track = track
+		ex.Spec.EstimatedTime = duration
+		return scenario.CatalogEntry{Exercise: ex}
+	}
+	entries := []scenario.CatalogEntry{entry("cks", "35m"), entry("cks", "25m"), entry("docker-fundamentals", "15m"), entry("k8s-networking", "10m")}
+	for _, tt := range []struct {
+		name, input, wantTarget string
+		wantMinutes             int
+	}{
+		{"defaults", "\n\n", "docker-fundamentals", 20},
+		{"exam minimum", "CKS\n\n", "cks", 25},
+		{"exam across tracks", "cka\n30\n", "cka", 30},
+		{"invalid choices then number", "bad\n1\n0\n12\n", "docker-fundamentals", 12},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out strings.Builder
+			p := setupPrompt{input: bufio.NewScanner(strings.NewReader(tt.input)), out: &out}
+			target, minutes, err := p.practice(entries, "docker-fundamentals", 20)
+			if err != nil || target != tt.wantTarget || minutes != tt.wantMinutes || strings.Contains(out.String(), "gx-ia") {
+				t.Fatalf("got %q %d, %v; prompts: %s", target, minutes, err, out.String())
+			}
+		})
+	}
+}
+
+func TestSetupInteractiveOnlyForNewProfile(t *testing.T) {
+	h := newPracticeHarness(t)
+	stubSetupBackends(t)
+	prev := homeIsInteractive
+	homeIsInteractive = func(*cobra.Command) bool { return true }
+	t.Cleanup(func() { homeIsInteractive = prev })
+	cmd := newSetupCmd()
+	cmd.SetIn(strings.NewReader("17\n"))
+	if _, err := h.run(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := readSelectedProfile(t, h.gymDir); p == nil || p.Practice.Minutes != 17 {
+		t.Fatalf("profile = %+v", p)
+	}
+	cmd = newSetupCmd()
+	cmd.SetIn(strings.NewReader(""))
+	if out, err := h.run(cmd); err != nil || strings.Contains(out, "Daily minutes") {
+		t.Fatalf("repeat: %s %v", out, err)
+	}
+}
+
+func TestSetupJSONSkipsInteractivePrompts(t *testing.T) {
+	h := newPracticeHarness(t)
+	stubSetupBackends(t)
+	prev := homeIsInteractive
+	homeIsInteractive = func(*cobra.Command) bool { return true }
+	t.Cleanup(func() { homeIsInteractive = prev })
+	outputFormat = "json"
+	cmd := newSetupCmd()
+	cmd.SetIn(strings.NewReader(""))
+	if out, err := h.run(cmd); err != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("setup: %s %v", out, err)
 	}
 }

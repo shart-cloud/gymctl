@@ -54,7 +54,9 @@ The first rule that matches wins:
 3. **Something unlocked to practice** → **practice** for your budget
    (`gymctl practice <minutes>m <target>`). "Up first" names the exercise
    the practice plan opens first. If the top recommendation does not fit the
-   window, a "Top pick" line says so. If an exercise is already in progress
+   window but another exercise does, a "Top pick" line shows the difference.
+   If nothing fits, the plan is empty. Home offers to extend this session to
+   the shortest unlocked exercise. Selecting it leaves your profile unchanged. If an exercise is already in progress
    outside a session, `gymctl check <exercise>` is offered too.
 4. **Everything complete or locked** → **review progress** (`gymctl progress`),
    with the reason.
@@ -72,18 +74,46 @@ config's `practice.minutes`, 20 by default. The plan uses the same greedy fit as
 | `g` / `G` | First / last action |
 | `enter` / `space` | Leave home and run the highlighted command |
 | `1`–`9` | Leave home and run that action |
+| `p` | Preview planned exercises, durations and reasons when a plan is available |
+| `s` | Inspect skill mastery, current evidence and recommended exercises |
+| `d` | Inspect domain scores and exercise changes when readiness is available |
+| `↑` `↓` / `k` `j` in details | Scroll through long plans and domain lists |
+| `esc` in details | Return to the same selection without running anything |
 | `?` | Key help (any key closes it) |
 | `q` / `esc` / `ctrl+c` | Leave without running anything |
 
 Home exits before handing off. The chosen command then runs in the same
 terminal exactly as if you had typed it, and the command line is printed first.
 
+## Reading the dashboard
+
+The chart counts successful practice attempts across the selected learner
+file, including standalone exercises. Each column is a local calendar day.
+Today is the rightmost column. Exam attempts and arcade games are excluded.
+A streak counts consecutive days with a pass. Yesterday's streak stays
+active through today so you have time to continue it.
+
+**Today** compares the recorded solve time of today's passes with your
+practice budget. A solve counts on its completion date. Untimed passes count
+toward the streak. This is elapsed solve time, so breaks can be included.
+
+**Readiness** uses the selected track or exam. Domains appear lowest first.
+The seven-day changes are estimates. Home replays recorded attempts up to
+the same local time a week ago using today's catalog and pace targets. It
+cannot reconstruct historical catalog edits or unrecorded work. Without an
+earlier attempt in scope, comparisons stay hidden. Press `d` to see which
+exercises moved into exam-ready or rusty status.
+
+**Practice plan** shows what fits the selected budget. For an active session
+it follows the saved order and omits verified work. Press `p` for full titles
+and reasons. Opening details never launches or changes a session.
+
 ## Display
 
-- Below 56 columns the layout stacks labels above values and drops the card
-  border and the inline command column. Lines never exceed the window width.
-- `NO_COLOR` set to any value removes all color. Selection then uses reverse
-  video and emphasis uses bold.
+Home adapts to the available rows and columns. In short terminals the
+selected action and keyboard controls take priority. The theme adapts to
+light and dark backgrounds when the terminal reports its color. Set
+`NO_COLOR=1` for bold text and reverse-video selection without colors.
 
 ## Guarantees
 
@@ -105,7 +135,10 @@ terminal exactly as if you had typed it, and the command line is printed first.
 | `profile` | Effective profile, target, minutes and their sources |
 | `session` | Saved session cursor and pinned `progressFile`, when present |
 | `recommendation` | `gymctl next` decision, without a saved session |
-| `readiness` | Overall and per-skill counts for the target |
+| `skills` | Skill levels, current and due counts, and unlocked next exercises |
+| `readiness` | Target scores, domains, exercise changes and optional `estimatedWeekAgoPct` |
+| `activity` | Seven daily pass counts and seconds, streak, passes and independent solves |
+| `plan` | Ordered upcoming exercises with titles, minutes and reasons |
 | `budget` | Minutes, source, and what fits |
 | `catalogReady`, `notes` | Whether exercises loaded, and any problems |
 

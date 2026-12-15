@@ -66,7 +66,8 @@ Practice settings (target, minutes, cockpit):
 1. Arguments and flags (`gymctl practice 10m cks --cockpit`)
 2. The profile from `--profile`, or else the selected profile
 3. `practice:` in `config.yaml`
-4. Defaults: 20 minutes, the first catalog track, and the cockpit when the
+4. Defaults: 20 minutes, the current exercise’s track (then Docker fundamentals,
+   Kubernetes fundamentals, or the first available track), and the cockpit when the
    build has the embedded terminal (`make build-ghostty`), else the shell
 
 Coach settings:

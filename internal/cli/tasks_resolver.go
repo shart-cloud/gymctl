@@ -62,10 +62,12 @@ func resolveTasksDirectories() ([]string, error) {
 		combined = append(combined, abs)
 	}
 
+	localPack := ""
 	if root, m := pack.FindPackRoot("."); m != nil {
 		if absCwd, err := filepath.Abs("."); err == nil && root == absCwd {
 			td := pack.ResolvePackTasksDir(root, m)
 			if info, err := os.Stat(td); err == nil && info.IsDir() {
+				localPack = m.Metadata.Name
 				addUnique(td)
 			}
 		}
@@ -73,7 +75,7 @@ func resolveTasksDirectories() ([]string, error) {
 		addUnique("tasks")
 	}
 
-	for _, pd := range installedPackTasksDirs() {
+	for _, pd := range installedPackTasksDirs(localPack) {
 		addUnique(pd)
 	}
 	if len(combined) > 0 {
@@ -114,6 +116,7 @@ func resolveTasksDirectories() ([]string, error) {
 gymctl looks in --tasks-dir, $GYMCTL_TASKS_DIRS, registered packs (gymctl pack list),
 ./tasks, ~/.gym/tasks, /usr/share/gymctl/tasks and <binary-dir>/tasks.
 
+Official pack:   gymctl setup --official
 Add exercises:   gymctl setup --pack <git-url-or-directory>
 Write your own:  gymctl create pack <name>`)
 }
@@ -262,7 +265,7 @@ func loadCurrentTasksDirs() []string {
 	return dirs
 }
 
-func installedPackTasksDirs() []string {
+func installedPackTasksDirs(localPack string) []string {
 	gymDir, err := resolveGymDir()
 	if err != nil {
 		return nil
@@ -274,6 +277,10 @@ func installedPackTasksDirs() []string {
 	dirs := make([]string, 0, len(packs))
 	seen := map[string]bool{}
 	for _, p := range packs {
+		// Let a checkout shadow its installed copy when developing the same pack.
+		if localPack != "" && p.Manifest != nil && p.Manifest.Metadata.Name == localPack {
+			continue
+		}
 		if p.TasksDir == "" || seen[p.TasksDir] {
 			continue
 		}

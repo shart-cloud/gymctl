@@ -264,3 +264,27 @@ func TestVTEventHooksDriveToastAndFlash(t *testing.T) {
 		t.Fatalf("expected warn flash after bell, got %q ticks=%d", m.vtFlashState, m.vtFlashTicks)
 	}
 }
+
+func TestCheckDebriefPanel(t *testing.T) {
+	m := NewModel(Config{RunCheck: func(context.Context, int64) (*mcpserver.CheckSummary, string, error) {
+		return &mcpserver.CheckSummary{AllPassed: true, PassedCount: 1, TotalCount: 1, Checks: []mcpserver.SafeCheckOutcome{{Name: "service responds", Passed: true}}}, "Score 90/100\nNext review tomorrow\nNext: gymctl home\n", nil
+	}})
+	m.activeTab = TabChecks
+	next, run := m.triggerCheck()
+	m = next.(Model)
+	if _, again := m.triggerCheck(); again != nil {
+		t.Fatal("started concurrent checks")
+	}
+	next, _ = m.Update(run())
+	m = next.(Model)
+	if panel := m.renderLeftPanel(28, 7); !strings.Contains(panel, "Score 90/100") || !strings.Contains(panel, "scroll checks") {
+		t.Fatalf("narrow panel: %s", panel)
+	}
+	if panel := m.renderLeftPanel(80, 20); !strings.Contains(panel, "service responds") || !strings.Contains(panel, "Next review") {
+		t.Fatalf("full panel: %s", panel)
+	}
+	next, _ = m.Update(checkResultMsg{summary: &mcpserver.CheckSummary{AllPassed: false}})
+	if panel := next.(Model).renderLeftPanel(80, 20); strings.Contains(panel, "Score") {
+		t.Fatalf("stale feedback: %s", panel)
+	}
+}

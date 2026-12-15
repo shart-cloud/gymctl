@@ -9,14 +9,14 @@ import (
 )
 
 type ChecksFile struct {
-	LabID string     `yaml:"lab_id,omitempty"`
-	Title string     `yaml:"title,omitempty"`
-	MCQs  []MCQCheck `yaml:"mcqs,omitempty"`
+	LabID string     `yaml:"lab_id,omitempty" json:"lab_id,omitempty"`
+	Title string     `yaml:"title,omitempty" json:"title,omitempty"`
+	MCQs  []MCQCheck `yaml:"mcqs,omitempty" json:"mcqs,omitempty"`
 }
 
 type MCQCheck struct {
-	ID         string `yaml:"id"`
-	AnswerHash string `yaml:"answer_hash"`
+	ID         string `yaml:"id" json:"id"`
+	AnswerHash string `yaml:"answer_hash" json:"answer_hash"`
 }
 
 func LoadChecksFile(path string) (*ChecksFile, error) {

@@ -31,6 +31,7 @@ type ExerciseSpec struct {
 	ImplementationStatus string          `yaml:"implementationStatus,omitempty"`
 	Description          string          `yaml:"description"`
 	LearningOutcomes     []string        `yaml:"learningOutcomes,omitempty"`
+	Skills               []string        `yaml:"skills,omitempty" json:"skills,omitempty"`
 	Tags                 []string        `yaml:"tags,omitempty"`
 	Prerequisites        []string        `yaml:"prerequisites,omitempty"`
 	Environment          EnvironmentSpec `yaml:"environment"`

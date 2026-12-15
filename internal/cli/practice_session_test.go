@@ -318,3 +318,18 @@ func TestPracticeSessionProfileIsPinned(t *testing.T) {
 		t.Fatalf("--next with other profile = %v", err)
 	}
 }
+
+func TestPracticeRejectsTooShortWindow(t *testing.T) {
+	h := newPracticeHarness(t)
+	out, err := h.run(newDrillCmd(), "5m", "--plan")
+	if err != nil || !strings.Contains(out, "gymctl practice 10m zz-practice") {
+		t.Fatalf("preview: %s, %v", out, err)
+	}
+	_, err = h.run(newDrillCmd(), "5m")
+	if err == nil || !strings.Contains(err.Error(), "gymctl practice 10m zz-practice") || len(h.launches) != 0 {
+		t.Fatalf("start: %v, launches: %v", err, h.launches)
+	}
+	if _, err := os.Stat(practice.ActivePath(h.gymDir)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected active session: %v", err)
+	}
+}

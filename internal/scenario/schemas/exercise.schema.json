@@ -46,6 +46,11 @@
           "type": "array",
           "items": {"type": "string"}
         },
+        "skills": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "\\S"},
+          "uniqueItems": true
+        },
         "tags": {
           "type": "array",
           "items": {"type": "string"}

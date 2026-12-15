@@ -16,6 +16,7 @@ catalog, and neither touches your learner state.
 | `gymctl create exercise <name> --dir <parent>` | Create `<parent>/<name>/`, outside any pack. |
 | `gymctl author preview <path>` | Show the learner view of an exercise or a pack. |
 | `gymctl author preview <path> --hints` | Also show hint text. |
+| `gymctl author verify <path>` | Check an exercise or pack offline and report failures. |
 
 `create exercise` needs exactly one of `--pack` or `--dir`. Other flags:
 `--title`, `--track` (default: the pack's name, or `custom` with `--dir`), and
@@ -125,6 +126,19 @@ digit turned into `_`: `c2_domain` becomes `ANSWER_C2_DOMAIN`. `gymctl
 validate` rejects two keys that map to the same variable, choices without
 `type: choice`, and options that only apply to another type.
 
+## Group exercises by skill
+
+Use `spec.skills` to name the skills an exercise actually tests. For example,
+two different tasks that both assess grouping rows could each declare
+`skills: [row-grouping]`. Choose stable names and put the main skill first.
+Placement suggests that first skill for follow-up. Two distinct exercises
+are needed to demonstrate mastery. A skill covered by one task can reach
+`demonstrated`.
+
+Older packs use `spec.tags`, then the exercise track if there are no tags.
+Labels are trimmed, lowercased, and counted once per exercise. Changes to
+labels apply to existing evidence when the learner next runs `gymctl skills`.
+
 ## Check it
 
 ```sh
@@ -140,6 +154,32 @@ values, answer keys or the success message. Hints are listed with their cost;
 `--hints` shows their text, and a hint file outside the exercise directory is
 not read. A footer lists what is hidden (check count, answer key, generator,
 setup steps) and any validation issues.
+
+## Verify a pack before publishing
+
+```sh
+gymctl author verify log-basics
+gymctl author verify log-basics/tasks/log-basics-first-steps --json
+make verify-exercises   # bundled pack and examples, also run in CI
+```
+
+Pass a pack root, `pack.yaml`, a directory of exercises, or a single
+`task.yaml`. The verifier reports all failing exercises and exits nonzero
+if any fail. Empty directories fail too. Every definition must load and
+have a unique name. Drafts and scaffolds skip the remaining checks.
+
+For ready exercises, verification checks setup paths, hints, practical
+check configuration, and quiz questions against their answer hashes.
+It uses Bash's parse-only mode for script checks. Static answer keys and
+declarative variants go through the field grader with blank and reference
+answers. Choices are tested by key. Declarative variants use seeds 1, 2,
+and 3 so a failed seed can be reproduced.
+
+Verification leaves learner progress and workspaces alone. A passing
+offline check still needs a live exercise run when `needsRuntime` is true.
+This includes command generators, setup commands, practical checks, and
+files that learners must create. Test those in the intended environment
+before publishing.
 
 ## Practice it
 

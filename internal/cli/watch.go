@@ -62,21 +62,11 @@ func newWatchCmd() *cobra.Command {
 			if baseCtx == nil {
 				baseCtx = context.Background()
 			}
-			if err := configureExerciseKubeconfigEnv(baseCtx, entry.Exercise); err != nil {
+			if err := usePracticeProgress(cmd, name); err != nil {
 				return err
 			}
-			ctx, cancel := context.WithCancel(baseCtx)
+			ctx, cancel := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-			go func() {
-				select {
-				case <-sigCh:
-					cancel()
-				case <-ctx.Done():
-				}
-			}()
 
 			switch entry.Exercise.Spec.Environment.Type {
 			case "docker":
@@ -84,7 +74,7 @@ func newWatchCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return watchDocker(ctx, cmd, entry, workDir, workDir, opts)
+				return watchDocker(ctx, cmd, entry, workDir, opts)
 			case "local":
 				// Answers are written in the drill workspace; checks read the
 				// task's answer keys, so they run from the task directory.
@@ -95,10 +85,7 @@ func newWatchCmd() *cobra.Command {
 				if err := os.MkdirAll(workDir, 0o755); err != nil {
 					return err
 				}
-				if err := exportCheckEnv(entry.Exercise, entry.Dir); err != nil {
-					return err
-				}
-				return watchDocker(ctx, cmd, entry, workDir, entry.Dir, opts)
+				return watchDocker(ctx, cmd, entry, workDir, opts)
 			default:
 				return watchKubernetes(ctx, cmd, entry, opts)
 			}
@@ -111,7 +98,7 @@ func newWatchCmd() *cobra.Command {
 	return cmd
 }
 
-func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, watchDir, checkDir string, opts *watchOptions) error {
+func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, watchDir string, opts *watchOptions) error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("create file watcher: %w", err)
@@ -123,11 +110,17 @@ func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.Catalo
 		return fmt.Errorf("watch directory %s: %w", watchDir, err)
 	}
 
+	// Quiz answers are edited in the task directory, outside the workspace.
+	if _, err := os.Stat(filepath.Join(entry.Dir, "checks.yaml")); err == nil && entry.Dir != watchDir {
+		if err := watcher.Add(entry.Dir); err != nil {
+			return fmt.Errorf("watch quiz: %w", err)
+		}
+	}
 	// Run initial check before waiting for events
 	prevPassCount := -1
-	done, prevPassCount := runChecksAndRender(ctx, cmd, entry, checkDir, opts, prevPassCount)
-	if done {
-		return nil
+	done, prevPassCount, err := runChecksAndRender(ctx, cmd, entry, watchDir, opts, prevPassCount)
+	if done || err != nil {
+		return err
 	}
 
 	// timerCh receives a signal after the debounce delay
@@ -167,9 +160,9 @@ func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.Catalo
 			ColorDim.Fprintln(cmd.OutOrStdout(), "  watcher error")
 		case <-timerCh:
 			var done bool
-			done, prevPassCount = runChecksAndRender(ctx, cmd, entry, checkDir, opts, prevPassCount)
-			if done {
-				return nil
+			done, prevPassCount, err = runChecksAndRender(ctx, cmd, entry, watchDir, opts, prevPassCount)
+			if done || err != nil {
+				return err
 			}
 		case <-ctx.Done():
 			return nil
@@ -180,9 +173,9 @@ func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.Catalo
 func watchKubernetes(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, opts *watchOptions) error {
 	// Run initial check
 	prevPassCount := -1
-	done, prevPassCount := runChecksAndRender(ctx, cmd, entry, "", opts, prevPassCount)
-	if done {
-		return nil
+	done, prevPassCount, err := runChecksAndRender(ctx, cmd, entry, "", opts, prevPassCount)
+	if done || err != nil {
+		return err
 	}
 
 	ticker := time.NewTicker(opts.interval)
@@ -192,9 +185,9 @@ func watchKubernetes(ctx context.Context, cmd *cobra.Command, entry *scenario.Ca
 		select {
 		case <-ticker.C:
 			var done bool
-			done, prevPassCount = runChecksAndRender(ctx, cmd, entry, "", opts, prevPassCount)
-			if done {
-				return nil
+			done, prevPassCount, err = runChecksAndRender(ctx, cmd, entry, "", opts, prevPassCount)
+			if done || err != nil {
+				return err
 			}
 		case <-ctx.Done():
 			return nil
@@ -202,47 +195,38 @@ func watchKubernetes(ctx context.Context, cmd *cobra.Command, entry *scenario.Ca
 	}
 }
 
-func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, workDir string, opts *watchOptions, prevPassCount int) (done bool, passCount int) {
-	var results []checks.Result
-	allPassed := true
-	if entry.Exercise.Spec.Answers != nil && len(entry.Exercise.Spec.Answers.Fields) > 0 {
-		if gymWorkDir, err := resolveWorkDir(entry.Exercise.Metadata.Name); err == nil {
-			keyPath := resolveExerciseAnswerKey(entry.Exercise, entry.Dir)
-			ansResults, ansPassed := checks.RunAnswerChecks(entry.Exercise, gymWorkDir, keyPath)
-			results = append(results, ansResults...)
-			allPassed = allPassed && ansPassed
-		}
+func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, watchDir string, opts *watchOptions, prevPassCount int) (bool, int, error) {
+	report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
+	if ctx.Err() != nil {
+		return true, 0, nil
 	}
-	if len(entry.Exercise.Spec.Checks) > 0 {
-		checkResults, checksPassed := checks.RunExerciseChecks(ctx, entry.Exercise, workDir)
-		results = append(results, checkResults...)
-		allPassed = allPassed && checksPassed
+	if err != nil {
+		return false, 0, err
 	}
-
-	passedCount := 0
-	for _, r := range results {
-		if r.Passed {
-			passedCount++
-		}
-	}
-
+	passedCount := report.PassedCount
 	out := cmd.OutOrStdout()
 	clearScreen(out)
-	renderWatchFrame(out, entry, results, allPassed, time.Now(), workDir, opts)
+	renderWatchFrame(out, entry, report, time.Now(), watchDir, opts)
 
-	if passedCount > prevPassCount && !allPassed && prevPassCount >= 0 {
+	if passedCount > prevPassCount && !report.AllPassed() && prevPassCount >= 0 {
 		pet.RenderCLI(out, entry.Exercise.Spec.JerryDialog, "onCheckPass", entry.Exercise.Metadata.Name)
 		fmt.Fprintln(out)
 	}
 
-	if allPassed {
-		if err := markCompleted(entry.Exercise, passedCount, len(results)); err != nil {
-			ColorDim.Fprintf(out, "  warning: could not save progress: %v\n", err)
+	if report.AllPassed() {
+		completion, err := finishCheck(entry.Exercise, report, 0, nil)
+		if err != nil {
+			return false, passedCount, err
+		}
+		if completion.exam {
+			ColorSuccess.Fprintln(out, "Checks passed. Submit the exam to record your result.")
+			return true, passedCount, nil
 		}
 		pet.RenderCLI(out, entry.Exercise.Spec.JerryDialog, "onComplete", entry.Exercise.Metadata.Name)
 		fmt.Fprintln(out)
 		ColorSuccess.Fprintln(out, "Exercise complete!")
 		printSuccessMessage(out, entry.Exercise.Spec.SuccessMessage)
+		fmt.Fprint(out, completion.debrief.text())
 		cleanupConfig := &CleanupConfig{
 			AutoClean:       false,
 			SkipClean:       false,
@@ -252,12 +236,12 @@ func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario
 			Exercise:        entry.Exercise.Metadata.Name,
 		}
 		_ = CleanupHook(cmd, entry.Exercise, cleanupConfig) // reports its own failures
-		return true, passedCount
+		return true, passedCount, nil
 	}
-	return false, passedCount
+	return false, passedCount, nil
 }
 
-func renderWatchFrame(w io.Writer, entry *scenario.CatalogEntry, results []checks.Result, allPassed bool, lastChecked time.Time, watchDir string, opts *watchOptions) {
+func renderWatchFrame(w io.Writer, entry *scenario.CatalogEntry, report checks.Report, lastChecked time.Time, watchDir string, opts *watchOptions) {
 	ColorHeader.Fprintf(w, "WATCH · %s\n", entry.Exercise.Metadata.Title)
 
 	statusLine := fmt.Sprintf("Last checked: %s", lastChecked.Format("15:04:05"))
@@ -267,16 +251,9 @@ func renderWatchFrame(w io.Writer, entry *scenario.CatalogEntry, results []check
 	ColorDim.Fprintln(w, statusLine)
 	fmt.Fprintln(w)
 
-	passedCount := 0
-	for _, r := range results {
-		if r.Passed {
-			passedCount++
-		}
-	}
-	fmt.Fprintln(w, ProgressBar(passedCount, len(results), 20))
+	fmt.Fprintln(w, ProgressBar(report.PassedCount, len(report.Results), 20))
 	fmt.Fprintln(w)
-
-	for _, r := range results {
+	for _, r := range report.Results {
 		msg := ""
 		if opts.verbose && r.Message != "" {
 			msg = r.Message
@@ -285,7 +262,7 @@ func renderWatchFrame(w io.Writer, entry *scenario.CatalogEntry, results []check
 	}
 	fmt.Fprintln(w)
 
-	if !allPassed {
+	if !report.AllPassed() {
 		pet.RenderCLI(w, entry.Exercise.Spec.JerryDialog, "onCheckFail", entry.Exercise.Metadata.Name)
 		fmt.Fprintln(w)
 		ColorDim.Fprintln(w, "  Press Ctrl+C to stop watching.")

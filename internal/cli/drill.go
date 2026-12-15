@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,8 @@ import (
 )
 
 type drillOptions struct {
+	placement, skip bool
+	skill           string
 	exam            string
 	durationMinutes int
 	planOnly        bool
@@ -56,10 +60,12 @@ early with --end. A new session is refused while one is unfinished.`,
 	cmd.Flags().BoolVar(&opts.openCockpit, "cockpit", false, "Open the top-picked drill directly in `gymctl cockpit`")
 	cmd.Flags().BoolVar(&opts.includeScaffold, "include-scaffold", false, "Include scaffolded exercises")
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Use this practice profile for one run (see `gymctl profile list`)")
+	cmd.Flags().StringVar(&opts.skill, "skill", "", "Focus practice on one skill from gymctl skills")
+	cmd.Flags().BoolVar(&opts.skip, "skip", false, "Move past an unsolved placement exercise without credit")
 	cmd.Flags().BoolVar(&opts.next, "next", false, "Advance the session after the current exercise passes `gymctl check`")
 	cmd.Flags().BoolVar(&opts.summary, "summary", false, "Summarize the current or most recent practice session")
 	cmd.Flags().BoolVar(&opts.end, "end", false, "End the unfinished practice session and summarize it")
-	cmd.MarkFlagsMutuallyExclusive("next", "summary", "end", "plan")
+	cmd.MarkFlagsMutuallyExclusive("skip", "next", "summary", "end", "plan")
 	return cmd
 }
 
@@ -109,12 +115,12 @@ func practiceSettings(cmd *cobra.Command, args []string, opts drillOptions) (dri
 }
 
 func runDrill(cmd *cobra.Command, args []string, flags *drillOptions) error {
-	if flags.next || flags.summary || flags.end {
-		if len(args) > 0 || flags.exam != "" || flags.durationMinutes != 0 {
-			return fmt.Errorf("--next, --summary and --end act on the saved session; drop the duration and target")
+	if flags.skip || flags.next || flags.summary || flags.end {
+		if flags.skill != "" || len(args) > 0 || flags.exam != "" || flags.durationMinutes != 0 {
+			return fmt.Errorf("--next, --summary and --end act on the saved session; drop the duration, target and skill")
 		}
 		switch {
-		case flags.next:
+		case flags.next, flags.skip:
 			return runPracticeNext(cmd, *flags)
 		case flags.end:
 			return runPracticeEnd(cmd, *flags)
@@ -150,14 +156,36 @@ func runDrill(cmd *cobra.Command, args []string, flags *drillOptions) error {
 	if err != nil {
 		return err
 	}
+	if opts.skill != "" {
+		skill := strings.ToLower(strings.TrimSpace(opts.skill))
+		ranked = slices.DeleteFunc(ranked, func(r rankedDrill) bool { return !slices.Contains(learning.Skills(r.Entry.Exercise), skill) })
+		if len(ranked) == 0 {
+			return fmt.Errorf("no unlocked exercises for skill %q; see gymctl skills %s", skill, target)
+		}
+	}
 	if len(ranked) == 0 {
 		return fmt.Errorf("no unlocked exercises available for %q; run `gymctl next --track %s` to check prerequisites", target, target)
 	}
 
-	plan := learning.FitBudget(ranked, budgetMin, func(d rankedDrill) int { return d.EstimatedMin })
+	plan, minimum := learning.FitBudget(ranked, budgetMin, func(d rankedDrill) int { return d.EstimatedMin })
 	out := cmd.OutOrStdout()
-	if plan[0].EstimatedMin > budgetMin {
-		ColorWarning.Fprintln(out, "No exercise fits this window. Showing the highest-ranked option.")
+	if len(plan) == 0 {
+		retry := fmt.Sprintf("gymctl practice %dm %s", minimum, target)
+		if opts.skill != "" {
+			retry += " --skill " + shellQuoteValue(opts.skill)
+		}
+		if opts.includeScaffold {
+			retry += " --include-scaffold"
+		}
+		if flags.profile != "" {
+			retry += " --profile " + flags.profile
+		}
+		message := fmt.Sprintf("no unlocked exercise fits %dm for %s. The shortest needs %dm. Try %s", budgetMin, target, minimum, retry)
+		if opts.planOnly {
+			fmt.Fprintln(out, message)
+			return nil
+		}
+		return errors.New(message)
 	}
 	ColorHeader.Fprintf(out, "Adaptive Drill Plan — %s (%dm window · readiness %d%%)\n",
 		report.Name, budgetMin, report.OverallReadinessPct)
@@ -177,7 +205,16 @@ func runDrill(cmd *cobra.Command, args []string, flags *drillOptions) error {
 		return nil
 	}
 
-	return startPracticeSession(cmd, opts, target, report.Name, plan)
+	items := make([]practice.Item, 0, len(plan))
+	for _, d := range plan {
+		items = append(items, practice.Item{
+			Exercise:         d.Entry.Exercise.Metadata.Name,
+			Domain:           d.Domain,
+			EstimatedMinutes: d.EstimatedMin,
+			Reason:           d.Reason,
+		})
+	}
+	return startPracticeSession(cmd, opts, target, report.Name, items)
 }
 
 func parseDrillDuration(raw string) (int, bool) {

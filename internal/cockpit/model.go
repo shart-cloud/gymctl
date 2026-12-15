@@ -58,7 +58,7 @@ type Config struct {
 	StrictLocked       bool
 	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
 	SaveAnswers        func(values map[string]string) error
-	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, error)
+	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, string, error)
 	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error)
 	SwitchExamQuestion func(ctx context.Context, targetIndex int, cols, rows uint16) (*QuestionPayload, error)
 	ToggleExamFlag     func(targetIndex int) (*internalexam.Session, string, error)
@@ -67,6 +67,7 @@ type Config struct {
 
 type tickMsg struct{}
 type checkResultMsg struct {
+	debrief string
 	summary *mcpserver.CheckSummary
 	err     error
 }
@@ -118,6 +119,8 @@ type Model struct {
 
 	// Checks state
 	checkSummary *mcpserver.CheckSummary
+	checkDebrief string
+	checkScroll  int
 	checkRunning bool
 	checkErr     error
 
@@ -183,6 +186,8 @@ func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.Exerci
 	m.answerCursor = 0
 	m.briefScroll = 0
 	m.checkSummary = nil
+	m.checkDebrief = ""
+	m.checkScroll = 0
 	m.checkErr = nil
 	m.checkRunning = false
 	m.coachTier = tier
@@ -259,6 +264,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.examScroll > 0 {
 					m.examScroll = max(0, m.examScroll-3)
 				}
+			} else if overPanel && m.activeTab == TabChecks {
+				m.checkScroll = max(0, m.checkScroll-3)
 			} else if overPanel && m.activeTab == TabCoach {
 				m.coachUI.ScrollBy(3)
 			} else if m.cfg.Terminal != nil {
@@ -269,6 +276,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.briefScroll += 3
 			} else if overPanel && m.activeTab == TabExam {
 				m.examScroll += 3
+			} else if overPanel && m.activeTab == TabChecks {
+				m.checkScroll += 3
 			} else if overPanel && m.activeTab == TabCoach {
 				m.coachUI.ScrollBy(-3)
 			} else if m.cfg.Terminal != nil {
@@ -280,6 +289,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case checkResultMsg:
 		m.checkRunning = false
 		m.checkErr = msg.err
+		m.checkDebrief = msg.debrief
+		m.checkScroll = 0
 		if msg.summary != nil {
 			m.checkSummary = msg.summary
 			if msg.summary.AllPassed {
@@ -371,6 +382,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
+	if m.activeTab == TabChecks && (m.mode == ModePanel || m.mode == ModeNormal) && (m.drawerOpen || m.modalOpen) && !m.modalHelp {
+		switch key {
+		case "up", "k":
+			m.checkScroll = max(0, m.checkScroll-1)
+			return m, nil
+		case "down", "j":
+			m.checkScroll++
+			return m, nil
+		}
+	}
+
 	// Always-available global shortcuts.
 	switch key {
 	case "ctrl+q":
@@ -397,7 +419,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.activeTab = TabChecks
 		m.mode = ModeNormal
 		m.syncTermSize()
-		return m, m.triggerCheck()
+		return m.triggerCheck()
 	case "ctrl+t":
 		return m.openTab(TabCoach, ModePanel)
 	}
@@ -560,7 +582,7 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.activeTab = TabChecks
 		m.syncTermSize()
-		return m, m.triggerCheck()
+		return m.triggerCheck()
 	case "h":
 		if !m.drawerOpen && !m.modalOpen {
 			m.drawerOpen = true
@@ -774,7 +796,7 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 		m.activeTab = TabChecks
 		m.mode = ModeNormal
 		m.syncTermSize()
-		return m, m.triggerCheck()
+		return m.triggerCheck()
 
 	case "coach", "tutor", "c":
 		m.modalHelp = false
@@ -1054,17 +1076,17 @@ func (m Model) triggerExamSubmit() (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) triggerCheck() tea.Cmd {
+func (m Model) triggerCheck() (tea.Model, tea.Cmd) {
 	if m.cfg.RunCheck == nil || m.checkRunning {
-		return nil
+		return m, nil
 	}
 	m.checkRunning = true
 	m.statusNotice = "Running checks..."
 	fn := m.cfg.RunCheck
 	elapsed := m.currentQuestionElapsedSec()
-	return func() tea.Msg {
-		sum, err := fn(context.Background(), elapsed)
-		return checkResultMsg{summary: sum, err: err}
+	return m, func() tea.Msg {
+		sum, debrief, err := fn(context.Background(), elapsed)
+		return checkResultMsg{summary: sum, debrief: debrief, err: err}
 	}
 }
 
@@ -1173,7 +1195,7 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case TabChecks:
 		if key == "enter" || key == "r" {
-			return m, m.triggerCheck()
+			return m.triggerCheck()
 		}
 
 	case TabCoach:
@@ -1811,6 +1833,9 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		} else {
 			var b strings.Builder
 			fmt.Fprintf(&b, "Passed: %d/%d\n\n", m.checkSummary.PassedCount, m.checkSummary.TotalCount)
+			if m.checkDebrief != "" {
+				fmt.Fprintln(&b, m.checkDebrief)
+			}
 			for _, c := range m.checkSummary.Checks {
 				mark := "✗"
 				if c.Passed {
@@ -1822,7 +1847,13 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 					fmt.Fprintf(&b, "[%s] %s\n", mark, c.Name)
 				}
 			}
-			body = b.String()
+			lines := wrapLines(b.String(), innerW)
+			height := max(1, innerH-3)
+			start := min(m.checkScroll, max(0, len(lines)-height))
+			body = strings.Join(lines[start:min(len(lines), start+height)], "\n")
+			if len(lines) > height {
+				body += "\n↑/↓ scroll checks"
+			}
 		}
 
 	case TabCoach:

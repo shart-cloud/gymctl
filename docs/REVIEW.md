@@ -5,6 +5,38 @@ the most recent archived session when none is open. It separates independent
 (cold) solves from assisted solves, summarizes recorded solve time, and suggests
 next steps grounded in the session's evidence.
 
+## When a check counts
+
+The CLI, cockpit, MCP, and exam simulator grade the same answer fields,
+practical checks, and multiple-choice questions. A missing required
+`lab.md` or an exercise with no checks stops grading.
+
+MCP and coach previews leave progress unchanged. During an active exam,
+checking a question gives feedback and keeps its workspace open. Submit
+the exam to record one attempt per visited or passed question. If grading
+fails to run, the exam stays active so you can fix the problem and retry.
+
+## After each exercise
+
+A newly saved pass shows a debrief in `gymctl check`, `grade`, `watch`, and
+the cockpit Checks tab outside exams. Use ↑/↓ to scroll the Checks tab.
+A failed check or a repeat check of an already completed exercise produces
+no new debrief. Start another attempt to record a new solve.
+
+The debrief shows your score after hint costs, assistance used, and next
+review in local time. When timing is available, your previous best comes
+from timed passes of this exercise with the same solve mode. Exam attempts
+are excluded. The topics come from the exercise's learning outcomes or tags.
+
+For a verified practice item, the debrief compares domain readiness just
+before and after the pass using the same catalog and clock. If the domain
+cannot be evaluated, you see the exercise's readiness instead. Run
+`gymctl practice --next` to continue or finish the session.
+
+`gymctl check --json` includes a `debrief` object on a new pass. Its
+`nextReviewAt` is an RFC 3339 timestamp. Unavailable timings and domain
+percentages are omitted.
+
 ## Commands
 
 | Command | What it does |

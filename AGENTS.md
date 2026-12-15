@@ -10,7 +10,7 @@ This file is repository-specific and should override generic habits when they co
 - Entry point: `cmd/gymctl/main.go`
 - Primary packages: `internal/cli`, `internal/checks`, `internal/environment`, `internal/scenario`, `internal/progress`
 - Build artifact: `build/gymctl` (via Makefile)
-- CI baseline: `.github/workflows/ci.yml` runs `go vet ./...`, `go test ./...`, `make lint` (golangci-lint, whole module, must report 0 issues), `make antislop` (no TODOs or stubbed code; rules in `antislop.toml`) and a `CGO_ENABLED=0` build of `./cmd/gymctl`
+- CI baseline: `.github/workflows/ci.yml` runs `go vet ./...`, `go test ./...`, `make verify-exercises`, `make lint` (golangci-lint, whole module, must report 0 issues), `make antislop` (no TODOs or stubbed code; rules in `antislop.toml`) and a `CGO_ENABLED=0` build of `./cmd/gymctl`
 
 ## Cursor / Copilot Rules
 
@@ -52,6 +52,7 @@ Run commands from repo root: `/home/jg/git/shart-cloud-gh/containers/gymctl`.
 
 ### Test
 
+- `make verify-exercises` - verify the bundled pack and examples offline, including Bash syntax
 - `make test` - runs `go test -v ./...`
 - `go test ./...` - run all tests
 - `go test -v ./...` - verbose all tests
@@ -76,7 +77,7 @@ Use `-run` with a regex and limit package scope whenever possible.
 ### Useful Dev Shortcuts
 
 - `make dev` - fmt + vet + test + build
-- `make ci` - deps + fmt + vet + lint + test + build
+- `make ci` - deps + fmt + vet + lint + test + verify-exercises + build
 - `make tidy` - `go mod tidy`
 - `make deps` - `go mod download`
 

@@ -8,6 +8,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"gymctl/internal/learning"
 )
 
 func sessionSnapshot() *Snapshot {
@@ -137,5 +139,108 @@ func TestRenderSetupRunsSetup(t *testing.T) {
 	m2, _ := press(m, "enter")
 	if a, ok := m2.Chosen(); !ok || !a.Runnable() || a.Command != "gymctl setup" {
 		t.Fatalf("setup choice = %+v %v", a, ok)
+	}
+}
+
+func TestHomeViewportAndDetails(t *testing.T) {
+	s := sessionSnapshot()
+	s.Activity = &Activity{Passes: 3, Streak: 1}
+	s.Activity.Days[6].Passes = 3
+	s.Readiness.Domains = []Domain{{Name: "Containers", Pct: 60}, {Name: "Observability", Pct: 35}}
+	s.Plan = []PlanItem{{Exercise: "multi", Title: "配置 " + strings.Repeat("e\u0301 界 ", 18) + "final", Reason: strings.Repeat("reason ", 40) + "last reason", Minutes: 10}}
+	for _, theme := range []Theme{NewTheme(true), palette(true), palette(false)} {
+		m := NewModel(s, theme)
+		m, _ = press(m, "G")
+		for _, size := range [][2]int{{80, 24}, {40, 16}, {24, 8}, {18, 5}, {10, 3}, {120, 32}, {80, 24}} {
+			width, height := size[0], size[1]
+			next, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			m = next.(Model)
+			for _, key := range []string{"", "?", "p", "d"} {
+				view, _ := press(m, key)
+				body := view.Render()
+				if lipgloss.Height(body) > height || lipgloss.Width(body) > width {
+					t.Fatalf("size %v key %q overflow:\n%s", size, key, body)
+				}
+				if key == "" && !strings.Contains(ansi.Strip(body), "▸") && !strings.Contains(ansi.Strip(body), "›") {
+					t.Fatalf("selection missing: %s", body)
+				}
+				if key != "" {
+					closed, _ := press(view, "enter")
+					if _, ok := closed.Chosen(); ok || closed.Cursor() != m.Cursor() || closed.detail != "" {
+						t.Fatalf("detail side effect: %+v", closed)
+					}
+				}
+			}
+		}
+	}
+	m := NewModel(s, NewTheme(true))
+	m.width, m.height = 40, 9
+	m, _ = press(m, "p")
+	for range 40 {
+		m, _ = press(m, "down")
+	}
+	if !strings.Contains(ansi.Strip(m.Render()), "last reason") {
+		t.Fatalf("cannot reach plan tail: %s", m.Render())
+	}
+}
+
+func TestDashboardFirstPractice(t *testing.T) {
+	s := baseSnapshot()
+	s.Activity = &Activity{}
+	s.Plan = []PlanItem{{Exercise: "first", Title: "First exercise", Outcomes: []string{"Understand layer caching"}}}
+	s.Primary = Action{ID: ActionPractice, Label: "Start practice", Command: "gymctl practice"}
+	view := ansi.Strip(NewModel(s, NewTheme(true)).Render())
+	for _, want := range []string{"Understand layer caching", "gymctl check", "gymctl hint", "starts a streak"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q in:\n%s", want, view)
+		}
+	}
+}
+
+func TestNextCardCentersJerry(t *testing.T) {
+	for _, theme := range []Theme{NewTheme(true), palette(true), palette(false)} {
+		for _, tc := range []struct{ width, space, height int }{{68, 18, 6}, {78, 18, 6}, {92, 23, 8}} {
+			s := sessionSnapshot()
+			s.Primary.Label = strings.Repeat("遠い", 50)
+			m := NewModel(s, theme)
+			for _, streak := range []int{0, 4} {
+				s.Activity = &Activity{Streak: streak}
+				rows := m.hero(tc.width, tc.space)
+				if len(rows) != tc.height {
+					t.Fatalf("got %d rows, want %d: %q", len(rows), tc.height, rows)
+				}
+				for _, row := range rows {
+					if lipgloss.Width(row) != tc.width {
+						t.Fatalf("expected %d cells in %q", tc.width, row)
+					}
+				}
+				top := (tc.height - 4) / 2
+				for i, edge := range []string{"╭", "│", "│", "╰"} {
+					line := ansi.Strip(rows[top+i])
+					left, _, ok := strings.Cut(line, "    "+edge)
+					if !ok || lipgloss.Width(left) != tc.width-19 {
+						t.Fatalf("misaligned sprite at width %d: %q", tc.width, line)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSkillDetail(t *testing.T) {
+	s := sessionSnapshot()
+	s.Skills = []learning.Skill{{Name: "storage", Level: "demonstrated", Total: 3, Attempted: 1, Current: 1, Next: "volume-mount", NextMinutes: 15}}
+	m := NewModel(s, NewTheme(true))
+	m.width, m.height = 80, 22
+	m, _ = press(m, "s")
+	view := m.Render()
+	for _, want := range []string{"Skill mastery", "storage", "demonstrated", "1/3 tried", "volume-mount"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q in %s", want, view)
+		}
+	}
+	m, _ = press(m, "esc")
+	if m.detail != "" {
+		t.Fatal("skill view still open")
 	}
 }

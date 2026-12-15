@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gymctl/internal/learning"
 )
 
 func baseSnapshot() *Snapshot {
@@ -173,12 +175,13 @@ func TestFitBudget(t *testing.T) {
 	}{
 		{"greedy skips what does not fit", 20, []string{"a", "c"}},
 		{"stops once full", 30, []string{"a", "b", "c"}},
-		{"falls back to the top pick", 3, []string{"a"}},
+		{"nothing fits", 3, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			for _, c := range FitBudget(ranked, tt.budget) {
+			plan, _ := learning.FitBudget(ranked, tt.budget, func(c Candidate) int { return c.Minutes })
+			for _, c := range plan {
 				got = append(got, c.Exercise)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
@@ -186,20 +189,22 @@ func TestFitBudget(t *testing.T) {
 			}
 		})
 	}
-	if FitBudget(nil, 20) != nil {
-		t.Fatal("empty ranking should give an empty plan")
-	}
 }
 
 func TestApplyPlanFlagsOverBudget(t *testing.T) {
 	s := baseSnapshot()
 	s.Budget.Minutes = 5
-	s.ApplyPlan(FitBudget([]Candidate{{"big", 30, "why"}}, 5))
-	if !s.Budget.OverBudget || s.Budget.PlanCount != 1 || s.Budget.FirstMinutes != 30 {
+	s.Recommendation = &Recommendation{Action: RecStart, Exercise: "big"}
+	s.ApplyPlan([]Candidate{{"big", 30, "why"}, {"short", 15, "why"}})
+	s.Decide("cks")
+	if !s.Budget.OverBudget || s.Budget.PlanCount != 0 || s.Budget.FirstExercise != "" || s.Budget.MinimumMinutes != 15 {
 		t.Fatalf("budget = %+v", s.Budget)
 	}
-	if text := budgetText(s); !strings.Contains(text, "nothing fits; top pick needs 30m") {
+	if text := budgetText(s); !strings.Contains(text, "shortest available exercise needs 15m") {
 		t.Fatalf("budget text = %q", text)
+	}
+	if s.Primary.Command != "gymctl practice 15m cks --profile cks" || !strings.Contains(s.Primary.Label, "Extend") {
+		t.Fatalf("action = %+v", s.Primary)
 	}
 }
 

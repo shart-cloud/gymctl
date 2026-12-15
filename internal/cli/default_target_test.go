@@ -25,6 +25,8 @@ func TestDefaultCatalogTarget(t *testing.T) {
 		{name: "current exercise's track wins", current: "b-1", entries: catalog, wantTarget: "beta", wantSource: "current exercise's track"},
 		{name: "no current falls back to first track", entries: catalog, wantTarget: "alpha", wantSource: "first catalog track"},
 		{name: "current outside catalog falls back", current: "gone-1", entries: catalog, wantTarget: "alpha", wantSource: "first catalog track"},
+		{name: "prefer fundamentals to exams", entries: []scenario.CatalogEntry{entry("e", "cks"), entry("k", "k8s-fundamentals"), entry("d", "docker-fundamentals")}, wantTarget: "docker-fundamentals", wantSource: "fundamentals track"},
+		{name: "Kubernetes only", entries: []scenario.CatalogEntry{entry("e", "cks"), entry("k", "k8s-fundamentals")}, wantTarget: "k8s-fundamentals", wantSource: "fundamentals track"},
 		{name: "empty catalog", current: "b-1"},
 	}
 	for _, tt := range tests {

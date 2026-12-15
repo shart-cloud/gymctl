@@ -53,6 +53,12 @@ demo:
 run:
 	$(GO) run $(CMD_PATH)/main.go
 
+# Verify exercise content without starting labs
+.PHONY: verify-exercises
+verify-exercises:
+	$(GO) run ./cmd/gymctl author verify .
+	$(GO) run ./cmd/gymctl author verify examples
+
 # Run tests
 .PHONY: test
 test:
@@ -170,7 +176,7 @@ dev: fmt vet test build
 
 # CI workflow - comprehensive checks
 .PHONY: ci
-ci: deps fmt vet lint test build
+ci: deps fmt vet lint test verify-exercises build
 
 # Docker variables
 DOCKER_IMAGE ?= gymctl
@@ -239,6 +245,7 @@ help:
 	@echo "  all           - Build the project (default)"
 	@echo "  build         - Build the binary"
 	@echo "  run           - Run the application"
+	@echo "  verify-exercises - Verify the bundled pack and examples offline"
 	@echo "  test          - Run tests"
 	@echo "  test-coverage - Run tests with coverage"
 	@echo "  coverage      - Generate coverage report"
@@ -257,7 +264,7 @@ help:
 	@echo "  build-windows - Build for Windows"
 	@echo "  build-all     - Build for all platforms"
 	@echo "  dev           - Development workflow (fmt, vet, test, build)"
-	@echo "  ci            - CI workflow (deps, fmt, vet, lint, test, build)"
+	@echo "  ci            - CI workflow (deps, fmt, vet, lint, test, verify-exercises, build)"
 	@echo ""
 	@echo "Docker Targets:"
 	@echo "  docker-build        - Build Docker image"

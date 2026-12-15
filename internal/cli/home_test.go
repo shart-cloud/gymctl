@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -72,6 +73,9 @@ func TestHomePlainWithoutSession(t *testing.T) {
 
 func TestHomeJSONFollowsPinnedSession(t *testing.T) {
 	h := newPracticeHarness(t)
+	prevNow := recommendationNow
+	recommendationNow = func() time.Time { return h.now }
+	t.Cleanup(func() { recommendationNow = prevNow })
 	h.progress = filepath.Join(t.TempDir(), "pinned.yaml")
 	if _, err := h.run(newDrillCmd(), "20m", "zz-practice", "--progress-file", h.progress); err != nil {
 		t.Fatal(err)
@@ -83,12 +87,18 @@ func TestHomeJSONFollowsPinnedSession(t *testing.T) {
 	if snap.Session == nil || snap.Session.ProgressFile != h.progress || snap.Session.Position != 1 {
 		t.Fatalf("session = %+v", snap.Session)
 	}
+	if len(snap.Plan) != 2 || snap.Plan[0].Exercise != snap.Session.Exercise || snap.Plan[0].Title == "" || snap.Plan[0].Reason == "" {
+		t.Fatalf("pinned plan = %+v", snap.Plan)
+	}
 	if snap.Primary.ID != home.ActionResume || snap.Primary.Command != "gymctl resume" {
 		t.Fatalf("primary before pass = %+v", snap.Primary)
 	}
 
 	h.pass(h.session().Items[0].Exercise)
 	snap = runHomeJSON(t, h)
+	if len(snap.Plan) != 1 || snap.Plan[0].Exercise != h.session().Items[1].Exercise || snap.Activity == nil || snap.Activity.Days[6].Seconds != 240 || snap.Activity.Independent != 1 {
+		t.Fatalf("remaining plan = %+v, activity = %+v", snap.Plan, snap.Activity)
+	}
 	if !snap.Session.Verified || snap.Primary.ID != home.ActionAdvance || snap.Primary.Command != "gymctl practice --next" {
 		t.Fatalf("after pass: session=%+v primary=%+v", snap.Session, snap.Primary)
 	}

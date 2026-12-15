@@ -33,6 +33,7 @@ var ErrNoSession = errors.New("no practice session in progress")
 
 // Session is the persisted cursor for one practice run.
 type Session struct {
+	Placement       bool   `yaml:"placement,omitempty" json:"placement,omitempty"`
 	Version         int    `yaml:"version" json:"version"`
 	ID              string `yaml:"id" json:"id"`
 	Target          string `yaml:"target" json:"target"`
@@ -52,12 +53,14 @@ type Session struct {
 // Item is one planned exercise. LaunchedAt and AdvancedAt bound the window in
 // which a passing attempt counts toward this session.
 type Item struct {
-	Exercise         string `yaml:"exercise" json:"exercise"`
-	Domain           string `yaml:"domain,omitempty" json:"domain,omitempty"`
-	EstimatedMinutes int    `yaml:"estimatedMinutes" json:"estimatedMinutes"`
-	Reason           string `yaml:"reason,omitempty" json:"reason,omitempty"`
-	LaunchedAt       string `yaml:"launchedAt,omitempty" json:"launchedAt,omitempty"`
-	AdvancedAt       string `yaml:"advancedAt,omitempty" json:"advancedAt,omitempty"`
+	Skills           []string `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Skipped          bool     `yaml:"skipped,omitempty" json:"skipped,omitempty"`
+	Exercise         string   `yaml:"exercise" json:"exercise"`
+	Domain           string   `yaml:"domain,omitempty" json:"domain,omitempty"`
+	EstimatedMinutes int      `yaml:"estimatedMinutes" json:"estimatedMinutes"`
+	Reason           string   `yaml:"reason,omitempty" json:"reason,omitempty"`
+	LaunchedAt       string   `yaml:"launchedAt,omitempty" json:"launchedAt,omitempty"`
+	AdvancedAt       string   `yaml:"advancedAt,omitempty" json:"advancedAt,omitempty"`
 }
 
 // Options describe a new session.
