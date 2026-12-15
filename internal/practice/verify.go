@@ -9,14 +9,16 @@ import (
 
 // Result is the outcome of one item, derived from learner state.
 type Result struct {
-	Exercise         string `json:"exercise"`
-	Domain           string `json:"domain,omitempty"`
-	EstimatedMinutes int    `json:"estimatedMinutes"`
-	State            string `json:"state"` // passed | open | pending | skipped (session ended first)
-	ColdSolve        bool   `json:"coldSolve,omitempty"`
-	DurationSeconds  int64  `json:"durationSeconds,omitempty"`
-	HintsUsed        int    `json:"hintsUsed,omitempty"`
-	CompletedAt      string `json:"completedAt,omitempty"`
+	Evidence         string   `json:"evidence,omitempty"`
+	Skills           []string `json:"skills,omitempty"`
+	Exercise         string   `json:"exercise"`
+	Domain           string   `json:"domain,omitempty"`
+	EstimatedMinutes int      `json:"estimatedMinutes"`
+	State            string   `json:"state"` // passed | open | pending | skipped (session ended first)
+	ColdSolve        bool     `json:"coldSolve,omitempty"`
+	DurationSeconds  int64    `json:"durationSeconds,omitempty"`
+	HintsUsed        int      `json:"hintsUsed,omitempty"`
+	CompletedAt      string   `json:"completedAt,omitempty"`
 }
 
 const (
@@ -29,7 +31,7 @@ const (
 // Verify finds the first passing, non-exam attempt for item recorded at or
 // after the item was launched (and before it was advanced, when it was).
 func Verify(item Item, file *progress.File) (progress.AttemptRecord, bool) {
-	if file == nil || item.LaunchedAt == "" {
+	if item.Skipped || file == nil || item.LaunchedAt == "" {
 		return progress.AttemptRecord{}, false
 	}
 	from, err := time.Parse(time.RFC3339, item.LaunchedAt)
@@ -74,6 +76,18 @@ func Verify(item Item, file *progress.File) (progress.AttemptRecord, bool) {
 // Advance moves past the current item once its completion is verified. It
 // reports whether the session finished as a result.
 func Advance(s *Session, file *progress.File, now time.Time) (bool, error) {
+	return advance(s, file, now, false)
+}
+
+// Skip allows a placement learner to move on without recording a solve.
+func Skip(s *Session, file *progress.File, now time.Time) (bool, error) {
+	if !s.Active() || !s.Placement {
+		return false, fmt.Errorf("--skip is only available during placement")
+	}
+	return advance(s, file, now, true)
+}
+
+func advance(s *Session, file *progress.File, now time.Time, skip bool) (bool, error) {
 	if !s.Active() {
 		return false, ErrNoSession
 	}
@@ -84,10 +98,15 @@ func Advance(s *Session, file *progress.File, now time.Time) (bool, error) {
 	if item.LaunchedAt == "" {
 		return false, fmt.Errorf("%s has not been started in this session; run `gymctl resume`", item.Exercise)
 	}
-	if _, ok := Verify(*item, file); !ok {
+	_, ok := Verify(*item, file)
+	if skip && ok {
+		return false, fmt.Errorf("%s already passed; run gymctl practice --next", item.Exercise)
+	}
+	if !skip && !ok {
 		return false, fmt.Errorf("%s is not verified yet; pass `gymctl check` before advancing", item.Exercise)
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
+	item.Skipped = skip
 	item.AdvancedAt = stamp
 	if s.Cursor+1 >= len(s.Items) {
 		s.Status = StatusCompleted
@@ -100,6 +119,9 @@ func Advance(s *Session, file *progress.File, now time.Time) (bool, error) {
 
 // Summary describes a session for display.
 type Summary struct {
+	OnPace           int      `json:"onPace,omitempty"`
+	Placement        bool     `json:"placement,omitempty"`
+	Focus            string   `json:"focus,omitempty"`
 	ID               string   `json:"id"`
 	Target           string   `json:"target"`
 	TargetName       string   `json:"targetName,omitempty"`
@@ -123,6 +145,7 @@ type Summary struct {
 // Summarize derives per-item results from learner state.
 func Summarize(s *Session, file *progress.File) Summary {
 	sum := Summary{
+		Placement:      s.Placement,
 		ID:             s.ID,
 		Target:         s.Target,
 		TargetName:     s.TargetName,
@@ -139,7 +162,7 @@ func Summarize(s *Session, file *progress.File) Summary {
 		if item.AdvancedAt == "" && s.EndedAt != "" {
 			item.AdvancedAt = s.EndedAt
 		}
-		res := Result{Exercise: item.Exercise, Domain: item.Domain, EstimatedMinutes: item.EstimatedMinutes}
+		res := Result{Skills: item.Skills, Exercise: item.Exercise, Domain: item.Domain, EstimatedMinutes: item.EstimatedMinutes}
 		rec, ok := Verify(item, file)
 		switch {
 		case ok:
@@ -153,7 +176,7 @@ func Summarize(s *Session, file *progress.File) Summary {
 			if rec.ColdSolve {
 				sum.ColdSolves++
 			}
-		case !s.Active():
+		case item.Skipped || !s.Active():
 			res.State = ResultSkipped
 		case item.LaunchedAt != "":
 			res.State = ResultOpen
@@ -166,6 +189,24 @@ func Summarize(s *Session, file *progress.File) Summary {
 		}
 		if s.Active() && i >= s.Cursor && !ok {
 			sum.RemainingMinutes += item.EstimatedMinutes
+		}
+		if s.Placement && (item.Skipped || ok) {
+			switch {
+			case item.Skipped:
+				res.Evidence = "skipped"
+			case !rec.ColdSolve:
+				res.Evidence = "assisted"
+			case rec.DurationSeconds <= 0:
+				res.Evidence = "untimed"
+			case rec.DurationSeconds > int64(item.EstimatedMinutes)*60:
+				res.Evidence = "over pace"
+			default:
+				res.Evidence = "on pace"
+				sum.OnPace++
+			}
+			if sum.Focus == "" && len(res.Skills) > 0 && res.Evidence != "on pace" {
+				sum.Focus = res.Skills[0]
+			}
 		}
 		sum.Items = append(sum.Items, res)
 	}

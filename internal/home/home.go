@@ -88,18 +88,21 @@ const (
 
 // Readiness summarizes exam or track readiness for the effective target.
 type Readiness struct {
-	Target     string `json:"target"`
-	Name       string `json:"name,omitempty"`
-	OverallPct int    `json:"overallPct"`
-	PassingPct int    `json:"passingPct"`
-	Verdict    string `json:"verdict,omitempty"`
-	Ready      int    `json:"ready"`
-	Rusty      int    `json:"rusty"`
-	Learning   int    `json:"learning"`
-	Unseen     int    `json:"unseen"`
-	Total      int    `json:"total"`
-	Weakest    string `json:"weakest,omitempty"`
-	WeakestPct int    `json:"weakestPct,omitempty"`
+	Changes    []SkillChange `json:"changes,omitempty"`
+	WeekAgoPct *int          `json:"estimatedWeekAgoPct,omitempty"`
+	Domains    []Domain      `json:"domains,omitempty"`
+	Target     string        `json:"target"`
+	Name       string        `json:"name,omitempty"`
+	OverallPct int           `json:"overallPct"`
+	PassingPct int           `json:"passingPct"`
+	Verdict    string        `json:"verdict,omitempty"`
+	Ready      int           `json:"ready"`
+	Rusty      int           `json:"rusty"`
+	Learning   int           `json:"learning"`
+	Unseen     int           `json:"unseen"`
+	Total      int           `json:"total"`
+	Weakest    string        `json:"weakest,omitempty"`
+	WeakestPct int           `json:"weakestPct,omitempty"`
 }
 
 // Budget is the practice time window and what fits in it.
@@ -111,6 +114,7 @@ type Budget struct {
 	FirstExercise  string `json:"firstExercise,omitempty"`
 	FirstReason    string `json:"firstReason,omitempty"`
 	FirstMinutes   int    `json:"firstMinutes,omitempty"`
+	MinimumMinutes int    `json:"minimumMinutes,omitempty"`
 	OverBudget     bool   `json:"overBudget,omitempty"`
 	SessionMinutes int    `json:"sessionMinutes,omitempty"`
 }
@@ -131,17 +135,20 @@ func (a Action) Runnable() bool { return len(a.Args) > 0 }
 
 // Snapshot is everything the home dashboard shows.
 type Snapshot struct {
-	GeneratedAt     string          `json:"generatedAt"`
-	Profile         Profile         `json:"profile"`
-	Session         *Session        `json:"session,omitempty"`
-	Recommendation  *Recommendation `json:"recommendation,omitempty"`
-	Readiness       *Readiness      `json:"readiness,omitempty"`
-	Budget          Budget          `json:"budget"`
-	CatalogReady    bool            `json:"catalogReady"`
-	IncludeScaffold bool            `json:"includeScaffold,omitempty"`
-	Primary         Action          `json:"primary"`
-	Actions         []Action        `json:"actions"`
-	Notes           []string        `json:"notes,omitempty"`
+	Skills          []learning.Skill `json:"skills,omitempty"`
+	Activity        *Activity        `json:"activity,omitempty"`
+	Plan            []PlanItem       `json:"plan,omitempty"`
+	GeneratedAt     string           `json:"generatedAt"`
+	Profile         Profile          `json:"profile"`
+	Session         *Session         `json:"session,omitempty"`
+	Recommendation  *Recommendation  `json:"recommendation,omitempty"`
+	Readiness       *Readiness       `json:"readiness,omitempty"`
+	Budget          Budget           `json:"budget"`
+	CatalogReady    bool             `json:"catalogReady"`
+	IncludeScaffold bool             `json:"includeScaffold,omitempty"`
+	Primary         Action           `json:"primary"`
+	Actions         []Action         `json:"actions"`
+	Notes           []string         `json:"notes,omitempty"`
 }
 
 // All returns the primary action followed by the secondary ones.
@@ -156,23 +163,22 @@ type Candidate struct {
 	Reason   string
 }
 
-// FitBudget mirrors `gymctl practice`: greedily take ranked candidates that
-// fit the window, and fall back to the top one when nothing fits.
-func FitBudget(ranked []Candidate, budget int) []Candidate {
-	return learning.FitBudget(ranked, budget, func(c Candidate) int { return c.Minutes })
-}
-
-// ApplyPlan records a budget plan on the snapshot.
-func (s *Snapshot) ApplyPlan(plan []Candidate) {
+// ApplyPlan records only exercises that fit the requested practice window.
+func (s *Snapshot) ApplyPlan(ranked []Candidate) {
+	plan, minimum := learning.FitBudget(ranked, s.Budget.Minutes, func(c Candidate) int { return c.Minutes })
+	s.Budget.MinimumMinutes = minimum
+	s.Budget.OverBudget = minimum > 0
+	s.Budget.FirstExercise, s.Budget.FirstReason, s.Budget.FirstMinutes = "", "", 0
 	s.Budget.PlanCount, s.Budget.PlanMinutes = len(plan), 0
+	s.Plan = nil
 	for _, c := range plan {
+		s.Plan = append(s.Plan, PlanItem{Exercise: c.Exercise, Minutes: c.Minutes, Reason: c.Reason})
 		s.Budget.PlanMinutes += c.Minutes
 	}
 	if len(plan) > 0 {
 		s.Budget.FirstExercise = plan[0].Exercise
 		s.Budget.FirstReason = plan[0].Reason
 		s.Budget.FirstMinutes = plan[0].Minutes
-		s.Budget.OverBudget = plan[0].Minutes > s.Budget.Minutes
 	}
 }
 
@@ -226,13 +232,20 @@ func (s *Snapshot) Decide(profileFlag string) {
 
 	case s.Recommendation != nil && (s.Recommendation.Action == RecStart || s.Recommendation.Action == RecInProgress):
 		args := []string{"practice"}
-		if s.Budget.Minutes > 0 {
-			args = append(args, minutesArg(s.Budget.Minutes))
+		minutes := s.Budget.Minutes
+		label, why := practiceLabel(minutes, s.Readiness, target), practiceWhy(s)
+		if s.Budget.OverBudget {
+			minutes = s.Budget.MinimumMinutes
+			label = "Extend practice to " + minutesArg(minutes)
+			why = "No unlocked exercise fits " + minutesArg(s.Budget.Minutes) + ". This uses a longer window for this session only."
+		}
+		if minutes > 0 {
+			args = append(args, minutesArg(minutes))
 		}
 		if target != "" {
 			args = append(args, target)
 		}
-		s.Primary = newAction(ActionPractice, practiceLabel(s.Budget.Minutes, s.Readiness, target), practiceWhy(s), withOptions(args...)...)
+		s.Primary = newAction(ActionPractice, label, why, withOptions(args...)...)
 		if s.Recommendation.Action == RecInProgress && s.Recommendation.Exercise != "" {
 			secondary = append(secondary, newAction(ActionCheck, "Check "+s.Recommendation.Exercise,
 				"Already in progress outside a session.", "check", s.Recommendation.Exercise))

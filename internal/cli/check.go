@@ -3,20 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"gymctl/internal/checks"
 	"gymctl/internal/environment"
 	"gymctl/internal/pet"
-	"gymctl/internal/progress"
-	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
-	"gymctl/internal/telemetry"
 	"gymctl/internal/ttyfx"
 )
 
@@ -83,24 +77,6 @@ func newCheckCmd() *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			if err := configureExerciseKubeconfigEnv(ctx, exercise); err != nil {
-				return err
-			}
-			if err := exportCheckEnv(exercise, exerciseDir); err != nil {
-				return err
-			}
-
-			workDir := ""
-			switch exercise.Spec.Environment.Type {
-			case "docker":
-				resolved, err := resolveWorkDir(exercise.Metadata.Name)
-				if err != nil {
-					return err
-				}
-				workDir = resolved
-			case "local":
-				workDir = exerciseDir
-			}
 			if !isJSONOutput() {
 				ColorInfo.Fprintf(cmd.OutOrStdout(), "🔍 Checking: %s\n", exercise.Metadata.Name)
 				if exercise.Spec.Environment.Kubernetes != nil && environment.IsBareNodeKubernetes(exercise.Spec.Environment.Kubernetes) {
@@ -110,66 +86,18 @@ func newCheckCmd() *cobra.Command {
 				ttyfx.EmitProgressStart(cmd.OutOrStdout())
 			}
 
-			var results []checks.Result
-			allPassed := true
-			if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
-				gymWorkDir, err := resolveWorkDir(exercise.Metadata.Name)
-				if err != nil {
-					return err
-				}
-				keyPath := resolveExerciseAnswerKey(exercise, exerciseDir)
-				ansResults, ansPassed := checks.RunAnswerChecks(exercise, gymWorkDir, keyPath)
-				results = append(results, ansResults...)
-				allPassed = allPassed && ansPassed
-			}
-			if len(exercise.Spec.Checks) > 0 {
-				checkResults, checksPassed := checks.RunExerciseChecks(ctx, exercise, workDir)
-				results = append(results, checkResults...)
-				allPassed = allPassed && checksPassed
-			}
-
-			var mcqResults []checks.MCQResult
-			checksFile, _, err := scenario.LoadChecksFileIfExists(exerciseDir)
+			report, err := evaluateExercise(ctx, exercise, exerciseDir)
 			if err != nil {
 				return err
 			}
-			if checksFile != nil && len(checksFile.MCQs) > 0 {
-				labPath := filepath.Join(exerciseDir, "lab.md")
-				if _, err := os.Stat(labPath); err == nil {
-					var mcqAllPassed bool
-					mcqResults, mcqAllPassed, err = checks.RunMCQChecks(checksFile, labPath)
-					if err != nil {
-						return err
-					}
-					allPassed = allPassed && mcqAllPassed
-				} else if !os.IsNotExist(err) {
-					return fmt.Errorf("stat lab markdown: %w", err)
-				}
+			completion, err := finishCheck(exercise, report, 0, nil)
+			if err != nil {
+				return err
 			}
-
-			passedCount := 0
-			var failedNames []string
-			for _, result := range results {
-				if result.Passed {
-					passedCount++
-				} else {
-					failedNames = append(failedNames, result.Name)
-				}
-			}
-			for _, result := range mcqResults {
-				if result.Passed {
-					passedCount++
-				} else {
-					failedNames = append(failedNames, result.ID)
-				}
-			}
-			totalCount := len(results) + len(mcqResults)
-
-			if allPassed {
-				recordExerciseTelemetry(exercise, telemetry.EventCheckPass, nil, "", 0, 0)
-			} else if totalCount > 0 {
-				recordExerciseTelemetry(exercise, telemetry.EventCheckFail, failedNames, "", 0, 0)
-			}
+			results, mcqResults := report.Results[:report.PracticalCount], report.Results[report.PracticalCount:]
+			passedCount, totalCount := report.PassedCount, len(report.Results)
+			allPassed, failedNames := report.AllPassed(), report.FailedNames
+			score, debrief := completion.score, completion.debrief
 
 			if isJSONOutput() {
 				type checkResultJSON struct {
@@ -190,6 +118,7 @@ func newCheckCmd() *cobra.Command {
 					Score           int               `json:"score"`
 					PointsAvailable int               `json:"pointsAvailable"`
 					Checks          []checkResultJSON `json:"checks"`
+					Debrief         *exerciseDebrief  `json:"debrief,omitempty"`
 					MCQs            []mcqResultJSON   `json:"mcqs,omitempty"`
 				}
 
@@ -205,26 +134,10 @@ func newCheckCmd() *cobra.Command {
 				jsonMCQs := make([]mcqResultJSON, 0, len(mcqResults))
 				for _, result := range mcqResults {
 					jsonMCQs = append(jsonMCQs, mcqResultJSON{
-						ID:      result.ID,
+						ID:      result.Name,
 						Passed:  result.Passed,
 						Message: result.Message,
 					})
-				}
-
-				score := 0
-				if allPassed {
-					if err := markCompleted(exercise, passedCount, totalCount); err != nil {
-						return err
-					}
-					resolvedProgressPath, err := resolveProgressFile()
-					if err != nil {
-						return err
-					}
-					progressData, err := progress.Load(resolvedProgressPath)
-					if err != nil {
-						return err
-					}
-					score = progressData.Exercises[exercise.Metadata.Name].Score
 				}
 
 				response := checkResponseJSON{
@@ -233,6 +146,7 @@ func newCheckCmd() *cobra.Command {
 					PassedCount:     passedCount,
 					TotalCount:      totalCount,
 					Score:           score,
+					Debrief:         debrief,
 					PointsAvailable: defaultPoints(exercise.Spec.Points),
 					Checks:          jsonChecks,
 					MCQs:            jsonMCQs,
@@ -269,9 +183,9 @@ func newCheckCmd() *cobra.Command {
 				}
 				ColorInfo.Fprintln(cmd.OutOrStdout(), "Multiple Choice")
 				for _, result := range mcqResults {
-					checkLine := FormatCheckResult(result.ID, result.Passed, "")
+					checkLine := FormatCheckResult(result.Name, result.Passed, "")
 					if opts.verbose && result.Message != "" {
-						checkLine = FormatCheckResult(result.ID, result.Passed, result.Message)
+						checkLine = FormatCheckResult(result.Name, result.Passed, result.Message)
 					}
 					fmt.Fprintln(cmd.OutOrStdout(), checkLine)
 				}
@@ -281,6 +195,10 @@ func newCheckCmd() *cobra.Command {
 
 			if allPassed {
 				out := cmd.OutOrStdout()
+				if completion.exam {
+					ColorSuccess.Fprintln(out, "Checks passed. Submit the exam to record your result.")
+					return nil
+				}
 				ttyfx.EmitHook(out, true, "gymctl check", fmt.Sprintf("PASS %d/%d · %s", passedCount, totalCount, exercise.Metadata.Name))
 				ttyfx.PlayVerdict(out, ttyfx.Verdict{
 					Passed:      true,
@@ -290,13 +208,11 @@ func newCheckCmd() *cobra.Command {
 					PassedCount: passedCount,
 					TotalCount:  totalCount,
 				})
-				if err := markCompleted(exercise, passedCount, totalCount); err != nil {
-					return err
-				}
 				pet.RenderCLI(cmd.OutOrStdout(), exercise.Spec.JerryDialog, "onComplete", exercise.Metadata.Name)
 				fmt.Fprintln(cmd.OutOrStdout())
 				ColorSuccess.Fprintln(cmd.OutOrStdout(), "🎉 Exercise complete! Well done!")
 				printSuccessMessage(cmd.OutOrStdout(), exercise.Spec.SuccessMessage)
+				fmt.Fprint(out, debrief.text())
 
 				// Run cleanup hook if not disabled
 				if !opts.noCleanup {
@@ -346,69 +262,4 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.spec, "spec", "", "Path to an exercise spec file")
 
 	return cmd
-}
-
-func markCompleted(exercise *scenario.Exercise, passedCount, totalCount int) error {
-	path, err := resolveProgressFile()
-	if err != nil {
-		return err
-	}
-
-	progressFile, err := progress.Load(path)
-	if err != nil {
-		return err
-	}
-
-	entry := progressFile.Exercises[exercise.Metadata.Name]
-	if entry.Status == "completed" {
-		return nil
-	}
-	now := time.Now().UTC()
-	entry.Status = "completed"
-	entry.CompletedAt = now.Format(time.RFC3339Nano)
-	baseScore := defaultPoints(exercise.Spec.Points)
-	penalty := 0
-	for i := 0; i < entry.HintsUsed && i < len(exercise.Spec.Hints); i++ {
-		penalty += exercise.Spec.Hints[i].Cost
-	}
-	if penalty > baseScore {
-		penalty = baseScore
-	}
-	entry.Score = baseScore - penalty
-	var durationSec int64
-	if entry.StartedAt != "" {
-		if t, err := time.Parse(time.RFC3339, entry.StartedAt); err == nil {
-			d := now.Sub(t).Round(time.Second)
-			entry.TimeSpent = formatDuration(d)
-			durationSec = int64(d.Seconds())
-		}
-	}
-	progressFile.Exercises[exercise.Metadata.Name] = entry
-
-	var seed int64
-	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil && st != nil {
-		seed = st.Seed
-	}
-	coachTier := 0
-	if gymDir, err := resolveGymDir(); err == nil {
-		if ts, err := questions.LoadTutorState(gymDir); err == nil {
-			coachTier = ts.CoachTiers[exercise.Metadata.Name]
-		}
-	}
-
-	targetSec := int64(estimatedMinutes(exercise.Spec.EstimatedTime)) * 60
-	progress.RecordAttempt(progressFile, progress.AttemptRecord{
-		Exercise:        exercise.Metadata.Name,
-		Seed:            seed,
-		StartedAt:       entry.StartedAt,
-		CompletedAt:     entry.CompletedAt,
-		DurationSeconds: durationSec,
-		HintsUsed:       entry.HintsUsed,
-		CoachTierUsed:   coachTier,
-		Passed:          true,
-		ChecksPassed:    passedCount,
-		ChecksTotal:     totalCount,
-	}, targetSec)
-
-	return progress.Save(path, progressFile)
 }

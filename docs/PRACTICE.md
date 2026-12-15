@@ -18,6 +18,65 @@ stop and come back without losing your place.
 `--next`, `--summary`, `--end` and `--plan` cannot be combined, and the first
 three take no duration or target.
 
+If no unlocked exercise fits, `--plan` prints the shortest available duration
+and a command to try. Starting practice with too little time returns an error
+without saving a session or launching an exercise. An explicit duration only
+changes that session.
+
+## Placement and skill mastery
+
+```sh
+gymctl placement 45m docker-fundamentals --plan
+gymctl placement 45m docker-fundamentals
+gymctl check
+gymctl practice --next
+# If you get stuck on a later exercise
+gymctl practice --skip
+gymctl practice --summary
+gymctl skills docker-fundamentals
+gymctl practice 30m docker-fundamentals --skill dockerfile --plan
+```
+
+Placement uses your practice profile, time budget, and optional `--cockpit`
+setting. It samples up to five unlocked, ready exercises. Selection favors
+new domains, then new skills, then unseen exercises, with shorter exercises
+preferred on ties. The time budget limits the plan, without a countdown.
+Use `--plan --json` to inspect it without opening a session.
+
+Try each exercise independently first. A pass is a real practice attempt.
+Use `gymctl resume` to return. Only placement allows `practice --skip`,
+which moves on without credit or an attempt. It leaves the workspace
+available for later practice. Finish or end any existing practice session
+or exam before starting placement.
+
+The summary shows independent solves on pace, slower or untimed solves,
+assisted passes and skips. The first exercise skipped or passed without
+independent on-pace evidence supplies the suggested focus. Run
+`gymctl practice --summary --json` for the saved session's results.
+
+### Reading your evidence
+
+`gymctl skills [exam-or-track]` and the dashboard's `s` panel use the current
+catalog and attempt history. With no arguments, the command follows the
+active session, then the configured target, then all tracks. Use `--json`
+for per-skill counts and the next unlocked exercise. Each skill uses its
+[author-defined labels](AUTHORING.md#group-exercises-by-skill).
+
+| Level | Evidence |
+|---|---|
+| `unassessed` | No recorded attempts |
+| `learning` | Attempts exist, with no current demonstration |
+| `demonstrated` | One current exercise |
+| `mastered` | At least two distinct current exercises |
+| `review` | Fewer than two current exercises and some evidence is overdue |
+
+An exercise counts as current when its latest recorded attempt passed
+without hints or coaching, took a known positive time within the estimate,
+and still meets the readiness rules for pace and retention. Attempts from
+submitted exams also count. Repeating an exercise can refresh evidence but
+never increases the number of distinct exercises. The mastery report
+doesn't unlock prerequisites or change your exam score.
+
 ## A typical run
 
 ```sh

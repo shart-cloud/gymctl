@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"gymctl/internal/pack"
 )
 
 func TestParseTasksDirListTrimsAndDeduplicates(t *testing.T) {
@@ -153,4 +155,33 @@ func restoreTasksDir(t *testing.T, value string) {
 	t.Cleanup(func() {
 		tasksDir = previous
 	})
+}
+
+func TestLocalPackShadowsInstalledCopy(t *testing.T) {
+	h := newPracticeHarness(t)
+	t.Setenv("GYMCTL_TASKS_DIRS", "")
+	t.Setenv("GYMCTL_TASKS_DIR", "")
+	tasksDir = "tasks"
+	create := func(name string) string {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "pack.yaml"), []byte("metadata:\n  name: "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	local, installed, other := create("daily"), create("daily"), create("extra")
+	for _, root := range []string{installed, other} {
+		if _, err := pack.Add(t.Context(), h.gymDir, root, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(local)
+	got, err := resolveTasksDirectories()
+	want := []string{filepath.Join(local, "tasks"), filepath.Join(other, "tasks")}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("directories = %v, %v, want %v", got, err, want)
+	}
 }

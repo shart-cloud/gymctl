@@ -152,7 +152,8 @@ func runHomeAction(cmd *cobra.Command, action home.Action) error {
 // gatherHome collects dashboard state without writing anything. Problems
 // become notes so the dashboard still renders.
 func gatherHome(opts *homeOptions) *home.Snapshot {
-	snap := &home.Snapshot{GeneratedAt: recommendationNow().UTC().Format(time.RFC3339)}
+	now := recommendationNow().Local()
+	snap := &home.Snapshot{GeneratedAt: now.Format(time.RFC3339)}
 	note := func(format string, a ...any) { snap.Notes = append(snap.Notes, fmt.Sprintf(format, a...)) }
 
 	gymDir, err := resolveGymDir()
@@ -217,10 +218,20 @@ func gatherHome(opts *homeOptions) *home.Snapshot {
 	if sess != nil {
 		snap.Session = homeSession(sess, pf, entries, note)
 		snap.Budget.SessionMinutes = sess.Minutes
+		for i, item := range sess.Items {
+			if i < sess.Cursor || (i == sess.Cursor && snap.Session.Verified) {
+				continue
+			}
+			snap.Plan = append(snap.Plan, home.PlanItem{Exercise: item.Exercise, Minutes: item.EstimatedMinutes, Reason: item.Reason})
+		}
+	}
+	if pf != nil {
+		snap.Activity = home.PracticeActivity(pf.AttemptLog, now)
 	}
 	if ok && pf != nil && target != "" {
-		homeEvaluate(snap, entries, pf, target, note)
+		homeEvaluate(snap, entries, pf, target, now, note)
 	}
+	snap.SetPlanTitles(entries)
 	snap.Decide(profileFlag)
 	if sess != nil {
 		snap.AddReview("Review this session")
@@ -293,7 +304,7 @@ func homeSession(sess *practice.Session, pf *progress.File, entries []scenario.C
 	return out
 }
 
-func homeEvaluate(snap *home.Snapshot, entries []scenario.CatalogEntry, pf *progress.File, target string, note func(string, ...any)) {
+func homeEvaluate(snap *home.Snapshot, entries []scenario.CatalogEntry, pf *progress.File, target string, now time.Time, note func(string, ...any)) {
 	var examPtr *internalexam.Definition
 	if def, ok := internalexam.Resolve(target, resolveActiveExamsDirs()); ok {
 		examPtr = &def
@@ -309,17 +320,19 @@ func homeEvaluate(snap *home.Snapshot, entries []scenario.CatalogEntry, pf *prog
 	}
 	in := learning.Input{
 		Entries: entries, Progress: pf, Telemetry: tel, Scope: scope,
-		Now: recommendationNow(), IncludeScaffold: true, // entries are already filtered
+		Now: now, IncludeScaffold: true, // entries are already filtered
 	}
 	eval := learning.Evaluate(in)
+	snap.Skills = eval.Mastery(in)
 	snap.Readiness = homeReadiness(eval)
+	snap.Readiness.AddTrends(in, eval)
 
 	candidates := make([]home.Candidate, 0, len(eval.Recommendations))
 	for _, rec := range eval.Recommendations {
 		candidates = append(candidates, home.Candidate{Exercise: rec.Entry.Exercise.Metadata.Name, Minutes: rec.EstimatedMinutes, Reason: rec.Reason})
 	}
 	if snap.Session == nil {
-		snap.ApplyPlan(home.FitBudget(candidates, snap.Budget.Minutes))
+		snap.ApplyPlan(candidates)
 	}
 
 	decision := eval.Next(pf)

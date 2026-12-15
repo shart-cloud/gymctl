@@ -11,7 +11,7 @@ import (
 
 const (
 	defaultWidth = 80
-	maxWidth     = 84
+	maxWidth     = 112
 	narrowWidth  = 56
 )
 
@@ -44,22 +44,31 @@ func NewTheme(noColor bool) Theme {
 			Good:    plain.Bold(true),
 			Warn:    plain.Bold(true),
 			Label:   plain.Bold(true),
-			Card:    plain.Border(lipgloss.NormalBorder()).Padding(0, 1),
+			Card:    plain.Border(lipgloss.NormalBorder()).Padding(0, 2),
 			Select:  plain.Reverse(true),
 			Key:     plain.Bold(true),
 		}
 	}
-	amber, cyan := lipgloss.Color("220"), lipgloss.Color("86")
+	return palette(true)
+}
+
+func palette(dark bool) Theme {
+	plain := lipgloss.NewStyle()
+	mint, gold, lilac, dim, rule := "#5CE1C6", "#FFBB71", "#BCA7FF", "#99A6BC", "#48536B"
+	if !dark {
+		mint, gold, lilac, dim, rule = "#006D5B", "#974400", "#6842AF", "#4A576E", "#95A1B4"
+	}
+	cyan, amber := lipgloss.Color(mint), lipgloss.Color(gold)
 	return Theme{
 		Brand:  plain.Bold(true).Foreground(cyan),
 		Accent: plain.Bold(true).Foreground(amber),
-		Dim:    plain.Foreground(lipgloss.Color("244")),
-		Text:   plain.Foreground(lipgloss.Color("252")),
-		Good:   plain.Bold(true).Foreground(lipgloss.Color("82")),
-		Warn:   plain.Bold(true).Foreground(lipgloss.Color("214")),
-		Label:  plain.Foreground(lipgloss.Color("244")),
-		Card:   plain.Border(lipgloss.RoundedBorder()).BorderForeground(amber).Padding(0, 1),
-		Select: plain.Bold(true).Foreground(lipgloss.Color("235")).Background(amber),
+		Dim:    plain.Foreground(lipgloss.Color(dim)),
+		Text:   plain,
+		Good:   plain.Bold(true).Foreground(lipgloss.Color(mint)),
+		Warn:   plain.Bold(true).Foreground(lipgloss.Color(gold)),
+		Label:  plain.Bold(true).Foreground(lipgloss.Color(lilac)),
+		Card:   plain.Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(rule)).Padding(0, 2),
+		Select: plain.Bold(true).Foreground(lipgloss.Color("#101923")).Background(lipgloss.Color("#5CE1C6")),
 		Key:    plain.Bold(true).Foreground(amber),
 	}
 }
@@ -74,6 +83,8 @@ type Model struct {
 	width   int
 	height  int
 	help    bool
+	detail  string
+	offset  int
 	chosen  *Action
 }
 
@@ -93,16 +104,33 @@ func (m Model) Chosen() (Action, bool) {
 // Cursor is the highlighted action index.
 func (m Model) Cursor() int { return m.cursor }
 
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd {
+	if m.theme.NoColor {
+		return nil
+	}
+	return tea.RequestBackgroundColor
+}
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if !m.theme.NoColor {
+			m.theme = palette(msg.IsDark())
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.clampOffset()
 	case tea.KeyPressMsg:
 		return m.handleKey(msg.String())
 	}
 	return m, nil
+}
+
+func (m *Model) clampOffset() {
+	if m.detail != "" {
+		w, h := m.size()
+		m.offset = min(m.offset, max(0, len(m.detailLines(w))-max(0, h-2)))
+	}
 }
 
 func (m Model) handleKey(key string) (tea.Model, tea.Cmd) {
@@ -114,12 +142,31 @@ func (m Model) handleKey(key string) (tea.Model, tea.Cmd) {
 		m.help = false
 		return m, nil
 	}
+	if m.detail != "" {
+		switch key {
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		case "j", "down":
+			m.offset++
+		case "k", "up":
+			m.offset = max(0, m.offset-1)
+		default:
+			m.detail = ""
+		}
+		m.clampOffset()
+		return m, nil
+	}
 	last := len(m.actions) - 1
 	switch key {
 	case "ctrl+c", "q", "esc":
 		return m, tea.Quit
 	case "?":
 		m.help = true
+	case "p", "d", "s":
+		m.detail, m.offset = key, 0
+		if m.detailCount() == 0 {
+			m.detail = ""
+		}
 	case "up", "k", "shift+tab":
 		m.cursor = (m.cursor + last) % (last + 1)
 	case "down", "j", "tab":
@@ -152,143 +199,6 @@ func (m Model) View() tea.View {
 	return v
 }
 
-func (m Model) contentWidth() int {
-	w := m.width
-	if w <= 0 {
-		w = defaultWidth
-	}
-	return max(min(w-2, maxWidth), 20)
-}
-
-// Render draws the dashboard at the current size.
-func (m Model) Render() string {
-	w := m.contentWidth()
-	narrow := w < narrowWidth
-	var sections []string
-
-	sections = append(sections, m.header(w))
-	sections = append(sections, m.primaryCard(w, narrow))
-	if details := m.details(w, narrow); details != "" {
-		sections = append(sections, details)
-	}
-	if m.help {
-		sections = append(sections, m.helpView(w))
-	} else {
-		sections = append(sections, m.actionList(w, narrow))
-	}
-	if notes := m.notes(w); notes != "" {
-		sections = append(sections, notes)
-	}
-	sections = append(sections, m.footer(narrow))
-
-	body := clamp(strings.Join(sections, "\n\n"), w)
-	return lipgloss.NewStyle().Padding(0, 1).Render(body)
-}
-
-func (m Model) header(w int) string {
-	t := m.theme
-	left := t.Brand.Render("gymctl") + t.Dim.Render(" ▸ ") + t.Accent.Render("home")
-	right := t.Dim.Render(profileLine(m.snap.Profile))
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 2 {
-		return left + "\n" + t.Dim.Render(truncate(profileLine(m.snap.Profile), w))
-	}
-	return left + strings.Repeat(" ", gap) + right
-}
-
-func (m Model) primaryCard(w int, narrow bool) string {
-	t := m.theme
-	p := m.snap.Primary
-	inner := w - 4
-	if narrow {
-		inner = w
-	}
-	title := t.Accent.Render("NEXT") + "  " + t.Text.Bold(true).Render(p.Label)
-	if m.cursor == 0 {
-		title = t.Select.Render(" NEXT ") + " " + t.Text.Bold(true).Render(p.Label)
-	}
-	lines := []string{wrap(title, inner)}
-	if p.Why != "" {
-		lines = append(lines, t.Text.Render(wrap(p.Why, inner)))
-	}
-	if p.Runnable() {
-		lines = append(lines, t.Good.Render("$ ")+t.Text.Render(truncate(p.Command, inner-2)))
-	}
-	content := strings.Join(lines, "\n")
-	if narrow {
-		return content
-	}
-	return t.Card.Width(w).Render(content)
-}
-
-func (m Model) details(w int, narrow bool) string {
-	t := m.theme
-	var rows []string
-	for _, d := range detailLines(m.snap) {
-		text := d.text
-		if d.label == "Readiness" && m.snap.Readiness != nil {
-			text = readinessBar(t, m.snap.Readiness) + " " + text
-		}
-		if narrow {
-			rows = append(rows, t.Label.Render(d.label), t.Text.Render(wrap(text, w)))
-			continue
-		}
-		label := t.Label.Render(padRight(d.label, 10))
-		rows = append(rows, label+" "+styledIndent(t.Text, text, w-11, 11))
-	}
-	return strings.Join(rows, "\n")
-}
-
-func readinessBar(t Theme, r *Readiness) string {
-	const cells = 10
-	filled := min(max(r.OverallPct*cells/100, 0), cells)
-	bar := strings.Repeat("▰", filled) + strings.Repeat("▱", cells-filled)
-	if r.OverallPct >= r.PassingPct && r.PassingPct > 0 {
-		return t.Good.Render(bar)
-	}
-	return t.Warn.Render(bar)
-}
-
-func (m Model) actionList(w int, narrow bool) string {
-	t := m.theme
-	rows := []string{t.Label.Render("ACTIONS")}
-	for i, a := range m.actions {
-		num := strconv.Itoa(i + 1)
-		label := truncate(a.Label, w-6)
-		var line string
-		if i == m.cursor {
-			line = t.Select.Render("▸" + num + " " + label)
-		} else {
-			line = t.Key.Render(" "+num) + " " + t.Text.Render(label)
-		}
-		if !narrow && a.Runnable() {
-			cmd := truncate(a.Command, max(w-lipgloss.Width(line)-3, 0))
-			if gap := w - lipgloss.Width(line) - lipgloss.Width(cmd); gap > 1 && cmd != "" {
-				line += strings.Repeat(" ", gap) + t.Dim.Render(cmd)
-			}
-		}
-		rows = append(rows, line)
-	}
-	if narrow {
-		if sel := m.actions[m.cursor]; sel.Runnable() {
-			rows = append(rows, t.Dim.Render(wrap("$ "+sel.Command, w)))
-		}
-	}
-	return strings.Join(rows, "\n")
-}
-
-func (m Model) notes(w int) string {
-	if len(m.snap.Notes) == 0 {
-		return ""
-	}
-	t := m.theme
-	var rows []string
-	for _, n := range m.snap.Notes {
-		rows = append(rows, t.Warn.Render("! ")+styledIndent(t.Dim, n, w-2, 2))
-	}
-	return strings.Join(rows, "\n")
-}
-
 func (m Model) helpView(w int) string {
 	t := m.theme
 	keys := [][2]string{
@@ -296,6 +206,9 @@ func (m Model) helpView(w int) string {
 		{"enter", "leave home and run the highlighted command"},
 		{"1-" + strconv.Itoa(len(m.actions)), "run an action by number"},
 		{"g G", "first / last action"},
+		{"p / d", "practice plan / readiness by domain"},
+		{"s", "skill mastery and next exercises"},
+		{"esc", "close details without running anything"},
 		{"q esc", "leave without running anything"},
 	}
 	rows := []string{t.Label.Render("KEYS")}
@@ -304,18 +217,6 @@ func (m Model) helpView(w int) string {
 	}
 	rows = append(rows, "", t.Dim.Render(wrap("Home only reads your state. Every action runs an existing gymctl command.", w)))
 	return strings.Join(rows, "\n")
-}
-
-func (m Model) footer(narrow bool) string {
-	t := m.theme
-	if m.help {
-		return t.Dim.Render("any key to close help")
-	}
-	parts := []string{"↑↓ move", "enter run", "? help", "q quit"}
-	if narrow {
-		parts = []string{"↑↓", "enter", "?", "q"}
-	}
-	return t.Dim.Render(strings.Join(parts, " · "))
 }
 
 func padRight(s string, n int) string {
@@ -329,17 +230,7 @@ func truncate(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if lipgloss.Width(s) <= n {
-		return s
-	}
-	if n == 1 {
-		return "…"
-	}
-	for len(r) > 0 && lipgloss.Width(string(r))+1 > n {
-		r = r[:len(r)-1]
-	}
-	return string(r) + "…"
+	return ansi.Truncate(s, n, "…")
 }
 
 func wrap(s string, n int) string {

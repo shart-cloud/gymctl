@@ -302,7 +302,7 @@ func evaluateItems(sess *practice.Session, pf *progress.File, now time.Time) []I
 		from, hasFrom := parseRFC3339(item.LaunchedAt)
 		until := itemUpperBound(sess, i)
 
-		if hasFrom && pf != nil {
+		if !item.Skipped && hasFrom && pf != nil {
 			if len(pf.AttemptLog) > 0 {
 				applyAttemptLogEvidence(&res, item, pf.AttemptLog, from, until)
 			} else {
@@ -435,7 +435,7 @@ func applyLegacyStatusFallback(res *ItemDebrief, item practice.Item, pf *progres
 }
 
 func unfinishedItemState(sess *practice.Session, item practice.Item) string {
-	if !sess.Active() {
+	if item.Skipped || !sess.Active() {
 		return practice.ResultSkipped
 	}
 	if item.LaunchedAt != "" {

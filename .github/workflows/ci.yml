@@ -24,6 +24,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Verify bundled exercises and examples offline
+        run: make verify-exercises
+
       - name: Lint
         run: make lint
 

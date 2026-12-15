@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
@@ -18,7 +17,6 @@ import (
 	"gymctl/internal/config"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
-	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
@@ -244,75 +242,24 @@ func newCockpitCmd() *cobra.Command {
 					}
 					return writeKVAnswers(resolveAnswerPath(curEx, curWorkDir), curEx.Spec.Answers.Fields, values)
 				},
-				RunCheck: func(runCtx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, error) {
+				RunCheck: func(runCtx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, string, error) {
 					curEx, _, curSess := ctrl.current()
 					if curEx == nil {
-						return nil, fmt.Errorf("no active exercise")
+						return nil, "", fmt.Errorf("no active exercise")
 					}
-					sum, err := backend.RunCheck(runCtx, curEx.Metadata.Name)
-					if err != nil || sum == nil {
-						return sum, err
+					entry, err := backend.resolveExercise(curEx.Metadata.Name)
+					if err != nil {
+						return nil, "", err
 					}
-					targetSec := computeCockpitTargetSec(curEx, curSess)
-					var failed []string
-					for _, c := range sum.Checks {
-						if !c.Passed {
-							failed = append(failed, c.Name)
-						}
+					report, err := evaluateExercise(runCtx, entry.Exercise, entry.Dir)
+					if err != nil {
+						return nil, "", err
 					}
-					if sum.AllPassed {
-						recordTelemetryEvent(telemetry.Event{
-							Kind:            telemetry.EventCheckPass,
-							Exercise:        curEx.Metadata.Name,
-							Track:           curEx.Metadata.Track,
-							Objective:       curEx.Metadata.GXObjective,
-							Tags:            curEx.Spec.Tags,
-							DurationSeconds: elapsedSec,
-							TargetSeconds:   targetSec,
-						})
-						if progressPath, pErr := resolveProgressFile(); pErr == nil {
-							if pf, lErr := progress.Load(progressPath); lErr == nil {
-								st := pf.Exercises[curEx.Metadata.Name]
-								coachTierUsed := 0
-								if curCtx, cErr := backend.ExerciseContext(runCtx, curEx.Metadata.Name); cErr == nil && curCtx != nil {
-									coachTierUsed = curCtx.CoachTier
-								}
-								examID := ""
-								if curSess != nil {
-									examID = curSess.ID
-								}
-								var attemptSeed int64
-								if attempt, err := loadAttemptState(curEx.Metadata.Name); err == nil && attempt != nil && attempt.Generated {
-									attemptSeed = attempt.Seed
-								}
-								progress.RecordAttempt(pf, progress.AttemptRecord{
-									Seed:            attemptSeed,
-									ExamSessionID:   examID,
-									Exercise:        curEx.Metadata.Name,
-									CompletedAt:     nowUTC().Format(time.RFC3339Nano),
-									DurationSeconds: elapsedSec,
-									HintsUsed:       st.HintsUsed,
-									CoachTierUsed:   coachTierUsed,
-									Passed:          true,
-									ChecksPassed:    sum.PassedCount,
-									ChecksTotal:     sum.TotalCount,
-								}, targetSec)
-								_ = progress.Save(progressPath, pf)
-							}
-						}
-					} else {
-						recordTelemetryEvent(telemetry.Event{
-							Kind:            telemetry.EventCheckFail,
-							Exercise:        curEx.Metadata.Name,
-							Track:           curEx.Metadata.Track,
-							Objective:       curEx.Metadata.GXObjective,
-							Tags:            curEx.Spec.Tags,
-							FailedChecks:    failed,
-							DurationSeconds: elapsedSec,
-							TargetSeconds:   targetSec,
-						})
+					completion, err := finishCheck(entry.Exercise, report, elapsedSec, curSess)
+					if err != nil {
+						return nil, "", err
 					}
-					return sum, nil
+					return checkSummary(curEx.Metadata.Name, report), completion.debrief.text(), nil
 				},
 				AskCoach: func(askCtx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error) {
 					// Re-resolve per question so profile/agent edits apply live while a

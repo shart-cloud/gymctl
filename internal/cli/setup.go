@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,8 @@ import (
 	"gymctl/internal/scenario"
 )
 
+const officialPackURL = "https://github.com/shart-cloud/gymctl.git"
+
 const defaultSetupProfile = "daily"
 
 // setupBackends lists coach backends; tests replace it so results do not
@@ -29,12 +32,13 @@ const defaultSetupProfile = "daily"
 var setupBackends = agent.DetectBackends
 
 type setupOptions struct {
-	pack    string
-	profile string
-	target  string
-	minutes int
-	force   bool
-	sqlite  bool
+	pack     string
+	official bool
+	profile  string
+	target   string
+	minutes  int
+	force    bool
+	sqlite   bool
 }
 
 // setupStep is one line of the setup checklist.
@@ -57,7 +61,8 @@ func newSetupCmd() *cobra.Command {
 		Short: "Get ready to practice: exercises, a daily profile and a coach check",
 		Long: `Check what gymctl needs and fill in what is missing. Safe to run again.
 
-  1. Exercises: finds installed packs, or adds one with --pack.
+  1. Exercises: finds installed packs, installs Jerry's Gym with --official,
+                or adds another pack with --pack.
   2. Profile:   creates and selects a practice profile (default "daily") with
                 your target and minutes, unless one is already selected.
   3. History:   reports where learner history is kept. --sqlite copies your
@@ -68,6 +73,7 @@ func newSetupCmd() *cobra.Command {
 
 Examples:
   gymctl setup
+  gymctl setup --official
   gymctl setup --pack https://github.com/you/your-pack.git
   gymctl setup --pack ./my-training --target my-training --minutes 15
   gymctl setup --profile evening --target gx-ia --minutes 45 --force
@@ -77,17 +83,20 @@ Examples:
 			return runSetup(cmd, opts)
 		},
 	}
+	cmd.Flags().BoolVar(&opts.official, "official", false, "Install or update Jerry's Gym from GitHub using Git")
+
 	cmd.Flags().StringVar(&opts.pack, "pack", "", "Add a skill pack first: a local directory or git URL")
+	cmd.MarkFlagsMutuallyExclusive("official", "pack")
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Profile to create or select (default \"daily\")")
-	cmd.Flags().StringVar(&opts.target, "target", "", "Track or exam to practice (default: current exercise's track)")
-	cmd.Flags().IntVar(&opts.minutes, "minutes", 0, "Minutes per practice session (default 20)")
+	cmd.Flags().StringVar(&opts.target, "target", "", "Track or exam to practice (defaults to current track or fundamentals)")
+	cmd.Flags().IntVar(&opts.minutes, "minutes", 0, "Minutes per practice session (default 20 or the shortest exercise if longer)")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "Overwrite an existing profile with the given settings")
 	cmd.Flags().BoolVar(&opts.sqlite, "sqlite", false, "Keep learner history in SQLite (~/.gym/progress.db), importing your YAML history")
 	return cmd
 }
 
 func runSetup(cmd *cobra.Command, opts *setupOptions) error {
-	if opts.minutes < 0 {
+	if opts.minutes < 0 || (cmd.Flags().Changed("minutes") && opts.minutes == 0) {
 		return fmt.Errorf("--minutes must be positive")
 	}
 	if opts.profile != "" {
@@ -106,6 +115,22 @@ func runSetup(cmd *cobra.Command, opts *setupOptions) error {
 	}
 	report := &setupReport{}
 
+	var prompt *setupPrompt
+	if !isJSONOutput() && homeIsInteractive(cmd) && opts.profile == "" && opts.target == "" && opts.minutes == 0 && !opts.sqlite && !opts.force {
+		prompt = &setupPrompt{input: bufio.NewScanner(cmd.InOrStdin()), out: cmd.OutOrStdout()}
+	}
+	if prompt != nil && !opts.official && opts.pack == "" && tasksDir == "tasks" && os.Getenv("GYMCTL_TASKS_DIRS") == "" && os.Getenv("GYMCTL_TASKS_DIR") == "" {
+		if _, err := resolveTasksDirectories(); err != nil {
+			answer, err := prompt.ask("No exercises found. Install Jerry's Gym from GitHub using Git? [y/N] ")
+			if err != nil {
+				return err
+			}
+			opts.official = strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
+		}
+	}
+	if opts.official {
+		opts.pack = officialPackURL
+	}
 	if strings.TrimSpace(opts.pack) != "" {
 		installed, err := pack.Add(cmd.Context(), gymDir, opts.pack, "")
 		if err != nil {
@@ -115,11 +140,14 @@ func runSetup(cmd *cobra.Command, opts *setupOptions) error {
 			Detail: fmt.Sprintf("added %s (%s)", installed.Binding.Name, installed.TasksDir)})
 	}
 
-	entries, catalogStep := setupCatalog()
+	entries, catalogStep, err := setupCatalog()
+	if err != nil {
+		return err
+	}
 	report.Steps = append(report.Steps, catalogStep)
 
 	if len(entries) > 0 {
-		step, err := setupProfile(gymDir, entries, opts)
+		step, err := setupProfile(gymDir, entries, opts, prompt)
 		if err != nil {
 			return err
 		}
@@ -139,7 +167,7 @@ func runSetup(cmd *cobra.Command, opts *setupOptions) error {
 
 	report.Next = "gymctl"
 	if len(entries) == 0 {
-		report.Next = "gymctl setup --pack <git-url-or-directory>"
+		report.Next = "gymctl setup --official"
 	}
 
 	if isJSONOutput() {
@@ -150,17 +178,22 @@ func runSetup(cmd *cobra.Command, opts *setupOptions) error {
 }
 
 // setupCatalog resolves the exercise catalog without prompting.
-func setupCatalog() ([]scenario.CatalogEntry, setupStep) {
+func setupCatalog() ([]scenario.CatalogEntry, setupStep, error) {
 	missing := setupStep{Name: "exercises", Status: "missing", Detail: "none found",
-		Hint: "gymctl setup --pack <git-url-or-directory>, or write your own: gymctl create pack my-training"}
+		Hint: "gymctl setup --official, gymctl setup --pack <git-url-or-directory>, or write your own: gymctl create pack my-training"}
 	dirs, err := resolveTasksDirectories()
 	if err != nil {
-		return nil, missing
+		return nil, missing, nil
 	}
 	tasksDir = strings.Join(dirs, ",")
 	entries, err := loadCatalogEntries()
-	if err != nil || len(entries) == 0 {
-		return nil, missing
+	if err != nil {
+		return nil, setupStep{}, fmt.Errorf("load exercise catalog: %w", err)
+	}
+	total := len(entries)
+	entries = filterScaffoldEntries(entries, false)
+	if len(entries) == 0 {
+		return nil, missing, nil
 	}
 	tracks := map[string]bool{}
 	for _, e := range entries {
@@ -168,13 +201,15 @@ func setupCatalog() ([]scenario.CatalogEntry, setupStep) {
 			tracks[t] = true
 		}
 	}
-	return entries, setupStep{Name: "exercises", Status: "ok",
-		Detail: fmt.Sprintf("%s in %s from %s", pluralCount(len(entries), "exercise"),
-			pluralCount(len(tracks), "track"), strings.Join(dirs, ", "))}
+	detail := fmt.Sprintf("%s in %s from %s", pluralCount(len(entries), "exercise"), pluralCount(len(tracks), "track"), strings.Join(dirs, ", "))
+	if total > len(entries) {
+		detail += fmt.Sprintf(" (%d scaffolds excluded)", total-len(entries))
+	}
+	return entries, setupStep{Name: "exercises", Status: "ok", Detail: detail}, nil
 }
 
 // setupProfile keeps a selected profile, or creates and selects one.
-func setupProfile(gymDir string, entries []scenario.CatalogEntry, opts *setupOptions) (setupStep, error) {
+func setupProfile(gymDir string, entries []scenario.CatalogEntry, opts *setupOptions, prompt *setupPrompt) (setupStep, error) {
 	cfg, err := config.Load(gymDir)
 	if err != nil {
 		return setupStep{}, err
@@ -214,6 +249,15 @@ func setupProfile(gymDir string, entries []scenario.CatalogEntry, opts *setupOpt
 		minutes := opts.minutes
 		if minutes == 0 {
 			minutes = defaultPracticeMinutes
+			if prompt == nil {
+				minutes = max(minutes, shortestTargetMinutes(entries, target))
+			}
+		}
+		if prompt != nil {
+			target, minutes, err = prompt.practice(entries, target, minutes)
+			if err != nil {
+				return setupStep{}, err
+			}
 		}
 		existing = &config.Profile{
 			Name:        name,
@@ -244,7 +288,7 @@ func setupTarget(entries []scenario.CatalogEntry, explicit string) (string, erro
 		target, _ = defaultCatalogTarget(entries)
 		return target, nil
 	}
-	if _, ok := internalexam.Resolve(target, resolveActiveExamsDirs()); ok {
+	if _, ok := internalexam.Resolve(target, resolveActiveExamsDirs()); ok && shortestTargetMinutes(entries, target) > 0 {
 		return target, nil
 	}
 	var tracks []string

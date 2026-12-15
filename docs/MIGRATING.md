@@ -17,7 +17,7 @@ gymctl                  # open the dashboard
 |---|---|
 | `gymctl` with no command prints help | In a terminal it opens the [home dashboard](HOME.md). Piped or scripted, it still prints help. |
 | A missing catalog asked to "download" and then printed a `git clone` line | It explains where gymctl looks and suggests `gymctl setup --pack` |
-| `practice` with no target used the first catalog track | It uses the track of your current exercise, then the first catalog track |
+| `practice` with no target used the first catalog track | It uses the track of your current exercise, then Docker fundamentals, Kubernetes fundamentals, or the first available track |
 | `coach` read its settings once, at launch | It re-reads your profile and coach before each question. A strict exam started mid-session blocks the next question. |
 | `gymctl hex` kept only a best score in `~/.gym/hex_best` | Each run is also saved: to `~/.gym/arcade.yaml`, or to your SQLite learner database if you use one. `hex_best` is still read and updated. |
 

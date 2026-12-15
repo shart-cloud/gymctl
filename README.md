@@ -2,7 +2,7 @@
 
 **Jerry's Gym** — a hands-on training platform for Docker and Kubernetes skills.
 
-Each exercise drops you into a broken environment. Jerry made a mess. You fix it. `gymctl` sets up the environment, validates your solution, and tracks your score across 49 exercises.
+Each exercise drops you into a broken environment. Jerry made a mess. You fix it. `gymctl` sets up the environment, validates your solution, and tracks your progress. Run `gymctl list` to see the ready exercises in your installed packs.
 
 ---
 
@@ -55,19 +55,32 @@ Requires Go 1.27+.
 
 ## Quick Start
 
-New here? Run `gymctl setup`. It finds or adds exercises, creates a daily
-practice profile and checks for a coach. Run it again any time; it only fills
-in what is missing.
+Run `gymctl setup` in a terminal. If no exercises are installed, it offers
+to download Jerry's Gym from GitHub using Git. Choose a daily practice track
+or a certification exam, then set your time budget. Press Enter to accept
+the suggested settings. Running setup again keeps your selected profile.
 
 ```bash
-gymctl setup                                   # check what is ready
-gymctl setup --pack <git-url-or-directory>     # add exercises
-gymctl create pack my-training && gymctl setup --pack ./my-training
+gymctl setup                                   # guided setup
+gymctl setup --official                        # install or update Jerry's Gym
+gymctl setup --official --target cka --minutes 30  # new exam profile on a fresh install
+gymctl setup --pack ./my-training              # use a local pack
 ```
 
-Then run `gymctl` in a terminal to open the [daily dashboard](docs/HOME.md).
+For scripts, pass `--json` or redirect stdin to skip prompts. Downloads require
+`--official` or an explicit Git URL in this mode. To keep an existing daily
+profile and switch to exam prep, run
+`gymctl setup --profile exam --target cks --minutes 30`.
+
+Run `gymctl home` to open the [daily dashboard](docs/HOME.md). Press `p`
+for the practice plan, `s` for skill mastery, or `d` for domain readiness
+and changes over the last week. Esc returns to the dashboard.
 Use `j`/`k` or the arrow keys to select an action, Enter to start, and `q` to quit.
 For a text preview run `gymctl home --plain`; scripts can use `gymctl home --json`.
+
+Unsure where to start? Preview a [placement assessment](docs/PRACTICE.md#placement-and-skill-mastery)
+with `gymctl placement 45m --plan`. Drop `--plan` to start. Run `gymctl skills`
+to see what you have demonstrated and which exercise to try next.
 
 ![gymctl demo](demo-simple.gif)
 
@@ -133,13 +146,18 @@ gymctl practice 10m --cockpit=false # Override defaults for this run
 gymctl progress                     # See your results
 ```
 
+After a new pass, the [exercise debrief](docs/REVIEW.md#after-each-exercise)
+shows how you solved it, what you practiced, and when to review it.
+Independent and assisted solves have separate personal bests.
+
 See [saved practice sessions](docs/PRACTICE.md) and [session reviews](docs/REVIEW.md) for the full workflow.
 Without preferences, practice uses 20 minutes and the track of your current
-exercise (or the first catalog track).
+exercise. Otherwise it prefers Docker fundamentals, then Kubernetes fundamentals,
+then the first available track.
 `gymctl next` points to the saved session unless you request a specific track
 or profile. [Recommendations](docs/RECOMMENDATIONS.md) account for prerequisites
-and skill history. If nothing fits the estimated time budget, practice warns
-you and selects the highest-ranked exercise. `drill` and
+and skill history. If nothing fits the estimated time budget, practice shows
+the shortest available duration and a retry command without starting a session. `drill` and
 `status` remain aliases for `practice` and `progress`.
 
 Use [profiles and named coaches](docs/PROFILES.md) to switch practice settings
@@ -482,6 +500,7 @@ gymctl status
 ```bash
 gymctl create pack log-basics
 gymctl author preview log-basics/tasks/log-basics-first-steps
+gymctl author verify log-basics
 gymctl --tasks-dir ./log-basics practice 10m log-basics
 ```
 

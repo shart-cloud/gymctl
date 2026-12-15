@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"gymctl/internal/checks"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/pack"
@@ -121,63 +120,11 @@ func (b liveMCPBackend) RunCheck(ctx context.Context, exerciseName string) (*mcp
 	if err != nil {
 		return nil, err
 	}
-	ex := entry.Exercise
-
-	if err := configureExerciseKubeconfigEnv(ctx, ex); err != nil {
+	report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
+	if err != nil {
 		return nil, err
 	}
-	if err := exportCheckEnv(ex, entry.Dir); err != nil {
-		return nil, err
-	}
-
-	workDir := ""
-	switch ex.Spec.Environment.Type {
-	case "docker":
-		if resolved, err := resolveWorkDir(ex.Metadata.Name); err == nil {
-			workDir = resolved
-		}
-	case "local":
-		workDir = entry.Dir
-	}
-
-	var results []checks.Result
-	allPassed := true
-	if ex.Spec.Answers != nil && len(ex.Spec.Answers.Fields) > 0 {
-		gymWorkDir, err := resolveWorkDir(ex.Metadata.Name)
-		if err != nil {
-			return nil, err
-		}
-		keyPath := resolveExerciseAnswerKey(ex, entry.Dir)
-		ansResults, ansPassed := checks.RunAnswerChecks(ex, gymWorkDir, keyPath)
-		results = append(results, ansResults...)
-		allPassed = allPassed && ansPassed
-	}
-	if len(ex.Spec.Checks) > 0 {
-		checkResults, checksPassed := checks.RunExerciseChecks(ctx, ex, workDir)
-		results = append(results, checkResults...)
-		allPassed = allPassed && checksPassed
-	}
-
-	passedCount := 0
-	outcomes := make([]mcpserver.SafeCheckOutcome, 0, len(results))
-	for _, r := range results {
-		if r.Passed {
-			passedCount++
-		}
-		outcomes = append(outcomes, mcpserver.SafeCheckOutcome{
-			Name:    r.Name,
-			Passed:  r.Passed,
-			Message: r.Message,
-		})
-	}
-
-	return &mcpserver.CheckSummary{
-		Exercise:    ex.Metadata.Name,
-		AllPassed:   allPassed,
-		PassedCount: passedCount,
-		TotalCount:  len(results),
-		Checks:      outcomes,
-	}, nil
+	return checkSummary(entry.Exercise.Metadata.Name, report), nil
 }
 
 func (b liveMCPBackend) HintLadder(_ context.Context, exerciseName string, unlockNext bool) (*mcpserver.HintSnapshot, error) {

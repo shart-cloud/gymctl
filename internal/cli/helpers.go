@@ -128,7 +128,7 @@ func defaultPoints(points int) int {
 
 // defaultCatalogTarget picks a practice target when no profile or flag names
 // one: the track of the current exercise if it is in the catalog, otherwise
-// the first catalog track. It returns the target and where it came from.
+// a fundamentals track, then the first available track.
 func defaultCatalogTarget(entries []scenario.CatalogEntry) (string, string) {
 	if current, err := loadCurrentExercise(); err == nil {
 		for _, e := range entries {
@@ -137,8 +137,15 @@ func defaultCatalogTarget(entries []scenario.CatalogEntry) (string, string) {
 			}
 		}
 	}
+	for _, track := range []string{"docker-fundamentals", "k8s-fundamentals"} {
+		for _, e := range entries {
+			if e.Exercise.Metadata.Track == track && !scenario.IsScaffold(e.Exercise) {
+				return track, "fundamentals track"
+			}
+		}
+	}
 	for _, e := range entries {
-		if e.Exercise.Metadata.Track != "" {
+		if e.Exercise.Metadata.Track != "" && !scenario.IsScaffold(e.Exercise) {
 			return e.Exercise.Metadata.Track, "first catalog track"
 		}
 	}

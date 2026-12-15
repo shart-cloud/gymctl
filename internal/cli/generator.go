@@ -355,6 +355,10 @@ func resolveExerciseAnswerKey(exercise *scenario.Exercise, taskDir string) strin
 		}
 	}
 
+	return staticAnswerKey(exercise, taskDir)
+}
+
+func staticAnswerKey(exercise *scenario.Exercise, taskDir string) string {
 	candidates := []string{}
 	if exercise.Spec.Answers != nil && strings.TrimSpace(exercise.Spec.Answers.AnswerKey) != "" {
 		candidates = append(candidates, exercise.Spec.Answers.AnswerKey)

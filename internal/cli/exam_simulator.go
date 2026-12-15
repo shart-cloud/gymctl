@@ -339,6 +339,74 @@ func newExamSubmitCmd() *cobra.Command {
 	}
 }
 
+// stageExamGrades updates the in-memory snapshot only. A grading error on
+// any question discards the entire batch before progress or telemetry is saved.
+func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *progress.File, now time.Time) ([]telemetry.Event, error) {
+	entries, err := loadCatalogEntries()
+	if err != nil {
+		return nil, err
+	}
+
+	// A prior submission may have saved progress before the session write failed.
+	// Reuse its verdicts so a retry cannot count a solve twice.
+	saved := make(map[string]progress.AttemptRecord)
+	for _, rec := range pf.AttemptLog {
+		if rec.ExamSessionID == session.ID {
+			saved[rec.ID] = rec
+		}
+	}
+	var events []telemetry.Event
+
+	for i := range session.Questions {
+		q := &session.Questions[i]
+		id := fmt.Sprintf("exam-%s-%d", session.ID, i)
+		if rec, ok := saved[id]; ok {
+			q.Passed, q.ChecksPassed, q.ChecksTotal = rec.Passed, rec.ChecksPassed, rec.ChecksTotal
+			continue
+		}
+		entry, ok := scenario.FindByName(entries, q.Exercise)
+		if !ok {
+			return nil, fmt.Errorf("exam exercise not found: %s", q.Exercise)
+		}
+		report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("grade exam question %s: %w", q.Exercise, err)
+		}
+		q.Passed, q.ChecksPassed, q.ChecksTotal = report.AllPassed(), report.PassedCount, len(report.Results)
+		if !q.Visited && !q.Passed {
+			continue
+		}
+		targetSec := int64(q.EstimatedMinutes) * 60
+		if session.DurationMinutes > 0 {
+			targetSec = int64(session.DurationMinutes*60) / int64(len(session.Questions))
+		}
+		recordGrade(pf, report, progress.AttemptRecord{
+			ID:              id,
+			Exercise:        q.Exercise,
+			Seed:            q.Seed,
+			ExamSessionID:   session.ID,
+			CompletedAt:     now.Format(time.RFC3339),
+			DurationSeconds: q.ActiveSeconds,
+		}, targetSec)
+		kind := telemetry.EventExamFail
+		if q.Passed {
+			kind = telemetry.EventExamPass
+		}
+		events = append(events, telemetry.Event{
+			Kind:            kind,
+			Exercise:        q.Exercise,
+			Track:           session.ExamID,
+			Objective:       entry.Exercise.Metadata.GXObjective,
+			Domain:          q.Domain,
+			Tags:            entry.Exercise.Spec.Tags,
+			FailedChecks:    report.FailedNames,
+			DurationSeconds: q.ActiveSeconds,
+			TargetSeconds:   targetSec,
+		})
+	}
+	return events, nil
+}
+
 func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session, string, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -351,71 +419,23 @@ func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session
 	now := nowUTC()
 	session.AccrueCurrentTime(now)
 
-	backend := liveMCPBackend{}
-	progressPath, _ := resolveProgressFile()
-	pf, _ := progress.Load(progressPath)
-	paceTargetSec := int64(0)
-	if session.DurationMinutes > 0 && len(session.Questions) > 0 {
-		paceTargetSec = int64(session.DurationMinutes*60) / int64(len(session.Questions))
+	progressPath, err := resolveProgressFile()
+	if err != nil {
+		return nil, "", "", err
 	}
-
+	pf, err := progress.Load(progressPath)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("load exam progress: %w", err)
+	}
+	events, err := stageExamGrades(ctx, session, pf, now)
+	if err != nil {
+		return nil, "", "", err
+	}
 	passedQuestions := 0
-	for i := range session.Questions {
-		q := &session.Questions[i]
-		var failedChecks []string
-		if sum, err := backend.RunCheck(ctx, q.Exercise); err == nil && sum != nil {
-			q.ChecksPassed = sum.PassedCount
-			q.ChecksTotal = sum.TotalCount
-			q.Passed = sum.AllPassed
-			for _, c := range sum.Checks {
-				if !c.Passed {
-					failedChecks = append(failedChecks, c.Name)
-				}
-			}
-		}
+	for _, q := range session.Questions {
 		if q.Passed {
 			passedQuestions++
 		}
-		if pf != nil && (q.Visited || q.Passed) {
-			targetSec := paceTargetSec
-			if targetSec <= 0 {
-				targetSec = int64(q.EstimatedMinutes) * 60
-			}
-			progress.RecordAttempt(pf, progress.AttemptRecord{
-				Exercise:        q.Exercise,
-				Seed:            q.Seed,
-				ExamSessionID:   session.ID,
-				CompletedAt:     now.Format(time.RFC3339),
-				DurationSeconds: q.ActiveSeconds,
-				Passed:          q.Passed,
-				ChecksPassed:    q.ChecksPassed,
-				ChecksTotal:     q.ChecksTotal,
-			}, targetSec)
-			evKind := telemetry.EventExamFail
-			if q.Passed {
-				evKind = telemetry.EventExamPass
-			}
-			var tags []string
-			var obj string
-			if entry, err := backend.resolveExercise(q.Exercise); err == nil {
-				tags = entry.Exercise.Spec.Tags
-				obj = entry.Exercise.Metadata.GXObjective
-			}
-			recordTelemetryEvent(telemetry.Event{
-				Kind:            evKind,
-				Exercise:        q.Exercise,
-				Track:           session.ExamID,
-				Objective:       obj,
-				Domain:          q.Domain,
-				Tags:            tags,
-				FailedChecks:    failedChecks,
-				DurationSeconds: q.ActiveSeconds,
-				TargetSeconds:   targetSec,
-			})
-		}
-	}
-	if pf != nil && progressPath != "" {
-		_ = progress.Save(progressPath, pf)
 	}
 
 	pct := 0
@@ -427,6 +447,20 @@ func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session
 	session.Status = internalexam.StatusSubmitted
 	session.SubmittedAt = now.Format(time.RFC3339)
 
+	if err := ctx.Err(); err != nil {
+		return nil, "", "", err
+	}
+	scorecard := session.RenderScorecard()
+	reportPath := filepath.Join(internalexam.SessionDir(gymDir, session.ID), internalexam.ScorecardFilename)
+	if err := os.WriteFile(reportPath, []byte(scorecard), 0o644); err != nil {
+		return nil, "", "", fmt.Errorf("write scorecard: %w", err)
+	}
+	if err := progress.Save(progressPath, pf); err != nil {
+		return nil, "", "", fmt.Errorf("save exam progress: %w", err)
+	}
+	for _, event := range events {
+		recordTelemetryEvent(event)
+	}
 	if err := internalexam.SaveSession(gymDir, session); err != nil {
 		return nil, "", "", err
 	}
@@ -434,11 +468,6 @@ func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session
 		return nil, "", "", err
 	}
 
-	scorecard := session.RenderScorecard()
-	reportPath := filepath.Join(internalexam.SessionDir(gymDir, session.ID), internalexam.ScorecardFilename)
-	if err := os.WriteFile(reportPath, []byte(scorecard), 0o644); err != nil {
-		return nil, "", "", fmt.Errorf("write scorecard: %w", err)
-	}
 	return session, scorecard, reportPath, nil
 }
 

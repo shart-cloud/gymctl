@@ -64,20 +64,20 @@ func newReadinessCmd() *cobra.Command {
 	return cmd
 }
 
-func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.ReadinessReport, []rankedDrill, error) {
+func readinessInput(target string, includeScaffold bool) (learning.Input, error) {
 	entries, err := loadCatalogEntries()
 	if err != nil {
-		return nil, nil, err
+		return learning.Input{}, err
 	}
 	entries = filterScaffoldEntries(entries, includeScaffold)
 
 	progressPath, err := resolveProgressFile()
 	if err != nil {
-		return nil, nil, err
+		return learning.Input{}, err
 	}
-	pf, err := progress.Load(progressPath)
+	pf, err := progress.Preview(progressPath)
 	if err != nil {
-		return nil, nil, err
+		return learning.Input{}, err
 	}
 
 	examsDirs := resolveActiveExamsDirs()
@@ -88,7 +88,7 @@ func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.Rea
 
 	scope, ok := learning.ResolveScope(target, entries, examPtr, false)
 	if !ok {
-		return nil, nil, fmt.Errorf("unknown exam or track %q (exams: %s)", target, strings.Join(internalexam.AllIDs(examsDirs), ", "))
+		return learning.Input{}, fmt.Errorf("unknown exam or track %q (exams: %s)", target, strings.Join(internalexam.AllIDs(examsDirs), ", "))
 	}
 
 	var telProfile *telemetry.Profile
@@ -96,15 +96,22 @@ func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.Rea
 		telProfile = prof
 	}
 
-	eval := learning.Evaluate(learning.Input{
+	return learning.Input{
 		Entries:         entries,
 		Progress:        pf,
 		Telemetry:       telProfile,
 		Scope:           scope,
 		Now:             recommendationNow(),
 		IncludeScaffold: includeScaffold,
-	})
+	}, nil
+}
 
+func computeReadinessReport(target string, includeScaffold bool) (*mcpserver.ReadinessReport, []rankedDrill, error) {
+	in, err := readinessInput(target, includeScaffold)
+	if err != nil {
+		return nil, nil, err
+	}
+	eval := learning.Evaluate(in)
 	domSummaries := make([]mcpserver.DomainReadiness, 0, len(eval.Domains))
 	for _, d := range eval.Domains {
 		domSummaries = append(domSummaries, mcpserver.DomainReadiness{
