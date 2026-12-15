@@ -31,7 +31,10 @@ type ghosttyTerm struct {
 	closed      bool
 	scrolledUp  bool
 	onDirty     func()
+	onEvent     func(Event)
+	pending     []Event
 	lastPWD     string
+	lastCommand string
 	promptCount int
 }
 
@@ -57,6 +60,7 @@ func Start(opts Options) (Terminal, error) {
 		cols:    cols,
 		rows:    rows,
 		onDirty: opts.OnDirty,
+		onEvent: opts.OnEvent,
 	}
 
 	var err error
@@ -73,8 +77,34 @@ func Start(opts Options) (Terminal, error) {
 				gt.lastPWD = pwd
 			}
 		}),
-		lg.WithSemanticPrompt(func(_ *lg.Terminal, _ lg.TerminalSemanticPrompt) {
+		lg.WithBell(func(_ *lg.Terminal) {
+			gt.queueEventLocked(Event{Kind: EventBell})
+		}),
+		lg.WithDesktopNotification(func(_ *lg.Terminal, n lg.TerminalDesktopNotification) {
+			gt.queueEventLocked(Event{Kind: EventNotification, Title: n.Title, Body: n.Body})
+		}),
+		lg.WithProgressReport(func(_ *lg.Terminal, r lg.TerminalProgressReport) {
+			gt.queueEventLocked(Event{
+				Kind:          EventProgress,
+				ProgressState: progressStateName(r.State),
+				Progress:      int(r.Progress),
+			})
+		}),
+		lg.WithSemanticPrompt(func(_ *lg.Terminal, p lg.TerminalSemanticPrompt) {
 			gt.promptCount++
+			switch p.Kind {
+			case lg.SemanticPromptOutputStart:
+				if p.Command != "" {
+					gt.lastCommand = p.Command
+				}
+			case lg.SemanticPromptCommandEnd:
+				gt.queueEventLocked(Event{
+					Kind:        EventCommandEnd,
+					Command:     gt.lastCommand,
+					HasExitCode: p.HasExitCode,
+					ExitCode:    p.ExitCode,
+				})
+			}
 		}),
 	)
 	if err != nil {
@@ -121,6 +151,7 @@ func (gt *ghosttyTerm) readLoop() {
 				gt.term.VTWrite(buf[:n])
 			}
 			gt.mu.Unlock()
+			gt.flushEvents()
 			if gt.onDirty != nil {
 				gt.onDirty()
 			}
@@ -128,6 +159,50 @@ func (gt *ghosttyTerm) readLoop() {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// queueEventLocked appends an effect event while gt.mu is already held (all
+// libghostty effect callbacks run synchronously inside VTWrite).
+func (gt *ghosttyTerm) queueEventLocked(ev Event) {
+	if gt.onEvent == nil {
+		return
+	}
+	gt.pending = append(gt.pending, ev)
+}
+
+// flushEvents delivers queued events after the terminal lock is released so a
+// callback can safely send into Bubble Tea without deadlocking on the VT.
+func (gt *ghosttyTerm) flushEvents() {
+	gt.mu.Lock()
+	if len(gt.pending) == 0 || gt.onEvent == nil {
+		gt.pending = nil
+		gt.mu.Unlock()
+		return
+	}
+	evs := append([]Event(nil), gt.pending...)
+	gt.pending = nil
+	cb := gt.onEvent
+	gt.mu.Unlock()
+	for _, ev := range evs {
+		cb(ev)
+	}
+}
+
+func progressStateName(s lg.TerminalProgressState) string {
+	switch s {
+	case lg.TerminalProgressStateRemove:
+		return "remove"
+	case lg.TerminalProgressStateSet:
+		return "set"
+	case lg.TerminalProgressStateError:
+		return "error"
+	case lg.TerminalProgressStateIndeterminate:
+		return "indeterminate"
+	case lg.TerminalProgressStatePause:
+		return "pause"
+	default:
+		return "set"
 	}
 }
 

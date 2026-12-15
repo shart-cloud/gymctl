@@ -225,3 +225,42 @@ func nilKey(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{}
 	}
 }
+
+func TestVTEventHooksDriveToastAndFlash(t *testing.T) {
+	m := NewModel(Config{
+		Exercise: &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "vt-demo", Title: "VT Demo"}},
+		Context:  &mcpserver.ExerciseContext{Name: "vt-demo", Title: "VT Demo"},
+	})
+	m.width, m.height = 120, 40
+
+	// OSC 9;4 progress set 100 (emitted by `gymctl check` on pass) -> pass drama.
+	m.applyVTEvent(termemu.Event{Kind: termemu.EventProgress, ProgressState: "set", Progress: 100})
+	if m.vtFlashState != "pass" || m.vtFlashTicks == 0 {
+		t.Fatalf("expected pass flash state, got %q ticks=%d", m.vtFlashState, m.vtFlashTicks)
+	}
+	box, ok := m.vtToastBox()
+	if !ok {
+		t.Fatal("expected toast box for pass event")
+	}
+	if !strings.Contains(box, "PASS") {
+		t.Fatalf("expected PASS in toast, got %q", box)
+	}
+
+	// OSC 777 notification surfaces the body text.
+	m.vtFlashState, m.vtFlashTicks, m.vtToast, m.vtToastTicks, m.vtToastState = "", 0, "", 0, ""
+	m.applyVTEvent(termemu.Event{Kind: termemu.EventNotification, Title: "gymctl quiz", Body: "CORRECT · q1"})
+	if m.vtToast != "gymctl quiz · CORRECT · q1" || m.vtToastTicks == 0 {
+		t.Fatalf("unexpected notification toast: %q ticks=%d", m.vtToast, m.vtToastTicks)
+	}
+
+	// OSC 9;4 error -> fail drama, and BEL -> warn flash.
+	m.applyVTEvent(termemu.Event{Kind: termemu.EventProgress, ProgressState: "error"})
+	if m.vtFlashState != "fail" {
+		t.Fatalf("expected fail flash, got %q", m.vtFlashState)
+	}
+	m.vtFlashTicks = 0
+	m.applyVTEvent(termemu.Event{Kind: termemu.EventBell})
+	if m.vtFlashState != "warn" || m.vtFlashTicks == 0 {
+		t.Fatalf("expected warn flash after bell, got %q ticks=%d", m.vtFlashState, m.vtFlashTicks)
+	}
+}
