@@ -69,7 +69,9 @@ home exits and runs the matching gymctl command (practice, resume, practice
 --next, progress, readiness). Elsewhere, or with --plain, it prints the same
 facts as text; --json prints them for scripts. Home only reads learner state.
 
-Running bare ` + "`gymctl`" + ` in an interactive terminal opens this dashboard.`,
+Running bare ` + "`gymctl`" + ` in an interactive terminal opens this dashboard, unless
+the cockpit is the launch mode and work is in progress: then it reopens that
+exercise in ` + "`gymctl cockpit`" + `.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runHome(cmd, opts)
@@ -85,6 +87,9 @@ Running bare ` + "`gymctl`" + ` in an interactive terminal opens this dashboard.
 func runRoot(cmd *cobra.Command, args []string) error {
 	if isJSONOutput() || !homeIsInteractive(cmd) {
 		return cmd.Help()
+	}
+	if launch, ok := pickRootLaunch(); ok {
+		return runRootLaunch(cmd, launch)
 	}
 	return runHome(cmd, &homeOptions{})
 }
@@ -237,7 +242,7 @@ func homeProfile(gymDir, name string, note func(string, ...any)) home.Profile {
 	if r.Profile != nil {
 		p.Name, p.Source, p.Description = r.Profile.Name, r.ProfileSource, r.Profile.Description
 	}
-	p.Target, p.Cockpit = strings.TrimSpace(r.Practice.Target), r.Practice.Cockpit
+	p.Target, p.Cockpit = strings.TrimSpace(r.Practice.Target), practiceCockpit(r.Practice)
 	if p.Target != "" {
 		p.TargetSource = targetSrc
 	}

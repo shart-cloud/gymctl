@@ -85,19 +85,19 @@ agent: socratic
 	}{
 		{
 			name:     "selected profile overrides config and picks its coach",
-			practice: PracticeConfig{Target: "gx-ia", Minutes: 35, Cockpit: false},
+			practice: PracticeConfig{Target: "gx-ia", Minutes: 35, Cockpit: boolPtr(false)},
 			coach:    Coach{Name: "socratic", Source: SourceProfile, Backend: "codex", Model: "deep", CustomCommand: []string{"my-acp"}, Instructions: "Ask more questions."},
 		},
 		{
 			name:     "flag profile without coach falls back to selected coach",
 			sel:      Selection{Profile: "bare"},
-			practice: PracticeConfig{Target: "cka", Minutes: 10, Cockpit: true},
+			practice: PracticeConfig{Target: "cka", Minutes: 10, Cockpit: boolPtr(true)},
 			coach:    Coach{Name: "terse", Source: SourceConfig, Backend: "claude", Model: "legacy-model", CustomCommand: []string{"my-acp"}, Instructions: "Be terse."},
 		},
 		{
 			name:     "flag agent beats profile agent",
 			sel:      Selection{Agent: "terse"},
-			practice: PracticeConfig{Target: "gx-ia", Minutes: 35, Cockpit: false},
+			practice: PracticeConfig{Target: "gx-ia", Minutes: 35, Cockpit: boolPtr(false)},
 			coach:    Coach{Name: "terse", Source: SourceFlag, Backend: "claude", Model: "legacy-model", CustomCommand: []string{"my-acp"}, Instructions: "Be terse."},
 		},
 	}
@@ -107,7 +107,7 @@ agent: socratic
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Practice != tc.practice {
+			if !reflect.DeepEqual(r.Practice, tc.practice) {
 				t.Errorf("practice = %+v, want %+v", r.Practice, tc.practice)
 			}
 			if !reflect.DeepEqual(r.Coach, tc.coach) {
@@ -241,3 +241,5 @@ func TestSavePreservesSelections(t *testing.T) {
 		t.Fatalf("round trip lost data: %+v", got)
 	}
 }
+
+func boolPtr(b bool) *bool { return &b }

@@ -103,7 +103,7 @@ func practiceSettings(cmd *cobra.Command, args []string, opts drillOptions) (dri
 		opts.durationMinutes = 20
 	}
 	if !cmd.Flags().Changed("cockpit") {
-		opts.openCockpit = prefs.Cockpit
+		opts.openCockpit = practiceCockpit(prefs)
 	}
 	return opts, nil
 }
