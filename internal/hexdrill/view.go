@@ -305,18 +305,44 @@ func (m Model) renderHeader(width int) string {
 	comboStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(scoreColor)).Background(lipgloss.Color("235"))
 	scoreStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(lipgloss.Color("235"))
 
-	hearts := ""
-	for i := 0; i < 3; i++ {
-		if i < m.integrity {
-			c := "82"
-			if m.integrity == 1 {
-				c = "196"
-			}
-			hearts += lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(c)).Background(lipgloss.Color("235")).Render("▰")
-		} else {
-			hearts += lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Background(lipgloss.Color("235")).Render("▱")
-		}
+	hullPct := 0
+	if m.maxHull > 0 {
+		hullPct = m.hull * 100 / m.maxHull
 	}
+	hullColor := "82"
+	if hullPct <= 55 {
+		hullColor = "220"
+	}
+	if hullPct <= 25 {
+		hullColor = "196"
+	}
+	hullCells := 8
+	hullFilled := (hullPct*hullCells + 99) / 100
+	if hullFilled > hullCells {
+		hullFilled = hullCells
+	}
+	hullBar := lipgloss.NewStyle().Foreground(lipgloss.Color(hullColor)).Background(lipgloss.Color("235")).Render(strings.Repeat("█", hullFilled) + strings.Repeat("░", hullCells-hullFilled))
+
+	breachSecs := (m.breachTicks*40 + 999) / 1000
+	breachTotalSecs := m.breachTotal * 40 / 1000
+	if breachTotalSecs < 1 {
+		breachTotalSecs = 1
+	}
+	breachFill := 8 - (m.breachTicks*8)/max(1, m.breachTotal)
+	if breachFill < 0 {
+		breachFill = 0
+	}
+	if breachFill > 8 {
+		breachFill = 8
+	}
+	breachColor := "82"
+	if breachFill >= 5 {
+		breachColor = "220"
+	}
+	if breachFill >= 7 {
+		breachColor = "196"
+	}
+	breachBar := lipgloss.NewStyle().Foreground(lipgloss.Color(breachColor)).Background(lipgloss.Color("235")).Render(strings.Repeat("█", breachFill) + strings.Repeat("░", 8-breachFill))
 
 	decayTotal := decayTicksForLevel(m.level)
 	if decayTotal <= 0 {
@@ -341,7 +367,8 @@ func (m Model) renderHeader(width int) string {
 		dimStyle.Render("  SCORE ") + scoreStyle.Render(fmt.Sprintf("%06d", m.score)),
 		dimStyle.Render("  COMBO ") + comboStyle.Render(fmt.Sprintf("×%d", m.multiplier())) + dimStyle.Render(fmt.Sprintf(" (%d)", m.combo)),
 		dimStyle.Render("  BEST ") + valStyle.Render(fmt.Sprintf("%06d", max(m.bestScore, m.score))),
-		dimStyle.Render("  ◈ ") + hearts,
+		dimStyle.Render("  HULL ") + hullBar + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(hullColor)).Background(lipgloss.Color("235")).Render(fmt.Sprintf(" %3d%%", hullPct)),
+		dimStyle.Render("  BREACH ") + breachBar + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(breachColor)).Background(lipgloss.Color("235")).Render(fmt.Sprintf(" %2ds", breachSecs)),
 		dimStyle.Render("  DECAY ") + decayBar,
 	}
 	if m.adaptive != "" {
@@ -372,8 +399,9 @@ func plainStripSpaces(s string) string { return strings.TrimSpace(s) }
 
 func (m Model) compactHeader() string {
 	combo := m.multiplier()
-	txt := fmt.Sprintf("SEAMSWEEP  LV %02d  SCORE %06d  COMBO ×%d (%d)  BEST %06d  INTEGRITY %d/3  DECAY %d%%",
-		m.level, m.score, combo, m.combo, max(m.bestScore, m.score), m.integrity, (m.decayTicks*100)/max(1, decayTicksForLevel(m.level)))
+	breachSecs := (m.breachTicks*40 + 999) / 1000
+	txt := fmt.Sprintf("SEAMSWEEP  LV %02d  SCORE %06d  COMBO ×%d (%d)  BEST %06d  HULL %d/%d  BREACH %ds  DECAY %d%%",
+		m.level, m.score, combo, m.combo, max(m.bestScore, m.score), m.hull, m.maxHull, breachSecs, (m.decayTicks*100)/max(1, decayTicksForLevel(m.level)))
 	if m.adaptive != "" {
 		txt += "  ADAPTIVE▸" + m.adaptive
 	}
@@ -863,14 +891,15 @@ func (m Model) renderHelpModal(innerW, innerH int) string {
 	lines := []string{
 		"1. Read the raw packet bytes. Each protocol header boundary is a SEAM.",
 		"2. Move the cursor over a seam and press Space/S/Enter to lock it.",
-		"3. Wrong seam = checksum failure (−1 integrity, combo reset, garbage row).",
+		"3. Wrong seam = checksum failure (hull damage, combo reset, garbage row). Clean carves take no damage.",
 		"4. Every locked seam drops a protocol-shaped tetromino into LAYER STACK.",
 		"5. Steer falling pieces with a/d (move), w (rotate), z (soft drop), e (hard drop).",
 		"6. Fill complete rows to clear them for combo points — don't let the stack top out.",
-		"7. Packet decay periodically adds garbage rows; clear the packet before the well floods.",
-		"8. Row clues on the right of the hex dump (⚑N) show seams left in that 16-byte row.",
-		"9. f = Field Atlas (every field in the packet) · v = Field Quiz (type decoded values).",
-		"10. H = layer hint · r = radar distance to nearest unfound seam · B = blind exam mode.",
+		"7. Each packet has a BREACH timer — carve every seam before it fires or take damage.",
+		"8. Decay adds garbage rows on its own clock; both threats stop when the packet is carved clean.",
+		"9. Row clues on the right of the hex dump (⚑N) show seams left in that 16-byte row.",
+		"10. f = Field Atlas (every field in the packet) · v = Field Quiz (type decoded values).",
+		"11. H = layer hint · r = radar distance to nearest unfound seam · B = blind exam mode.",
 	}
 	for _, ln := range lines {
 		for _, w := range wrapPlain(ln, innerW) {
@@ -912,7 +941,7 @@ func (m Model) renderPauseModal(innerW, innerH int) string {
 	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	b.WriteString(bold.Render("SYSTEM PAUSED") + "\n\n")
 	fmt.Fprintf(&b, "Score %d · Level %d · Packets %d · Best combo %d\n", m.score, m.level, m.packetsDone, m.bestCombo)
-	fmt.Fprintf(&b, "Integrity %d/3 · Wrong flags %d · Hints %d\n", m.integrity, m.wrongFlags, m.hintsUsed)
+	fmt.Fprintf(&b, "Hull %d/%d · Damage %d · Breaches %d · Wrong flags %d · Hints %d\n", m.hull, m.maxHull, m.damageTaken, m.breaches, m.wrongFlags, m.hintsUsed)
 	if m.adaptive != "" {
 		fmt.Fprintf(&b, "Adaptive focus: %s\n", m.adaptive)
 	}
@@ -1018,7 +1047,7 @@ func (m Model) renderIntro(w, h int) string {
 	info.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render("MISSION") + "\n")
 	info.WriteString("Read the raw packet. Lock every protocol header seam before decay floods the stack.\n")
 	info.WriteString("Each correct seam spawns a protocol-shaped tetromino in the LAYER STACK. Steer pieces, clear rows, bank combos.\n")
-	info.WriteString("Wrong seam = checksum failure (-1 integrity, garbage row). Press f for the Field Atlas of every decoded field.\n\n")
+	info.WriteString("Carving the packet clean stops its BREACH timer and decay — mistakes cost HULL. Press f for the Field Atlas of every decoded field.\n\n")
 	info.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render("CONTROLS") + "\n")
 	info.WriteString("arrows/hjkl move cursor · Space/S lock seam · a/d/w/z/e steer falling layer piece\n")
 	info.WriteString("f Field Atlas · v Field Quiz · H hint · r radar · B blind mode · ? help · q quit\n\n")

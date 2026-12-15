@@ -25,7 +25,7 @@ func newHexCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "hex [pcap-file]",
 		Aliases: []string{"seams", "dissect", "seamsweep"},
-		Short:   "SEAMSWEEP — arcade hex-packet TUI: lock protocol seams, steer falling layer blocks, decode fields",
+		Short:   "SEAMSWEEP — roguelike hex-packet survival: carve seams clean or take hull damage",
 		Long: `Launch SEAMSWEEP, an arcade hex packet dissector for hands-on protocol
 muscle memory. A packet is shown as a raw byte grid; every protocol header
 seam is a hidden charge. Lock the seams you can prove from the bytes before
@@ -35,7 +35,9 @@ It is Tetris × Minesweeper × byte-level protocol surgery:
   • Hex grid — arrows/hjkl move, Space/S locks a seam, ⚑ row clues show seams left.
   • LAYER STACK — every locked seam drops a protocol-shaped tetromino; steer
     pieces with a/d (move), w (rotate), z (soft drop), e (hard drop) and clear rows.
-  • Wrong seam = checksum failure (-1 integrity, garbage row, combo reset).
+  • Survival loop: each packet has a BREACH timer and decay clock. Carve every
+    seam clean and you take no damage; wrong seams, wrong fields, decay, and
+    expired breach timers cost HULL. At 0 HULL the run ends.
   • f opens the Field Atlas listing every decoded field (offset, bytes, value,
     tshark filter, explanation). v opens the Field Quiz to decode values by hand.
   • Every seam grade, field answer, hint, radar scan, and run summary feeds
@@ -181,8 +183,8 @@ Examples:
 			}
 			if lastSummary != nil {
 				out := cmd.OutOrStdout()
-				fmt.Fprintf(out, "SEAMSWEEP run over (%s): score=%d packets=%d best_combo=%d\n",
-					lastSummary.Reason, lastSummary.Score, lastSummary.PacketsCleared, lastSummary.BestCombo)
+				fmt.Fprintf(out, "SEAMSWEEP run over (%s): score=%d packets=%d best_combo=%d hull=%d/%d damage=%d\n",
+					lastSummary.Reason, lastSummary.Score, lastSummary.PacketsCleared, lastSummary.BestCombo, lastSummary.Hull, lastSummary.MaxHull, lastSummary.DamageTaken)
 				fmt.Fprintf(out, "Telemetry saved to ~/.gym/telemetry.yaml — next: gymctl telemetry %s\n", track)
 			}
 			return nil

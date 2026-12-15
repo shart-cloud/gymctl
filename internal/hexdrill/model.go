@@ -38,6 +38,10 @@ const (
 // RunSummary captures the final state of one arcade run.
 type RunSummary struct {
 	Score          int      `json:"score"`
+	Hull           int      `json:"hull"`
+	MaxHull        int      `json:"maxHull"`
+	DamageTaken    int      `json:"damageTaken"`
+	Breaches       int      `json:"breaches"`
 	BestCombo      int      `json:"bestCombo"`
 	PacketsCleared int      `json:"packetsCleared"`
 	Level          int      `json:"level"`
@@ -120,7 +124,12 @@ type Model struct {
 	combo       int
 	bestCombo   int
 	level       int
-	integrity   int
+	hull        int
+	maxHull     int
+	damageTaken int
+	breaches    int
+	breachTicks int
+	breachTotal int
 	packetsDone int
 	wrongFlags  int
 	hintsUsed   int
@@ -190,7 +199,10 @@ func (m *Model) resetRunState() {
 	m.combo = 0
 	m.bestCombo = 0
 	m.level = 1
-	m.integrity = 3
+	m.maxHull = 100
+	m.hull = m.maxHull
+	m.damageTaken = 0
+	m.breaches = 0
 	m.packetsDone = 0
 	m.wrongFlags = 0
 	m.hintsUsed = 0
@@ -243,6 +255,8 @@ func (m *Model) loadCurrentPacket() {
 	m.completedReport = false
 	m.roundMistakes = 0
 	m.decayTicks = 0
+	m.breachTotal = breachTicksForLevel(m.level)
+	m.breachTicks = m.breachTotal
 	m.wrongSeams = map[int]bool{}
 	m.bursts = map[int]int{}
 	m.radarText = ""
@@ -384,6 +398,27 @@ func (m *Model) advanceFrame() {
 		return
 	}
 
+	// Packet breach pressure: an uncarved packet attacks on a timer. Locking
+	// every seam before it fires is the "clean carve" that takes no damage.
+	m.breachTicks--
+	if m.breachTicks <= 0 {
+		m.breaches++
+		m.damage(damageForBreach(m.level), "PACKET BREACH")
+		if m.screen != ScreenPlay {
+			return
+		}
+		m.addGarbage(1)
+		if m.screen != ScreenPlay {
+			return
+		}
+		m.breachTotal = breachTicksForLevel(m.level)
+		m.breachTicks = m.breachTotal / 2
+		if m.breachTicks < 4 {
+			m.breachTicks = 4
+		}
+		m.statusNotice = "PACKET BREACH — the frame fired back. Carve it clean to stop the damage."
+	}
+
 	// Packet decay pressure: garbage rises periodically, forcing fast reads.
 	m.decayTicks++
 	if m.decayTicks >= decayTicksForLevel(m.level) {
@@ -395,6 +430,10 @@ func (m *Model) advanceFrame() {
 		m.pushToast("PACKET DECAY ▸ garbage row!", "214", 34)
 		m.flash("196", 6)
 		m.shakeTicks = 5
+		m.damage(damageForDecay(m.level), "DECAY")
+		if m.screen != ScreenPlay {
+			return
+		}
 		m.statusNotice = "Decay garbage rose! Clear seams fast to stop the stack overflow."
 	}
 
@@ -430,6 +469,42 @@ func stackDropTicksForLevel(level int) int {
 		ms = 150
 	}
 	return ms / 40
+}
+
+// breachTicksForLevel is how long a packet can stay uncarved before it fires
+// back. Higher levels attack faster; a clean carve resets the clock.
+func breachTicksForLevel(level int) int {
+	sec := 45 - (level-1)*3
+	if sec < 20 {
+		sec = 20
+	}
+	return sec * 1000 / 40
+}
+
+func damageForWrongSeam(level int) int  { return 16 + (level-1)*2 }
+func damageForAuditFail(level int) int  { return 22 + (level-1)*3 }
+func damageForWrongField(level int) int { return 8 + (level - 1) }
+func damageForDecay(level int) int      { return 5 + (level - 1) }
+func damageForBreach(level int) int     { return 18 + (level-1)*2 }
+
+// damage applies hull loss and the shared hit feedback (flash, shake, banner).
+// It ends the run when the hull reaches zero.
+func (m *Model) damage(amount int, reason string) {
+	if amount <= 0 || m.screen != ScreenPlay {
+		return
+	}
+	m.hull -= amount
+	if m.hull < 0 {
+		m.hull = 0
+	}
+	m.damageTaken += amount
+	m.flash("196", 8)
+	m.shakeTicks = max(m.shakeTicks, 7)
+	m.banner(fmt.Sprintf("HULL -%d  %s", amount, reason), "196")
+	m.pushToast(fmt.Sprintf("▼ HULL -%d  %s", amount, reason), "196", 36)
+	if m.hull <= 0 {
+		m.endRun("HULL BREACH")
+	}
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -738,13 +813,12 @@ func (m *Model) flagSeam(off int) {
 	// Mine-sweeper penalty: a wrong flag is a checksum failure.
 	m.wrongFlags++
 	m.roundMistakes++
-	m.integrity--
 	m.combo = 0
 	m.wrongSeams[off] = true
-	m.flash("196", 8)
-	m.shakeTicks = 8
+	hit := damageForWrongSeam(m.level)
+	m.damage(hit, "WRONG SEAM")
 	m.pushToast("✗ WRONG SEAM → CORRUPTION", "196", 34)
-	m.statusNotice = fmt.Sprintf("✗ 0x%02X is not a header seam — integrity -1, garbage row rises!", off)
+	m.statusNotice = fmt.Sprintf("✗ 0x%02X is not a header seam — hull -%d, garbage row rises!", off, hit)
 	if m.cfg.OnResult != nil {
 		m.cfg.OnResult(m.challenge, false, "seams", int64(time.Since(m.roundStart).Seconds()),
 			[]string{fmt.Sprintf("wrong_seam_0x%02x", off)})
@@ -752,9 +826,6 @@ func (m *Model) flagSeam(off int) {
 	m.addGarbage(1)
 	if m.screen != ScreenPlay {
 		return
-	}
-	if m.integrity <= 0 {
-		m.endRun("INTEGRITY ZERO")
 	}
 }
 
@@ -779,13 +850,11 @@ func (m *Model) gradeSeams() {
 	if m.cfg.OnResult != nil {
 		m.cfg.OnResult(m.challenge, false, "seams", int64(time.Since(m.roundStart).Seconds()), failed)
 	}
-	m.integrity--
-	m.flash("196", 6)
-	m.shakeTicks = 5
-	m.addGarbage(1)
-	if m.screen == ScreenPlay && m.integrity <= 0 {
-		m.endRun("INTEGRITY ZERO")
+	m.damage(damageForAuditFail(m.level), "AUDIT FAILED")
+	if m.screen != ScreenPlay {
+		return
 	}
+	m.addGarbage(1)
 }
 
 func (m *Model) completeRound() {
@@ -965,8 +1034,14 @@ func (m Model) handleFieldKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					m.statusNotice = fmt.Sprintf("✓ Correct! +%d · %s", pts, f.Explain)
 				} else {
 					m.combo = 0
+					hit := damageForWrongField(m.level)
+					m.damage(hit, "FIELD MISMATCH")
 					m.pushToast("✗ FIELD MISMATCH", "196", 28)
-					m.statusNotice = fmt.Sprintf("✗ Expected %s — %s", f.Expected[0], f.Explain)
+					m.statusNotice = fmt.Sprintf("✗ Field mismatch — hull -%d · expected %s — %s", hit, f.Expected[0], f.Explain)
+					if m.screen != ScreenPlay {
+						m.fieldInput = ""
+						return m, nil
+					}
 				}
 				if m.cfg.OnField != nil {
 					m.cfg.OnField(m.challenge, f, ok)
@@ -1136,6 +1211,10 @@ func (m *Model) finalizeRun(reason string) {
 	sort.Strings(topics)
 	summary := RunSummary{
 		Score:          m.score,
+		Hull:           m.hull,
+		MaxHull:        m.maxHull,
+		DamageTaken:    m.damageTaken,
+		Breaches:       m.breaches,
 		BestCombo:      m.bestCombo,
 		PacketsCleared: m.packetsDone,
 		Level:          m.level,
