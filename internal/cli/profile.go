@@ -159,7 +159,7 @@ func runProfileShow(cmd *cobra.Command, name string) error {
 	}
 	fmt.Fprintf(out, "  Target:   %-24s %s\n", target, ColorDim.Sprint(targetSrc))
 	fmt.Fprintf(out, "  Minutes:  %-24d %s\n", minutes, ColorDim.Sprint(minutesSrc))
-	fmt.Fprintf(out, "  Cockpit:  %-24t %s\n", r.Practice.Cockpit, ColorDim.Sprint(cockpitSrc))
+	fmt.Fprintf(out, "  Cockpit:  %-24t %s\n", practiceCockpit(r.Practice), ColorDim.Sprint(cockpitSrc))
 	fmt.Fprintf(out, "  Coach:    %-24s %s\n", r.Coach.Label(), ColorDim.Sprint(coachSource(r.Coach)))
 	fmt.Fprintln(out)
 	ColorDim.Fprintln(out, "Command-line flags override these for a single run.")
@@ -184,7 +184,7 @@ func practiceSources(r *config.Resolved) (target, minutes, cockpit string) {
 	cp := r.Config.Practice
 	return pick(pp.Target != "", cp.Target != ""),
 		pick(pp.Minutes > 0, cp.Minutes > 0),
-		pick(pp.Cockpit != nil, cp.Cockpit)
+		pick(pp.Cockpit != nil, cp.Cockpit != nil)
 }
 
 func coachSource(c config.Coach) string {

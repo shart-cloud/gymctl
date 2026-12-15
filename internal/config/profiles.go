@@ -283,7 +283,7 @@ func ResolvePractice(gymDir, profile string) (*Resolved, error) {
 			r.Practice.Minutes = p.Practice.Minutes
 		}
 		if p.Practice.Cockpit != nil {
-			r.Practice.Cockpit = *p.Practice.Cockpit
+			r.Practice.Cockpit = p.Practice.Cockpit
 		}
 	}
 

@@ -15,6 +15,11 @@
 
 ### Changed
 
+- The cockpit is the default launch mode in builds with the embedded terminal.
+  Bare `gymctl` reopens work in progress in the cockpit (the practice item,
+  the exam, or the exercise you started) and shows the home dashboard
+  otherwise. New practice sessions open in the cockpit unless
+  `practice.cockpit: false` is set in `config.yaml` or a profile.
 - Arcade runs follow your learner history. With SQLite (`gymctl setup --sqlite`)
   they are saved in the database's new `arcade_runs` table instead of
   `~/.gym/arcade.yaml`. Existing runs are copied in by `setup` and on the next

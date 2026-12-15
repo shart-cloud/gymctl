@@ -28,7 +28,9 @@ type File struct {
 type PracticeConfig struct {
 	Target  string `yaml:"target,omitempty" json:"target,omitempty"`
 	Minutes int    `yaml:"minutes,omitempty" json:"minutes,omitempty"`
-	Cockpit bool   `yaml:"cockpit,omitempty" json:"cockpit,omitempty"`
+	// Cockpit picks the launch mode. Unset means the cockpit whenever the
+	// build has the embedded terminal.
+	Cockpit *bool `yaml:"cockpit,omitempty" json:"cockpit,omitempty"`
 }
 
 // AgentConfig configures which AI backend powers `gymctl coach` and `gymctl quiz`.

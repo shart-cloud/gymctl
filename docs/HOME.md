@@ -1,5 +1,11 @@
 # Home dashboard
 
+Bare `gymctl` opens this dashboard, except when the cockpit is your launch
+mode (the default in builds with the embedded terminal) and work is in
+progress. Then it reopens that work in the cockpit: the unfinished practice
+item, the exam in progress, or the exercise you started and have not completed
+or stopped. `gymctl home` always shows the dashboard.
+
 `gymctl home` answers one question: what should I do today? It shows your
 practice profile, any saved practice session, readiness for your target and
 your time budget, then picks **one** next action and explains why.

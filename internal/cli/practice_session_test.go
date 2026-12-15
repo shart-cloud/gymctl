@@ -77,10 +77,11 @@ spec:
 		}
 	}
 
-	prevTasks, prevProgress, prevNow, prevLaunch, prevFormat := tasksDir, progressFile, practiceNow, practiceLauncher, outputFormat
+	prevTasks, prevProgress, prevNow, prevLaunch, prevFormat, prevCockpit := tasksDir, progressFile, practiceNow, practiceLauncher, outputFormat, cockpitAvailable
 	t.Cleanup(func() {
-		tasksDir, progressFile, practiceNow, practiceLauncher, outputFormat = prevTasks, prevProgress, prevNow, prevLaunch, prevFormat
+		tasksDir, progressFile, practiceNow, practiceLauncher, outputFormat, cockpitAvailable = prevTasks, prevProgress, prevNow, prevLaunch, prevFormat, prevCockpit
 	})
+	cockpitAvailable = func() bool { return false }
 	tasksDir = tasks
 	progressFile = h.progress
 	outputFormat = "table"

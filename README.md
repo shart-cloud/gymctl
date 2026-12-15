@@ -108,10 +108,17 @@ Use a track from `gymctl list` or an installed exam as the target.
 practice:
   target: k8s-fundamentals
   minutes: 25
-  cockpit: false
+  cockpit: false   # leave unset to use the cockpit when the build has it
 agent:
   backend: auto
 ```
+
+The cockpit is the launch mode in builds with the embedded terminal
+(`make build-ghostty`): new `gymctl practice` sessions open their exercises in
+it, and bare `gymctl` reopens work in progress (a practice
+session, an exam, or an exercise you started) straight in the cockpit. With
+nothing in progress, bare `gymctl` shows the home dashboard. Set
+`cockpit: false` to go back to the shell, or pass `--cockpit=false` for one run.
 
 ```bash
 gymctl practice --plan              # Preview the recommendations
