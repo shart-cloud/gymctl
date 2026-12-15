@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"gymctl/internal/agent"
-	"gymctl/internal/config"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
 )
@@ -295,21 +294,9 @@ Examples:
 				renderTelemetryMarkdown(&b, prof)
 				content = b.String()
 			} else {
-				gymDir, _ := resolveGymDir()
-				cfg, _ := config.Load(gymDir)
-				backendPref := "auto"
-				modelPref := ""
-				var customCmd []string
-				if cfg != nil {
-					backendPref = cfg.Agent.Backend
-					modelPref = cfg.Agent.Model
-					customCmd = cfg.Agent.CustomCommand
-				}
-				if strings.TrimSpace(backend) != "" {
-					backendPref = backend
-				}
-				if strings.TrimSpace(model) != "" {
-					modelPref = model
+				coach, err := preferredCoach(backend, model)
+				if err != nil {
+					return err
 				}
 
 				sysPrompt, userPrompt := agent.BuildCheatsheetPrompts(target, prof, readiness)
@@ -321,9 +308,9 @@ Examples:
 					ColorDim.Fprintf(out, "Synthesizing targeted cheat sheet for %s from %d telemetry event(s)...\n\n", target, prof.TotalEvents)
 				}
 				reply, runErr := agent.Run(ctx, agent.RunRequest{
-					Backend:       backendPref,
-					Model:         modelPref,
-					CustomCommand: customCmd,
+					Backend:       coach.Backend,
+					Model:         coach.Model,
+					CustomCommand: coach.CustomCommand,
 					GymctlBin:     exePath,
 					TasksDir:      tasksDir,
 					SystemPrompt:  sysPrompt,

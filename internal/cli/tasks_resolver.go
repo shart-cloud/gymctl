@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,17 +109,13 @@ func resolveTasksDirectories() ([]string, error) {
 		}
 	}
 
-	return nil, fmt.Errorf(`tasks directory not found.
+	return nil, errors.New(`tasks directory not found.
 
-For standalone installation, exercises should be installed in one of:
-  - ~/.gym/tasks (user installation)
-  - /usr/share/gymctl/tasks (system-wide installation)
-  - <gymctl-binary-location>/tasks (portable installation)
+gymctl looks in --tasks-dir, $GYMCTL_TASKS_DIRS, registered packs (gymctl pack list),
+./tasks, ~/.gym/tasks, /usr/share/gymctl/tasks and <binary-dir>/tasks.
 
-You can also specify a custom location with --tasks-dir flag.
-
-To set up exercises in your home directory:
-  git clone https://github.com/shart/container-course-exercises ~/.gym/tasks`)
+Add exercises:   gymctl setup --pack <git-url-or-directory>
+Write your own:  gymctl create pack <name>`)
 }
 
 func parseTasksDirList(raw string) []string {
@@ -208,26 +205,6 @@ func primaryTasksDir() string {
 func setupTasksDirectory() error {
 	resolved, err := resolveTasksDirectories()
 	if err != nil {
-		if isJSONOutput() {
-			return err
-		}
-
-		// Provide instructions for setup
-		fmt.Fprintln(os.Stderr, err)
-
-		// Offer to download exercises
-		gymDir, _ := resolveGymDir()
-		tasksPath := filepath.Join(gymDir, "tasks")
-
-		fmt.Fprintf(os.Stderr, "\nWould you like to download the exercises to %s? [y/N]: ", tasksPath)
-
-		var answer string
-		fmt.Scanln(&answer)
-
-		if answer == "y" || answer == "Y" {
-			return downloadExercises(tasksPath)
-		}
-
 		return err
 	}
 
@@ -236,36 +213,6 @@ func setupTasksDirectory() error {
 		fmt.Fprintf(os.Stderr, "Using exercises from: %s\n", tasksDir)
 	}
 	return nil
-}
-
-// downloadExercises downloads the exercise files
-func downloadExercises(destPath string) error {
-	fmt.Println("Downloading exercises...")
-
-	// Create destination directory
-	if err := os.MkdirAll(destPath, 0755); err != nil {
-		return fmt.Errorf("create directory: %w", err)
-	}
-
-	// Note: In a real implementation, you would:
-	// 1. Download a tarball/zip from GitHub releases
-	// 2. Extract it to destPath
-	// 3. Verify the files
-
-	// For now, we'll just inform the user
-	fmt.Printf(`
-Please manually download the exercises:
-
-  git clone https://github.com/shart/container-course-exercises %s
-
-Or download the latest release:
-
-  curl -L https://github.com/shart/container-course/releases/latest/download/exercises.tar.gz | tar -xz -C %s
-
-Then run gymctl again.
-`, destPath, filepath.Dir(destPath))
-
-	return fmt.Errorf("manual download required")
 }
 
 const currentTasksDirsFile = "current-tasks-dirs"

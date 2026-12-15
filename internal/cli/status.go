@@ -13,8 +13,9 @@ import (
 
 func newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "Show overall progress",
+		Use:     "progress",
+		Aliases: []string{"status"},
+		Short:   "Show overall progress",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			entries, err := loadCatalogEntries()
 			if err != nil {
@@ -247,5 +248,51 @@ func newStatusCmd() *cobra.Command {
 		},
 	}
 
+	cmd.AddCommand(newProgressTransferCmd("import", "Merge a YAML progress file into --progress-file <path.db>"),
+		newProgressTransferCmd("export", "Export --progress-file <path.db> to a new YAML file"))
 	return cmd
+}
+
+func newProgressTransferCmd(action, description string) *cobra.Command {
+	return &cobra.Command{
+		Use: action + " <file.yaml>", Short: description, Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbPath, err := resolveProgressFile()
+			if err != nil {
+				return err
+			}
+			if !progress.IsSQLitePath(dbPath) {
+				return fmt.Errorf("specify the learner database with --progress-file <path.db>, or run `gymctl setup --sqlite`")
+			}
+			path := args[0]
+			if progress.IsSQLitePath(path) {
+				return fmt.Errorf("expected a YAML progress file, got %s", path)
+			}
+			out := cmd.OutOrStdout()
+			if action == "import" {
+				report, err := progress.ImportYAMLToSQLite(dbPath, path)
+				if err != nil {
+					return err
+				}
+				if isJSONOutput() {
+					return writeJSON(out, report)
+				}
+				fmt.Fprintf(out, "Exercises: %d added, %d updated, %d skipped. Attempts: %d added, %d skipped.\n", report.ExercisesAdded, report.ExercisesUpdated, report.ExercisesSkipped, report.AttemptsAdded, report.AttemptsSkipped)
+				return nil
+			}
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("destination exists: %s; choose a new export path", path)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			if err := progress.ExportSQLiteToYAML(dbPath, path); err != nil {
+				return err
+			}
+			if isJSONOutput() {
+				return writeJSON(out, map[string]string{"exported": path})
+			}
+			fmt.Fprintf(out, "Exported progress to %s\n", path)
+			return nil
+		},
+	}
 }

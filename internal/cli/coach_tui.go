@@ -30,6 +30,9 @@ type coachTUICheckMsg struct {
 	err    error
 }
 type coachUIHelpMsg struct{}
+
+// coachTUISettingsMsg reports the coach a question is about to run with.
+type coachTUISettingsMsg struct{ res coachResolution }
 type coachUIScrollMsg struct{ dy int }
 
 type coachTUIModel struct {
@@ -45,6 +48,8 @@ type coachTUIModel struct {
 	name      string
 	backendID string
 	status    string
+	// settingsWarn is set while the last valid coach stands in for invalid files.
+	settingsWarn bool
 
 	ask      func(question string) (string, int, error)
 	escalate func() int
@@ -182,6 +187,9 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.deck.ScrollBy(-3)
 		}
 		return m, nil
+	case coachTUISettingsMsg:
+		m.applySettings(msg.res)
+		return m, nil
 	case coachTUIReplyMsg:
 		m.running = false
 		m.deck.FinishTurn(msg.reply, msg.tier, msg.err)
@@ -315,6 +323,23 @@ func (m coachTUIModel) submit() (tea.Model, tea.Cmd) {
 	}
 }
 
+// applySettings updates the header label and shows any warning, recovery or
+// switch both as a toast and as a notice on the running turn.
+func (m *coachTUIModel) applySettings(res coachResolution) {
+	m.backendID = res.Label()
+	m.settingsWarn = res.Warning != nil
+	text, detail, severity := coachResolutionNotice(res)
+	if text == "" {
+		return
+	}
+	if severity == "warning" {
+		m.status = "⚠ " + text
+	} else {
+		m.status = "↻ " + text
+	}
+	m.deck.ApplyEvent(agent.Event{Kind: agent.EventNotice, Severity: severity, Text: text, Detail: detail})
+}
+
 func coachGradient(text string, frame int) string {
 	runes := []rune(text)
 	if len(runes) == 0 {
@@ -351,6 +376,9 @@ func (m coachTUIModel) headerNode() bloom.Child {
 		status = "  " + coachAmberStyle.Render(spinnerFrame(m.frame)+" ACP LIVE")
 	} else {
 		status = "  " + coachGreenStyle.Render("ready")
+	}
+	if m.settingsWarn {
+		status += "  " + coachAmberStyle.Render("⚠ last valid coach")
 	}
 	label := ""
 	if m.title != "" {
@@ -566,9 +594,9 @@ func trimPlainText(s string, maxLen int) string {
 func runCoachTUI(
 	cmd *cobra.Command,
 	ec *mcpserver.ExerciseContext,
-	resolvedBackend agent.BackendInfo,
+	coachLabel string,
 	tier int,
-	askTurn func(question string, onEvent func(agent.Event), onChunk func(string)) (string, int, error),
+	askTurn func(question string, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error),
 	escalate func() int,
 	reset func() int,
 	check func() (int, int, error),
@@ -576,7 +604,12 @@ func runCoachTUI(
 	var program *tea.Program
 
 	askStream := func(question string) (string, int, error) {
-		return askTurn(question, func(ev agent.Event) {
+		onSettings := func(res coachResolution) {
+			if program != nil {
+				program.Send(coachTUISettingsMsg{res: res})
+			}
+		}
+		return askTurn(question, onSettings, func(ev agent.Event) {
 			if program != nil {
 				program.Send(coachui.EventMsg{Event: ev})
 			}
@@ -599,7 +632,7 @@ func runCoachTUI(
 		solved:       ec != nil && ec.Solved,
 		title:        title,
 		name:         name,
-		backendID:    resolvedBackend.ID,
+		backendID:    coachLabel,
 		ask:          askStream,
 		escalate:     escalate,
 		reset:        reset,

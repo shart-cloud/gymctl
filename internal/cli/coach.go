@@ -12,7 +12,6 @@ import (
 
 	"gymctl/internal/agent"
 	"gymctl/internal/config"
-	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/questions"
 	"gymctl/internal/telemetry"
@@ -27,6 +26,28 @@ type coachOptions struct {
 	noCheck  bool
 	tui      bool
 	plain    bool
+	profile  string
+	as       string
+	evidence bool
+}
+
+// Non-interactive tasks share the selected provider but keep their own prompts.
+func preferredCoach(backend, model string) (config.Coach, error) {
+	dir, err := resolveGymDir()
+	if err != nil {
+		return config.Coach{}, err
+	}
+	r, err := config.Resolve(dir, config.Selection{})
+	if err != nil {
+		return config.Coach{}, err
+	}
+	if strings.TrimSpace(backend) != "" {
+		r.Coach.Backend = backend
+	}
+	if strings.TrimSpace(model) != "" {
+		r.Coach.Model = model
+	}
+	return r.Coach, nil
 }
 
 func newCoachCmd() *cobra.Command {
@@ -56,6 +77,9 @@ Examples:
 	cmd.Flags().BoolVar(&opts.noCheck, "no-check", false, "Skip running checks before coaching")
 	cmd.Flags().BoolVar(&opts.tui, "tui", false, "Open the interactive Bubble Tea coach deck (default on a TTY)")
 	cmd.Flags().BoolVar(&opts.plain, "plain", false, "Use the plain line-oriented coaching loop instead of the TUI")
+	cmd.Flags().StringVar(&opts.profile, "profile", "", "Use this practice profile for one run")
+	cmd.Flags().StringVar(&opts.as, "as", "", "Use this named coach definition for one run (see `gymctl agent list`)")
+	cmd.Flags().BoolVar(&opts.evidence, "evidence", false, "Share derived counts from your recent attempts on this exercise with the coach")
 
 	cmd.AddCommand(newCoachUseCmd(), newCoachStatusCmd())
 	return cmd
@@ -93,6 +117,9 @@ func newCoachUseCmd() *cobra.Command {
 				return err
 			}
 			ColorSuccess.Fprintf(cmd.OutOrStdout(), "Coach backend set to %q\n", backendID)
+			if cfg.Coach != "" {
+				ColorDim.Fprintf(cmd.OutOrStdout(), "Coach definition %q is selected; its backend, if set, takes precedence.\n", cfg.Coach)
+			}
 			return nil
 		},
 	}
@@ -113,18 +140,22 @@ func newCoachStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg, err := config.Load(gymDir)
+			effective, err := config.Resolve(gymDir, config.Selection{})
 			if err != nil {
 				return err
 			}
+			coach := effective.Coach
 			detected := agent.DetectBackends()
-			resolved, resErr := agent.ResolveBackend(cfg.Agent.Backend, cfg.Agent.CustomCommand)
+			resolved, resErr := agent.ResolveBackend(coach.Backend, coach.CustomCommand)
 
 			out := cmd.OutOrStdout()
 			ColorHeader.Fprintln(out, "Coach Configuration")
-			fmt.Fprintf(out, "  Configured backend: %s\n", cfg.Agent.Backend)
-			if cfg.Agent.Model != "" {
-				fmt.Fprintf(out, "  Configured model:   %s\n", cfg.Agent.Model)
+			if coach.Name != "" {
+				fmt.Fprintf(out, "  Coach definition:   %s (from %s)\n", coach.Name, coach.Source)
+			}
+			fmt.Fprintf(out, "  Configured backend: %s\n", coach.Backend)
+			if coach.Model != "" {
+				fmt.Fprintf(out, "  Configured model:   %s\n", coach.Model)
 			}
 			if resErr == nil {
 				ColorSuccess.Fprintf(out, "  Active backend:     %s (%s)\n", resolved.ID, resolved.Kind)
@@ -142,6 +173,7 @@ func newCoachStatusCmd() *cobra.Command {
 			}
 			fmt.Fprintln(out)
 			ColorDim.Fprintln(out, "Switch backend: gymctl coach use <backend>")
+			ColorDim.Fprintln(out, "Named coaches:  gymctl agent list")
 			ColorDim.Fprintln(out, "External agent: gymctl mcp setup")
 			return nil
 		},
@@ -158,30 +190,27 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	if err != nil {
 		return err
 	}
-	if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
-		return fmt.Errorf("strict exam %s is active (%s remaining) — coaching is locked until `gymctl exam submit`",
-			active.ID, active.Remaining(nowUTC()))
+	exerciseName := strings.TrimSpace(opts.exercise)
+	if exerciseName == "" {
+		if current, err := loadCurrentExercise(); err == nil {
+			exerciseName = current
+		}
 	}
-	cfg, err := config.Load(gymDir)
-	if err != nil {
+	// Precedence: --agent/--model > --as > profile's coach > selected coach > legacy agent block.
+	// An unfinished practice session pins its profile and learner file for its current item.
+	sel := config.Selection{Profile: strings.TrimSpace(opts.profile), Agent: strings.TrimSpace(opts.as)}
+	if err := pinPracticeSelection(cmd, gymDir, exerciseName, &sel); err != nil {
 		return err
 	}
-	backendPref := cfg.Agent.Backend
-	if strings.TrimSpace(opts.backend) != "" {
-		backendPref = opts.backend
-	}
-	modelPref := cfg.Agent.Model
-	if strings.TrimSpace(opts.model) != "" {
-		modelPref = opts.model
-	}
-
-	resolvedBackend, err := agent.ResolveBackend(backendPref, cfg.Agent.CustomCommand)
+	coaches := newCoachResolver(gymDir, sel, opts.backend, opts.model)
+	// The first read must succeed; later bad edits fall back to it.
+	start, err := coaches.ForTurn()
 	if err != nil {
 		return err
 	}
 
 	backend := liveMCPBackend{}
-	ec, err := backend.ExerciseContext(ctx, opts.exercise)
+	ec, err := backend.ExerciseContext(ctx, exerciseName)
 	if err != nil {
 		return err
 	}
@@ -204,7 +233,16 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	exePath, _ := os.Executable()
 	out := cmd.OutOrStdout()
 
-	runAgentTurn := func(question string, onEvent func(agent.Event), onChunk func(string)) (string, int, error) {
+	// runAgentTurn re-reads coach settings, checks the strict exam lock and
+	// runs one question. onSettings reports warnings, recovery and switches.
+	runAgentTurn := func(question string, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error) {
+		res, err := coaches.ForTurn()
+		if err != nil {
+			return "", tier, err
+		}
+		if onSettings != nil {
+			onSettings(res)
+		}
 		if !ec.Solved {
 			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
 			if entry, err := backend.resolveExercise(ec.Name); err == nil {
@@ -215,12 +253,17 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		if snap, err := backend.TerminalSnapshot(ctx, 80); err == nil && snap.Active {
 			termSnap = &snap
 		}
-		sysPrompt := agent.BuildSocraticSystemPrompt(ec, tier)
+		sysPrompt := agent.WithCoachInstructions(agent.BuildSocraticSystemPrompt(ec, tier), res.Coach.Instructions)
 		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, termSnap, question)
+		if opts.evidence {
+			if ev, err := loadCoachEvidence(ec.Name); err == nil {
+				userPrompt = agent.WithAttemptEvidence(userPrompt, ev)
+			}
+		}
 		req := agent.RunRequest{
-			Backend:       resolvedBackend.ID,
-			Model:         modelPref,
-			CustomCommand: cfg.Agent.CustomCommand,
+			Backend:       res.Backend.ID,
+			Model:         res.Coach.Model,
+			CustomCommand: res.Coach.CustomCommand,
 			GymctlBin:     exePath,
 			TasksDir:      tasksDir,
 			SystemPrompt:  sysPrompt,
@@ -230,7 +273,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		}
 		// CLI backends that cannot emit structured events stream via OnChunk;
 		// synthesize message events so the TUI deck still streams live.
-		if resolvedBackend.Kind == "cli" && onEvent != nil && onChunk == nil {
+		if res.Backend.Kind == "cli" && onEvent != nil && onChunk == nil {
 			req.OnChunk = func(chunk string) {
 				onEvent(agent.Event{Kind: agent.EventMessage, Text: chunk})
 			}
@@ -244,8 +287,11 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		if ec.Solved {
 			modeLabel = "Post-Solve Debrief"
 		}
-		ColorDim.Fprintf(out, "[%s · %s · %s]\n", ec.Name, modeLabel, resolvedBackend.ID)
-		_, _, err := runAgentTurn(question, nil, func(chunk string) { fmt.Fprint(out, chunk) })
+		onSettings := func(res coachResolution) {
+			printCoachResolution(out, res)
+			ColorDim.Fprintf(out, "[%s · %s · %s]\n", ec.Name, modeLabel, res.Label())
+		}
+		_, _, err := runAgentTurn(question, onSettings, nil, func(chunk string) { fmt.Fprint(out, chunk) })
 		fmt.Fprintln(out)
 		return err
 	}
@@ -292,10 +338,11 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	// Interactive TUI deck (default on a real terminal) or plain REPL.
 	useTUI := opts.tui || (!opts.plain && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())))
 	if useTUI {
-		return runCoachTUI(cmd, ec, resolvedBackend, tier, runAgentTurn, escalateTier, resetTier, checkNow)
+		return runCoachTUI(cmd, ec, start.Label(), tier, runAgentTurn, escalateTier, resetTier, checkNow)
 	}
 
 	ColorHeader.Fprintf(out, "Coach — %s (%s)\n", ec.Title, ec.Name)
+	ColorDim.Fprintf(out, "Coach: %s · settings reload before each question\n", start.Label())
 	if ec.Solved {
 		ColorSuccess.Fprintln(out, "Mode: Post-Solve Debrief (exercise already passed)")
 	} else {

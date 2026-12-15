@@ -100,26 +100,13 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 		return err
 	}
 
-	gymDir, _ := resolveGymDir()
-	cfg, _ := config.Load(gymDir)
-	backendPref := "auto"
-	modelPref := ""
-	var customCmd []string
-	if cfg != nil {
-		backendPref = cfg.Agent.Backend
-		modelPref = cfg.Agent.Model
-		customCmd = cfg.Agent.CustomCommand
-	}
-	if strings.TrimSpace(opts.backend) != "" {
-		backendPref = opts.backend
-	}
-	if strings.TrimSpace(opts.model) != "" {
-		modelPref = opts.model
-	}
-
+	var coach config.Coach
 	var resolvedAgent *agent.BackendInfo
 	if !opts.noAI {
-		if b, err := agent.ResolveBackend(backendPref, customCmd); err == nil {
+		coach, err = preferredCoach(opts.backend, opts.model)
+		if err != nil {
+			ColorWarning.Fprintf(cmd.ErrOrStderr(), "Coach settings: %v; using self-check mode.\n", err)
+		} else if b, err := agent.ResolveBackend(coach.Backend, coach.CustomCommand); err == nil {
 			resolvedAgent = &b
 		}
 	}
@@ -204,8 +191,8 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 				fmt.Fprintln(out)
 				reply, runErr := agent.Run(ctx, agent.RunRequest{
 					Backend:       resolvedAgent.ID,
-					Model:         modelPref,
-					CustomCommand: customCmd,
+					Model:         coach.Model,
+					CustomCommand: coach.CustomCommand,
 					GymctlBin:     exePath,
 					TasksDir:      tasksDir,
 					SystemPrompt:  sysPrompt,

@@ -17,6 +17,7 @@ import (
 
 	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
+	"gymctl/internal/variants"
 )
 
 const (
@@ -91,17 +92,32 @@ func generateRandomSeed() int64 {
 	return n
 }
 
-// runExerciseGenerator executes spec.generator into a staging directory, stores
-// the answer key privately under ~/.gym/state/<exercise>/answer-key.json, and
-// copies non-key artifacts into dstArtifactsDir.
+func hasConfiguredGenerator(gen *scenario.GeneratorSpec) bool {
+	return gen != nil && gen.IsConfigured()
+}
+
+// runExerciseGenerator executes spec.generator (either offline declarative
+// variants or an external command) into a staging directory, stores the answer
+// key privately under ~/.gym/state/<exercise>/answer-key.json, and copies
+// non-key artifacts into dstArtifactsDir.
 func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64) (*AttemptState, error) {
+	if exercise == nil {
+		return nil, fmt.Errorf("missing exercise")
+	}
 	gen := exercise.Spec.Generator
-	if gen == nil || len(gen.Command) == 0 {
-		return nil, fmt.Errorf("missing generator command")
+	if !hasConfiguredGenerator(gen) {
+		return nil, fmt.Errorf("missing generator configuration")
+	}
+	if err := scenario.ValidateGeneratorSpec(gen, exercise.Spec.Environment.Type); err != nil {
+		return nil, err
 	}
 
 	if seed <= 0 {
 		seed = generateRandomSeed()
+	}
+
+	if gen.IsDeclarative() {
+		return runDeclarativeExerciseGenerator(exercise, taskDir, dstArtifactsDir, seed)
 	}
 
 	timeout := 90 * time.Second
@@ -194,6 +210,104 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 	return &st, nil
 }
 
+// runDeclarativeExerciseGenerator renders offline seeded variants without
+// invoking any shell, stages learner artifacts before replacing dstArtifactsDir,
+// and stores any rendered answer key privately outside the learner workspace.
+func runDeclarativeExerciseGenerator(exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64) (*AttemptState, error) {
+	res, err := variants.Generate(exercise.Spec.Generator.Variants, variants.Options{
+		ExerciseName: exercise.Metadata.Name,
+		TaskDir:      taskDir,
+		Seed:         seed,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("declarative generator failed: %w", err)
+	}
+
+	stagingDir, err := os.MkdirTemp("", "gymctl-variants-*")
+	if err != nil {
+		return nil, fmt.Errorf("create generator staging dir: %w", err)
+	}
+	defer os.RemoveAll(stagingDir)
+
+	if err := variants.WriteArtifacts(stagingDir, res.Artifacts); err != nil {
+		return nil, fmt.Errorf("stage generated artifacts: %w", err)
+	}
+
+	stateDir, err := resolveAttemptStateDir(exercise.Metadata.Name)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create attempt state dir: %w", err)
+	}
+
+	privateKeyPath := ""
+	targetKeyPath := filepath.Join(stateDir, privateKeyFilename)
+	if len(res.AnswerKeyJSON) > 0 {
+		if err := writePrivateAnswerKey(targetKeyPath, res.AnswerKeyJSON); err != nil {
+			return nil, fmt.Errorf("store private answer key: %w", err)
+		}
+		privateKeyPath = targetKeyPath
+	} else {
+		_ = os.Remove(targetKeyPath)
+	}
+
+	if err := os.RemoveAll(dstArtifactsDir); err != nil {
+		return nil, fmt.Errorf("clear workspace artifacts: %w", err)
+	}
+	if err := os.MkdirAll(dstArtifactsDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create workspace artifacts: %w", err)
+	}
+	// copyArtifacts provides defense-in-depth by skipping any answer-key files.
+	if err := copyArtifacts(stagingDir, dstArtifactsDir); err != nil {
+		return nil, fmt.Errorf("copy generated artifacts: %w", err)
+	}
+
+	st := AttemptState{
+		Exercise:      exercise.Metadata.Name,
+		Seed:          seed,
+		AnswerKeyPath: privateKeyPath,
+		Generated:     true,
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := saveAttemptState(st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func writePrivateAnswerKey(targetPath string, content []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, "answer-key-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return os.Chmod(targetPath, 0o600)
+}
+
 func expandGeneratorTemplate(s string, vars map[string]string) string {
 	for k, v := range vars {
 		s = strings.ReplaceAll(s, "${"+k+"}", v)
@@ -272,8 +386,16 @@ func resolveExerciseAnswerKey(exercise *scenario.Exercise, taskDir string) strin
 }
 
 func generatorFallbackStatic(gen *scenario.GeneratorSpec) bool {
-	if gen == nil || gen.FallbackStatic == nil {
+	if gen == nil {
 		return true
 	}
-	return *gen.FallbackStatic
+	if gen.FallbackStatic != nil {
+		return *gen.FallbackStatic
+	}
+	// Declarative generators are offline and shell-free; fail fast on spec
+	// errors instead of silently falling back to static artifacts.
+	if gen.IsDeclarative() {
+		return false
+	}
+	return true
 }

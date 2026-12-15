@@ -43,12 +43,17 @@ func newAuthorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "author",
 		Short: "Commands for lab authors",
+		// Author commands work without an installed exercise catalog.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			return nil
+			if outputJSON {
+				outputFormat = "json"
+			}
+			outputFormat = strings.ToLower(strings.TrimSpace(outputFormat))
+			return validateOutputFormat()
 		},
 	}
 
-	cmd.AddCommand(newAuthorHashAnswersCmd(), newAuthorStatusCmd())
+	cmd.AddCommand(newAuthorHashAnswersCmd(), newAuthorStatusCmd(), newAuthorPreviewCmd())
 	return cmd
 }
 

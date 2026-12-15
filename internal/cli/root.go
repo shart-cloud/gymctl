@@ -24,7 +24,13 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
-		if cmd.Name() == "shell-init" || cmd.Name() == "validate" || cmd.Name() == "hex" || cmd.Name() == "seed" || cmd.Name() == "clear-baseline" {
+		// Bare `gymctl` and `gymctl home` resolve the catalog themselves and
+		// must never stop to offer a download.
+		if !cmd.HasParent() || cmd.Name() == "home" {
+			return nil
+		}
+
+		if cmd.Name() == "setup" || cmd.Name() == "shell-init" || cmd.Name() == "validate" || cmd.Name() == "hex" || cmd.Name() == "seed" || cmd.Name() == "clear-baseline" {
 			return nil
 		}
 
@@ -33,6 +39,10 @@ var rootCmd = &cobra.Command{
 			if err == nil && strings.TrimSpace(specPath) != "" {
 				return nil
 			}
+		}
+
+		if cmd.Parent() != nil && cmd.Parent().Name() == "progress" {
+			return nil // Import and export work without an installed exercise catalog.
 		}
 
 		// Resolve tasks directory location
@@ -53,10 +63,11 @@ func Execute() {
 }
 
 func init() {
+	rootCmd.RunE = runRoot
 	rootCmd.SilenceErrors = true
 	rootCmd.SilenceUsage = true
 	rootCmd.PersistentFlags().StringVar(&tasksDir, "tasks-dir", "tasks", "Tasks directory or comma-separated list")
-	rootCmd.PersistentFlags().StringVar(&progressFile, "progress-file", "", "Progress file path (default: ~/.gym/progress.yaml)")
+	rootCmd.PersistentFlags().StringVar(&progressFile, "progress-file", "", "Learner state: YAML or SQLite (.db); default ~/.gym/progress.yaml")
 	rootCmd.PersistentFlags().StringVarP(&outputFormat, "output", "o", "table", "Output format: table|json")
 	rootCmd.PersistentFlags().BoolVar(&outputJSON, "json", false, "Output in JSON format")
 
@@ -92,14 +103,22 @@ func init() {
 		newQuestionCmd(),
 		newShellInitCmd(),
 		newPackCmd(),
+		newCreateCmd(),
 		newAnswerCmd(),
 		newCoachCmd(),
 		newMCPCmd(),
 		newCockpitCmd(),
 		newDrillCmd(),
+		newResumeCmd(),
+		newReviewCmd(),
 		newReadinessCmd(),
 		newTelemetryCmd(),
 		newCheatsheetCmd(),
 		newHexCmd(),
+		newArcadeCmd(),
+		newProfileCmd(),
+		newAgentCmd(),
+		newHomeCmd(),
+		newSetupCmd(),
 	)
 }
