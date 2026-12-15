@@ -34,7 +34,7 @@ func TestRenderVerdictBoxWidthAndContent(t *testing.T) {
 		}
 	}
 	plain := ansi.Strip(strings.Join(lines, "\n"))
-	for _, want := range []string{"CHECK PASS", "3/3 checks", "75%", "clean sweep"} {
+	for _, want := range []string{"CHECK PASS", "3/3 checks", "100%", "clean sweep"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %q in:\n%s", want, plain)
 		}
@@ -42,9 +42,19 @@ func TestRenderVerdictBoxWidthAndContent(t *testing.T) {
 
 	fail := renderVerdictBox(60, 3, 12, Verdict{Passed: false, Title: "NOT YET", Subtitle: "2/3 checks", Detail: "next: c2", PassedCount: 2, TotalCount: 3}, 0.5)
 	failPlain := ansi.Strip(strings.Join(fail, "\n"))
-	for _, want := range []string{"NOT YET", "2/3 checks", "next: c2"} {
+	for _, want := range []string{"NOT YET", "2/3 checks", "next: c2", "67%"} {
 		if !strings.Contains(failPlain, want) {
 			t.Fatalf("missing %q in:\n%s", want, failPlain)
 		}
+	}
+
+	// A fully failing check must not display 100% while the animation completes.
+	zero := renderVerdictBox(60, 11, 12, Verdict{Passed: false, Title: "NOT YET", PassedCount: 0, TotalCount: 7}, 1)
+	zeroPlain := ansi.Strip(strings.Join(zero, "\n"))
+	if !strings.Contains(zeroPlain, "  0%") {
+		t.Fatalf("expected 0%% for 0/7, got:\n%s", zeroPlain)
+	}
+	if strings.Contains(zeroPlain, "100%") {
+		t.Fatalf("unexpected 100%% for 0/7:\n%s", zeroPlain)
 	}
 }

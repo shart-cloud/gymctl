@@ -210,11 +210,13 @@ func renderVerdictBox(width int, frame, totalFrames int, v Verdict, progress flo
 		line1 += "  " + fg(pulseColor(v.Passed, frame), sub)
 	}
 
-	// Progress bar line.
+	// Progress bar line. The bar fills toward the real pass ratio (so 0/7
+	// stays empty), while the percentage always reports the checks passed.
 	barW := maxInt(8, innerW-7)
 	pct := int(math.Round(progress * 100))
 	if v.TotalCount > 0 {
 		ratio := float64(v.PassedCount) / float64(v.TotalCount)
+		pct = int(math.Round(ratio * 100))
 		bar := renderBar(barW, ratio*progress, frame, v.Passed)
 		line2 := bar + fg(244, fmt.Sprintf(" %3d%%", pct))
 		detail := v.Detail
