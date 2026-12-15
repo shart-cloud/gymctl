@@ -107,3 +107,47 @@ func TestPaceBadgeFormatting(t *testing.T) {
 		t.Fatalf("expected OVER pace badge when exceeding target, got %q", over)
 	}
 }
+
+func TestFloatingModalCompositorProgressBarAndYank(t *testing.T) {
+	m := NewModel(Config{
+		Exercise: &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "gx-ia-ipv6-ext-ndp-001", Title: "IPv6 Test"}},
+		Context: &mcpserver.ExerciseContext{
+			Name:           "gx-ia-ipv6-ext-ndp-001",
+			Title:          "IPv6 Test",
+			Description:    "Inspect the IPv6 extension header chain.",
+			WorkspaceFiles: []string{"artifacts/ipv6-ext-ndp-77.pcap"},
+		},
+		WorkDir:       "/tmp/work",
+		TargetSeconds: 600,
+	})
+	m.width = 120
+	m.height = 36
+
+	// Switch to Zen full-width mode, then :brief floats a centered modal over it.
+	next, _ := m.executeCommand("zen")
+	m = next.(Model)
+	if m.drawerOpen || m.modalOpen {
+		t.Fatalf("expected Zen mode with drawer=false modal=false")
+	}
+
+	next, _ = m.executeCommand("brief")
+	m = next.(Model)
+	if m.drawerOpen || !m.modalOpen || m.activeTab != TabBrief {
+		t.Fatalf("expected floating Brief modal over Zen terminal, got drawer=%v modal=%v tab=%v", m.drawerOpen, m.modalOpen, m.activeTab)
+	}
+
+	v := m.View()
+	if !strings.Contains(v.Content, "Floating Drawer") || !strings.Contains(v.Content, "Inspect the IPv6") {
+		t.Fatalf("expected Lip Gloss Compositor floating modal in View")
+	}
+	if v.ProgressBar == nil || v.ProgramStatus == nil {
+		t.Fatalf("expected Bubble Tea v2.3 ProgressBar and ProgramStatus on View")
+	}
+
+	// :yank returns an OSC 52 SetClipboard tea.Cmd
+	next, cmd := m.executeCommand("yank")
+	m = next.(Model)
+	if cmd == nil || !strings.Contains(m.statusNotice, "OSC 52") {
+		t.Fatalf("expected OSC 52 SetClipboard command from :yank, got notice=%q", m.statusNotice)
+	}
+}

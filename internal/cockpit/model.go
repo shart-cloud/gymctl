@@ -100,6 +100,10 @@ type Model struct {
 	briefScroll int
 	examScroll  int
 
+	// Floating modal overlay (Lip Gloss v2 Compositor over Zen terminal)
+	modalOpen bool
+	modalHelp bool
+
 	// Inline answer form state
 	answerFields []scenario.AnswerField
 	answerValues map[string]string
@@ -200,18 +204,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseWheelMsg:
 		mouse := msg.Mouse()
-		leftEdge := 0
-		if m.drawerOpen {
-			leftEdge = m.leftPaneWidth() + 2
+		overPanel := m.modalOpen && !m.modalHelp
+		if !overPanel && m.drawerOpen {
+			overPanel = mouse.X < m.leftPaneWidth()+2
 		}
-		overLeft := m.drawerOpen && mouse.X < leftEdge
 		switch mouse.Button {
 		case tea.MouseWheelUp:
-			if overLeft && m.activeTab == TabBrief {
+			if overPanel && m.activeTab == TabBrief {
 				if m.briefScroll > 0 {
 					m.briefScroll = max(0, m.briefScroll-3)
 				}
-			} else if overLeft && m.activeTab == TabExam {
+			} else if overPanel && m.activeTab == TabExam {
 				if m.examScroll > 0 {
 					m.examScroll = max(0, m.examScroll-3)
 				}
@@ -219,9 +222,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_ = m.cfg.Terminal.ScrollDelta(-3)
 			}
 		case tea.MouseWheelDown:
-			if overLeft && m.activeTab == TabBrief {
+			if overPanel && m.activeTab == TabBrief {
 				m.briefScroll += 3
-			} else if overLeft && m.activeTab == TabExam {
+			} else if overPanel && m.activeTab == TabExam {
 				m.examScroll += 3
 			} else if m.cfg.Terminal != nil {
 				_ = m.cfg.Terminal.ScrollDelta(3)
@@ -335,12 +338,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "ctrl+b":
-		return m.openTab(TabBrief, ModeNormal)
+		return m.toggleBriefView()
 	case "ctrl+a":
 		return m.openTab(TabAnswers, ModePanel)
 	case "ctrl+k":
-		m.drawerOpen = true
+		if !m.drawerOpen {
+			m.modalOpen = true
+			m.modalHelp = false
+		}
 		m.activeTab = TabChecks
+		m.mode = ModeNormal
 		m.syncTermSize()
 		return m, m.triggerCheck()
 	case "ctrl+t":
@@ -361,10 +368,54 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) openTab(tab Tab, targetMode InputMode) (tea.Model, tea.Cmd) {
-	m.drawerOpen = true
+	m.modalHelp = false
+	if !m.drawerOpen {
+		// In Zen full-width mode, float the requested tab as a z-indexed modal
+		// directly over the live terminal without resizing the PTY!
+		m.modalOpen = true
+	} else {
+		m.modalOpen = false
+	}
 	m.activeTab = tab
 	m.mode = targetMode
 	m.syncTermSize()
+	return m, nil
+}
+
+func (m Model) toggleBriefView() (tea.Model, tea.Cmd) {
+	m.modalHelp = false
+	if !m.drawerOpen {
+		// Zen mode: toggle centered floating Brief modal over the live PTY!
+		if m.modalOpen && m.activeTab == TabBrief {
+			m.modalOpen = false
+			m.statusNotice = "Floating brief closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			} else {
+				m.mode = ModeNormal
+			}
+			return m, nil
+		}
+		m.modalOpen = true
+		m.activeTab = TabBrief
+		m.mode = ModeNormal
+		m.statusNotice = "Floating brief popped out (j/k scroll · Esc close · :split to dock)"
+		return m, nil
+	}
+	if m.activeTab == TabBrief {
+		m.drawerOpen = false
+		m.modalOpen = false
+		m.syncTermSize()
+		m.statusNotice = "Zen full-width terminal (:brief floats over PTY)"
+		if m.cfg.Terminal != nil {
+			m.mode = ModeTerminal
+		} else {
+			m.mode = ModeNormal
+		}
+		return m, nil
+	}
+	m.activeTab = TabBrief
+	m.mode = ModeNormal
 	return m, nil
 }
 
@@ -408,6 +459,15 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.cmdInput = ""
 		return m, nil
 	case "i", "a", "enter", "esc":
+		if m.modalOpen {
+			m.modalOpen = false
+			m.modalHelp = false
+			m.statusNotice = "Modal closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+			return m, nil
+		}
 		if m.cfg.Terminal != nil {
 			if key == "i" || key == "a" {
 				_ = m.cfg.Terminal.ScrollBottom()
@@ -415,28 +475,46 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.mode = ModeTerminal
 		}
 		return m, nil
+	case "q":
+		if m.modalOpen {
+			m.modalOpen = false
+			m.modalHelp = false
+			m.statusNotice = "Modal closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+			return m, nil
+		}
+		return m, nil
 	case "z":
+		m.modalOpen = false
+		m.modalHelp = false
 		m.drawerOpen = !m.drawerOpen
 		m.syncTermSize()
 		if m.drawerOpen {
 			m.statusNotice = "Split drawer shown"
 		} else {
-			m.statusNotice = "Zen full-width terminal (:brief to pop out)"
+			m.statusNotice = "Zen full-width terminal (:brief floats modal over PTY)"
 		}
 		return m, nil
 	case "b":
-		return m.openTab(TabBrief, ModeNormal)
+		return m.toggleBriefView()
+	case "y":
+		return m.yankContext()
 	case "A":
 		return m.openTab(TabAnswers, ModePanel)
 	case "c":
 		return m.openTab(TabCoach, ModePanel)
 	case "K", "r":
-		m.drawerOpen = true
+		if !m.drawerOpen {
+			m.modalOpen = true
+			m.modalHelp = false
+		}
 		m.activeTab = TabChecks
 		m.syncTermSize()
 		return m, m.triggerCheck()
 	case "h":
-		if !m.drawerOpen {
+		if !m.drawerOpen && !m.modalOpen {
 			m.drawerOpen = true
 			m.syncTermSize()
 		}
@@ -445,35 +523,61 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "l":
+		m.modalOpen = false
+		m.modalHelp = false
 		if m.cfg.Terminal != nil {
 			m.mode = ModeTerminal
 		}
 		return m, nil
 
-	// Vim scrollback motions (scrolls libghostty-vt terminal history!).
+	// Vim scrollback motions (scrolls floating modal if open, else libghostty-vt history!).
 	case "k", "up":
-		if m.cfg.Terminal != nil {
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief && m.briefScroll > 0 {
+				m.briefScroll--
+			} else if m.activeTab == TabExam && m.examScroll > 0 {
+				m.examScroll--
+			}
+		} else if m.cfg.Terminal != nil {
 			_ = m.cfg.Terminal.ScrollDelta(-1)
 		} else if m.briefScroll > 0 {
 			m.briefScroll--
 		}
 		return m, nil
 	case "j", "down":
-		if m.cfg.Terminal != nil {
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll++
+			} else if m.activeTab == TabExam {
+				m.examScroll++
+			}
+		} else if m.cfg.Terminal != nil {
 			_ = m.cfg.Terminal.ScrollDelta(1)
 		} else {
 			m.briefScroll++
 		}
 		return m, nil
 	case "ctrl+u":
-		if m.cfg.Terminal != nil {
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll = max(0, m.briefScroll-half)
+			} else if m.activeTab == TabExam {
+				m.examScroll = max(0, m.examScroll-half)
+			}
+		} else if m.cfg.Terminal != nil {
 			_ = m.cfg.Terminal.ScrollDelta(-half)
 		} else {
 			m.briefScroll = max(0, m.briefScroll-half)
 		}
 		return m, nil
 	case "ctrl+d":
-		if m.cfg.Terminal != nil {
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll += half
+			} else if m.activeTab == TabExam {
+				m.examScroll += half
+			}
+		} else if m.cfg.Terminal != nil {
 			_ = m.cfg.Terminal.ScrollDelta(half)
 		} else {
 			m.briefScroll += half
@@ -536,10 +640,10 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "?":
-		if m.hasActiveExam() {
-			m.statusNotice = ":next :prev :goto <n> :flag :status :submit! :brief :answers :check :zen :q  |  </> nav  f flag"
-		} else {
-			m.statusNotice = ":brief :answers :check :coach :zen :split :top :bottom :q  |  k/j Ctrl+U/D g/G scroll"
+		m.modalOpen = !m.modalOpen || !m.modalHelp
+		m.modalHelp = m.modalOpen
+		if m.modalOpen {
+			m.statusNotice = "Help overlay shown (Esc or q to close)"
 		}
 		return m, nil
 	}
@@ -590,36 +694,42 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "brief", "b":
-		if m.drawerOpen && m.activeTab == TabBrief {
-			m.drawerOpen = false
-			m.syncTermSize()
-			m.statusNotice = "Brief tucked away (full-width terminal)"
-			if m.cfg.Terminal != nil {
-				m.mode = ModeTerminal
-			} else {
-				m.mode = ModeNormal
-			}
-			return m, nil
-		}
-		m.drawerOpen = true
-		m.activeTab = TabBrief
-		m.mode = ModeNormal
+		return m.toggleBriefView()
+
+	case "pop", "float":
+		m.drawerOpen = false
+		m.modalOpen = true
+		m.modalHelp = false
 		m.syncTermSize()
-		m.statusNotice = "Brief popped out (j/k or [/] scroll, :brief to close)"
+		m.mode = ModeNormal
+		if m.activeTab == TabAnswers || m.activeTab == TabCoach {
+			m.mode = ModePanel
+		}
+		m.statusNotice = "Floating panel over Zen terminal (Esc close · :split dock)"
 		return m, nil
+
+	case "yank", "y":
+		m.mode = ModeNormal
+		return m.yankContext()
 
 	case "answers", "answer", "ans", "a":
 		return m.openTab(TabAnswers, ModePanel)
 
 	case "check", "checks", "k":
-		m.drawerOpen = true
+		m.modalHelp = false
+		if !m.drawerOpen {
+			m.modalOpen = true
+		}
 		m.activeTab = TabChecks
 		m.mode = ModeNormal
 		m.syncTermSize()
 		return m, m.triggerCheck()
 
 	case "coach", "tutor", "c":
-		m.drawerOpen = true
+		m.modalHelp = false
+		if !m.drawerOpen {
+			m.modalOpen = true
+		}
 		m.activeTab = TabCoach
 		m.mode = ModePanel
 		m.syncTermSize()
@@ -630,20 +740,24 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 
 	case "zen", "hide", "close":
 		m.drawerOpen = false
+		m.modalOpen = false
+		m.modalHelp = false
 		m.syncTermSize()
 		if m.cfg.Terminal != nil {
 			m.mode = ModeTerminal
 		} else {
 			m.mode = ModeNormal
 		}
-		m.statusNotice = "Full-width terminal (:brief / :split to restore drawer)"
+		m.statusNotice = "Zen full-width terminal (:brief floats modal · :split docks drawer)"
 		return m, nil
 
-	case "split", "open", "show":
+	case "split", "open", "show", "dock":
 		m.drawerOpen = true
+		m.modalOpen = false
+		m.modalHelp = false
 		m.syncTermSize()
 		m.mode = ModeNormal
-		m.statusNotice = "Split drawer shown"
+		m.statusNotice = "Split drawer docked"
 		return m, nil
 
 	case "top":
@@ -729,11 +843,9 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 
 	case "help", "h":
 		m.mode = ModeNormal
-		if m.hasActiveExam() {
-			m.statusNotice = "Commands: :next :prev :goto <n> :flag [n] :status :submit! :brief :answers :check :zen :top :bottom :q"
-		} else {
-			m.statusNotice = "Commands: :brief :answers :check :coach [q] :zen :split :top :bottom :q"
-		}
+		m.modalOpen = true
+		m.modalHelp = true
+		m.statusNotice = "Help overlay shown (Esc or q to close)"
 		return m, nil
 
 	default:
@@ -741,6 +853,48 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 		m.statusNotice = fmt.Sprintf("Unknown command :%s (try :help)", verb)
 		return m, nil
 	}
+}
+
+// yankContext copies the most relevant path or output to the OS clipboard via
+// Bubble Tea v2.3 native OSC 52 SetClipboard.
+func (m Model) yankContext() (tea.Model, tea.Cmd) {
+	var text, label string
+	switch {
+	case m.activeTab == TabCoach && len(m.coachHistory) > 0:
+		text = m.coachHistory[len(m.coachHistory)-1]
+		label = "latest coach message"
+	case m.activeTab == TabChecks && m.checkSummary != nil:
+		var lines []string
+		for _, c := range m.checkSummary.Checks {
+			mark := "FAIL"
+			if c.Passed {
+				mark = "PASS"
+			}
+			lines = append(lines, fmt.Sprintf("[%s] %s %s", mark, c.Name, c.Message))
+		}
+		text = strings.Join(lines, "\n")
+		label = "check results"
+	case m.cfg.Context != nil && len(m.cfg.Context.WorkspaceFiles) > 0:
+		chosen := m.cfg.Context.WorkspaceFiles[0]
+		for _, f := range m.cfg.Context.WorkspaceFiles {
+			low := strings.ToLower(f)
+			if strings.HasSuffix(low, ".pcap") || strings.HasSuffix(low, ".pcapng") || strings.HasSuffix(low, ".rw") {
+				chosen = f
+				break
+			}
+		}
+		text = chosen
+		label = chosen
+	default:
+		text = m.cfg.WorkDir
+		label = m.cfg.WorkDir
+	}
+	if strings.TrimSpace(text) == "" {
+		m.statusNotice = "Nothing to yank"
+		return m, nil
+	}
+	m.statusNotice = "Yanked (OSC 52): " + trimRunes(label, 42)
+	return m, tea.SetClipboard(text)
 }
 
 func (m Model) hasActiveExam() bool {
@@ -1099,14 +1253,122 @@ func (m Model) View() tea.View {
 	footer := m.renderFooter(w)
 	content := header + "\n" + body + "\n" + footer
 
+	// Lip Gloss v2.1 Compositor: float a centered z-indexed modal directly over
+	// the live terminal without resizing or reflowing the embedded PTY!
+	if m.modalOpen {
+		modalW := min(max(56, (w*68)/100), w-6)
+		modalH := min(max(14, (h*72)/100), h-6)
+		var modalInner string
+		modalTitle := "Floating Panel"
+		if m.modalHelp {
+			modalTitle = "gymctl cockpit — Vim & Exam Commands (Esc/q to close)"
+			modalInner = m.renderHelpModal()
+		} else {
+			modalTitle = "Floating Drawer — Esc close · :split dock"
+			modalInner = m.renderLeftPanel(modalW-6, modalH-4)
+		}
+		modalHeader := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(modalTitle) + "\n"
+		modalBox := lipgloss.NewStyle().
+			Border(lipgloss.DoubleBorder()).
+			BorderForeground(lipgloss.Color("212")).
+			Background(lipgloss.Color("235")).
+			Width(modalW).
+			Height(modalH).
+			Padding(0, 1).
+			Render(modalHeader + modalInner)
+
+		mx := max(1, (w-modalW)/2)
+		my := max(1, (h-modalH)/2)
+		comp := lipgloss.NewCompositor(
+			lipgloss.NewLayer(content).ID("base").Z(0),
+			lipgloss.NewLayer(modalBox).ID("modal").X(mx).Y(my).Z(10),
+		)
+		content = comp.Render()
+	}
+
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
-	v.WindowTitle = "gymctl cockpit"
+	title := "gymctl cockpit"
 	if m.cfg.Exercise != nil {
-		v.WindowTitle = "gymctl cockpit: " + m.cfg.Exercise.Metadata.Name
+		title = "gymctl cockpit: " + m.cfg.Exercise.Metadata.Name
 	}
+	v.WindowTitle = title
+
+	// Bubble Tea v2.3 native terminal progress bar (OSC 9;4) & program status (OSC 7501).
+	v.ProgressBar = m.buildProgressBar()
+	v.ProgramStatus = m.buildProgramStatus(title)
 	return v
+}
+
+func (m Model) buildProgressBar() *tea.ProgressBar {
+	if m.checkRunning || m.coachRunning || m.examSubmitting || m.examSwitching {
+		return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+	}
+	targetSec := m.effectiveTargetSec()
+	if targetSec <= 0 {
+		return nil
+	}
+	elapsedSec := m.currentQuestionElapsedSec()
+	pct := int((elapsedSec * 100) / targetSec)
+	if pct < 1 {
+		pct = 1
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	switch {
+	case elapsedSec > targetSec:
+		return tea.NewProgressBar(tea.ProgressBarError, 100)
+	case pct >= 75:
+		return tea.NewProgressBar(tea.ProgressBarWarning, pct)
+	default:
+		return tea.NewProgressBar(tea.ProgressBarDefault, pct)
+	}
+}
+
+func (m Model) buildProgramStatus(title string) *tea.ProgramStatus {
+	switch {
+	case m.checkRunning:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Running checks"}
+	case m.coachRunning:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Socratic coach thinking"}
+	case m.examSubmitting:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Grading exam"}
+	case m.checkSummary != nil && m.checkSummary.AllPassed:
+		return &tea.ProgramStatus{State: tea.ProgramStateDone, App: "gymctl", Title: title, Message: "All checks passed"}
+	default:
+		return &tea.ProgramStatus{State: tea.ProgramStateIdle, App: "gymctl", Title: title}
+	}
+}
+
+func (m Model) renderHelpModal() string {
+	lines := []string{
+		"",
+		"  Modes:",
+		"    Ctrl+\\ / Ctrl+Space   Toggle [TERMINAL] <-> [NORMAL]",
+		"    i / a / Enter / Esc   Return to [TERMINAL] (or close floating modal)",
+		"    :                     Open Vim [COMMAND] bar",
+		"",
+		"  Layout & Pop-Out Modals:",
+		"    z / :zen              Full-width Zen terminal (no side drawer)",
+		"    b / :brief / Ctrl+B   Toggle Brief (floats as modal in Zen mode!)",
+		"    :pop                  Float active tab over full-width terminal",
+		"    :split                Dock side-by-side split drawer",
+		"    y / :yank             Copy artifact path / coach / check output (OSC 52)",
+		"",
+		"  Scrollback (libghostty-vt):",
+		"    k/j · Ctrl+U/D · g/G  Line / half-page / top / bottom in Normal mode",
+		"    Mouse Wheel / Shift+PgUp/Dn  Scroll directly inside Terminal mode",
+		"",
+		"  Exam Navigation (active exam session):",
+		"    :next / :prev / </>   Hot-swap next / previous question workspace",
+		"    :goto <n>             Jump to question N (1-based)",
+		"    :flag [n] / f         Toggle ★ review flag",
+		"    :status / e           Open Exam navigator & scorecard tab",
+		"    :submit -> :submit!   Grade all questions & unlock coach",
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderHeader(width int) string {

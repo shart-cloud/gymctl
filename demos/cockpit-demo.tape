@@ -32,23 +32,19 @@ Enter
 Sleep 1.2s
 Screenshot demos/out/cockpit-demo.png
 
-# Enter Vim Normal mode (Ctrl+b), toggle Zen full-width terminal, then pop Brief back out
+# Toggle into Zen full-width terminal (Ctrl+b hides Brief), then pop floating Brief modal (Ctrl+b again)!
 Ctrl+b
-Sleep 500ms
-Type ":zen"
-Enter
-Sleep 1.0s
+Sleep 900ms
 
 Ctrl+b
+Sleep 1.2s
+Screenshot demos/out/cockpit-modal.png
+
+# Yank artifact path via OSC 52, then dismiss modal and quit
+Type "y"
+Sleep 800ms
+Escape
 Sleep 400ms
-Type ":brief"
-Enter
-Sleep 1.0s
-
-# Open Answers panel via :answers
-Type ":answers"
-Enter
-Sleep 1.0s
 
 # Quit cleanly
 Ctrl+q

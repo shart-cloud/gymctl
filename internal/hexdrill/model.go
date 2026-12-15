@@ -201,6 +201,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.statusNotice = "Blind Exam Mode (Byte Inspector hidden)"
 		}
+	case "y":
+		return m.yankHexSelection(false)
+	case "Y":
+		return m.yankHexSelection(true)
 	case "f", "tab":
 		if len(m.challenge.Fields) == 0 {
 			m.statusNotice = "No field-extraction questions for this frame"
@@ -374,7 +378,85 @@ func (m Model) View() tea.View {
 	v := tea.NewView(header + "\n" + body + "\n" + footer)
 	v.AltScreen = true
 	v.WindowTitle = "gymctl hex — " + m.challenge.Title
+
+	// Bubble Tea v2.3 native terminal progress bar (OSC 9;4) & program status (OSC 7501).
+	totalSeams := len(m.challenge.TrueSeams)
+	if m.graded {
+		if m.lastGrade.Passed {
+			v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, 100)
+			v.ProgramStatus = &tea.ProgramStatus{State: tea.ProgramStateDone, App: "gymctl-hex", Title: m.challenge.Title, Message: "All seams exact"}
+		} else {
+			pct := 10
+			if totalSeams > 0 {
+				pct = max(10, (len(m.lastGrade.Matched)*100)/totalSeams)
+			}
+			v.ProgressBar = tea.NewProgressBar(tea.ProgressBarError, pct)
+			v.ProgramStatus = &tea.ProgramStatus{State: tea.ProgramStateIdle, App: "gymctl-hex", Title: m.challenge.Title, Message: "Seam diff"}
+		}
+	} else if totalSeams > 0 {
+		pct := min(100, (len(m.placedSeams)*100)/totalSeams)
+		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, pct)
+		v.ProgramStatus = &tea.ProgramStatus{State: tea.ProgramStateIdle, App: "gymctl-hex", Title: m.challenge.Title}
+	}
 	return v
+}
+
+func (m Model) yankHexSelection(asFilter bool) (tea.Model, tea.Cmd) {
+	if asFilter {
+		filter := layerTsharkFilter(m.layerAt(m.cursor))
+		m.statusNotice = "Yanked tshark filter (OSC 52): " + filter
+		return m, tea.SetClipboard(filter)
+	}
+	if m.graded {
+		if l := m.layerAt(m.cursor); l != nil && l.End <= len(m.challenge.Raw) {
+			var parts []string
+			for _, b := range m.challenge.Raw[l.Start:l.End] {
+				parts = append(parts, fmt.Sprintf("%02x", b))
+			}
+			hexStr := strings.Join(parts, " ")
+			m.statusNotice = fmt.Sprintf("Yanked %s hex (%dB) to clipboard (OSC 52)", l.Short, l.End-l.Start)
+			return m, tea.SetClipboard(hexStr)
+		}
+	}
+	if m.cursor >= 0 && m.cursor < len(m.challenge.Raw) {
+		clip := fmt.Sprintf("0x%02X", m.cursor)
+		m.statusNotice = fmt.Sprintf("Yanked offset %s (dec %d) to clipboard (OSC 52)", clip, m.cursor)
+		return m, tea.SetClipboard(clip)
+	}
+	return m, nil
+}
+
+func layerTsharkFilter(l *Layer) string {
+	if l == nil {
+		return "frame"
+	}
+	switch l.Short {
+	case "ETH":
+		return "eth"
+	case "VLAN":
+		return "vlan"
+	case "IPv4":
+		if strings.Contains(l.Name, "options") {
+			return "ip.hdr_len > 20"
+		}
+		return "ip"
+	case "IPv6":
+		return "ipv6"
+	case "EXT":
+		return "ipv6.nxt == 0 || ipv6.nxt == 43 || ipv6.nxt == 60"
+	case "FRAG6":
+		return "ipv6.fraghdr"
+	case "TCP":
+		return "tcp"
+	case "UDP":
+		return "udp"
+	case "ICMP":
+		return "icmp"
+	case "ICMP6":
+		return "icmpv6"
+	default:
+		return "data"
+	}
 }
 
 func (m Model) renderHeader(width int) string {
@@ -605,7 +687,7 @@ func (m Model) renderSidePanel(innerW, innerH int) string {
 
 func (m Model) renderFooter(width int) string {
 	badge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" [SEAMS] ")
-	help := "hjkl/wb move · s/Space mark seam · c grade · f fields · H hint · B blind · n next · q quit"
+	help := "hjkl/wb move · s mark · c grade · f fields · y/Y yank · H hint · B blind · n next · q quit"
 	if m.mode == ModeFields {
 		badge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Render(" [FIELDS] ")
 		help = "Type answer · Enter grade · ? highlight bytes · Up/Down switch · Esc seams"
