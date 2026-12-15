@@ -1,9 +1,11 @@
 package progress
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 )
@@ -52,7 +54,66 @@ type AttemptRecord struct {
 	ColdSolve       bool   `yaml:"coldSolve" json:"coldSolve"`
 }
 
+// IsSQLitePath reports whether path selects the opt-in SQLite learner state
+// backend (explicit *.db file path). All other paths preserve YAML behavior.
+func IsSQLitePath(path string) bool {
+	return strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".db")
+}
+
 func Load(path string) (*File, error) {
+	if IsSQLitePath(path) {
+		return loadSQLite(path)
+	}
+	return loadYAML(path)
+}
+
+func Save(path string, file *File) error {
+	if file == nil {
+		return fmt.Errorf("save progress: nil progress file")
+	}
+	if IsSQLitePath(path) {
+		return saveSQLite(path, file)
+	}
+	return saveYAML(path, file)
+}
+
+func loadSQLite(path string) (*File, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return &File{Version: CurrentVersion, Exercises: map[string]ExerciseStatus{}}, nil
+		}
+		return nil, fmt.Errorf("stat progress db: %w", err)
+	}
+
+	store, err := OpenSQLite(path)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, loadErr := store.LoadSnapshot(context.Background())
+	closeErr := store.Close()
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return snapshot, nil
+}
+
+func saveSQLite(path string, file *File) error {
+	store, err := OpenSQLite(path)
+	if err != nil {
+		return err
+	}
+	saveErr := store.SaveSnapshot(context.Background(), file)
+	closeErr := store.Close()
+	if saveErr != nil {
+		return saveErr
+	}
+	return closeErr
+}
+
+func loadYAML(path string) (*File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -75,7 +136,7 @@ func Load(path string) (*File, error) {
 	return &file, nil
 }
 
-func Save(path string, file *File) error {
+func saveYAML(path string, file *File) error {
 	if file.Version < CurrentVersion {
 		file.Version = CurrentVersion
 	}
