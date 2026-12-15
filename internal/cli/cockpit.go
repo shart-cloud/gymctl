@@ -59,7 +59,7 @@ func (c *cockpitController) current() (*scenario.Exercise, string, *internalexam
 	return c.exercise, c.workDir, c.session
 }
 
-func startCockpitTerminal(ctx context.Context, ex *scenario.Exercise, workDir string, cols, rows uint16) (termemu.Terminal, error) {
+func startCockpitTerminal(ctx context.Context, ex *scenario.Exercise, workDir string, cols, rows uint16, onEvent func(termemu.Event)) (termemu.Terminal, error) {
 	if !termemu.Available() {
 		return nil, nil
 	}
@@ -70,15 +70,17 @@ func startCockpitTerminal(ctx context.Context, ex *scenario.Exercise, workDir st
 		rows = 24
 	}
 	envMap, _, _ := collectExerciseEnv(ctx, ex)
-	envSlice := make([]string, 0, len(envMap))
+	envMap["GYMCTL_COCKPIT"] = "1"
+	envSlice := make([]string, 0, len(envMap)+1)
 	for k, v := range envMap {
 		envSlice = append(envSlice, k+"="+v)
 	}
 	return termemu.Start(termemu.Options{
-		Cols: cols,
-		Rows: rows,
-		Env:  envSlice,
-		Dir:  workDir,
+		Cols:    cols,
+		Rows:    rows,
+		Env:     envSlice,
+		Dir:     workDir,
+		OnEvent: onEvent,
 	})
 }
 
@@ -179,7 +181,13 @@ func newCockpitCmd() *cobra.Command {
 				return err
 			}
 
-			term, err := startCockpitTerminal(ctx, ex, workDir, 80, 24)
+			var program *tea.Program
+			sendVT := func(ev termemu.Event) {
+				if program != nil {
+					program.Send(cockpit.VTEventMsg{Event: ev})
+				}
+			}
+			term, err := startCockpitTerminal(ctx, ex, workDir, 80, 24, sendVT)
 			if err != nil {
 				return fmt.Errorf("start embedded terminal: %w", err)
 			}
@@ -205,7 +213,6 @@ func newCockpitCmd() *cobra.Command {
 			cfgFile, _ := config.Load(gymDir)
 			exePath, _ := os.Executable()
 
-			var program *tea.Program
 			m := cockpit.NewModel(cockpit.Config{
 				Exercise:      ex,
 				Context:       exCtx,
@@ -345,7 +352,7 @@ func newCockpitCmd() *cobra.Command {
 					if err != nil {
 						return nil, err
 					}
-					nextTerm, err := startCockpitTerminal(swCtx, nextEntry.Exercise, nextWorkDir, cols, rows)
+					nextTerm, err := startCockpitTerminal(swCtx, nextEntry.Exercise, nextWorkDir, cols, rows, sendVT)
 					if err != nil {
 						return nil, fmt.Errorf("restart embedded terminal: %w", err)
 					}

@@ -9,6 +9,31 @@ type Options struct {
 	Env     []string
 	Dir     string
 	OnDirty func()
+	OnEvent func(Event)
+}
+
+// EventKind identifies a terminal effect reported by the running program.
+type EventKind string
+
+const (
+	EventBell         EventKind = "bell"
+	EventNotification EventKind = "notification"
+	EventProgress     EventKind = "progress"
+	EventCommandEnd   EventKind = "command_end"
+)
+
+// Event is a structured terminal effect emitted by the embedded VT (BEL,
+// desktop notifications, OSC 9;4 progress reports, or semantic prompt command
+// completion). The cockpit hooks these to animate its chrome around the PTY.
+type Event struct {
+	Kind          EventKind `json:"kind"`
+	Title         string    `json:"title,omitempty"`
+	Body          string    `json:"body,omitempty"`
+	ProgressState string    `json:"progressState,omitempty"` // remove, set, error, indeterminate, pause
+	Progress      int       `json:"progress,omitempty"`      // -1..100
+	Command       string    `json:"command,omitempty"`
+	ExitCode      int       `json:"exitCode,omitempty"`
+	HasExitCode   bool      `json:"hasExitCode,omitempty"`
 }
 
 // Snapshot is the ANSI-stripped screen/scrollback payload exposed over the

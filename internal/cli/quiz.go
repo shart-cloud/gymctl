@@ -16,6 +16,7 @@ import (
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
+	"gymctl/internal/ttyfx"
 )
 
 type quizOptions struct {
@@ -166,6 +167,8 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 		var passed bool
 		var score int
 		var feedback string
+		var fxLabel, fxDetail string
+		fxFlashed := false
 
 		switch q.Type {
 		case questions.TypeMCQ, questions.TypeShortAnswer:
@@ -173,9 +176,18 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 			passed, detail = questions.GradeDeterministic(q, ans)
 			if passed {
 				score = 100
-				ColorSuccess.Fprintln(out, "✓ Correct")
+				fxLabel = "CORRECT"
 			} else {
 				score = 0
+				fxLabel = "NOT QUITE"
+				fxDetail = detail
+			}
+			if ttyfx.Enabled(out) {
+				ttyfx.FlashLine(out, passed, fxLabel, fxDetail)
+				fxFlashed = true
+			} else if passed {
+				ColorSuccess.Fprintln(out, "✓ Correct")
+			} else {
 				ColorError.Fprintf(out, "✗ Incorrect (%s)\n", detail)
 			}
 			if q.Explanation != "" {
@@ -186,6 +198,7 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 		default:
 			if ans == "" {
 				ColorWarning.Fprintln(out, "◌ Skipped.")
+				fxLabel, fxDetail = "SKIPPED", "no answer submitted"
 			} else if resolvedAgent != nil {
 				sysPrompt, userPrompt := agent.BuildVivaGradePrompts(q, ans)
 				fmt.Fprintln(out)
@@ -218,6 +231,13 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 					score = 100
 				}
 			}
+			if passed {
+				fxLabel = "VIVA PASS"
+				fxDetail = fmt.Sprintf("%d/100", score)
+			} else {
+				fxLabel = "VIVA NEEDS WORK"
+				fxDetail = "review the rubric and try again"
+			}
 		}
 
 		if passed {
@@ -245,6 +265,12 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 			Tags:      q.Tags,
 			Note:      q.ID,
 		})
+		if ttyfx.Enabled(out) {
+			if !fxFlashed {
+				ttyfx.FlashLine(out, passed, fxLabel, fxDetail)
+			}
+			ttyfx.EmitHook(out, passed, "gymctl quiz", fmt.Sprintf("%s · %s", fxLabel, q.ID))
+		}
 		fmt.Fprintln(out)
 
 		if readErr != nil {
