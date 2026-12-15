@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-15)
 
 gymctl 2.0 makes practice personal: one dashboard, saved sessions, your own
 profiles, coaches and exercises, and a learner history that remembers how you
