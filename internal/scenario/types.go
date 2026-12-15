@@ -221,11 +221,44 @@ type NodeExecSpec struct {
 }
 
 // GeneratorSpec configures just-in-time procedural artifact generation.
+// It supports either an external command ("command" mode) or an offline
+// declarative seeded variation spec ("declarative" mode via Variants).
 type GeneratorSpec struct {
-	Command        []string `yaml:"command"`
-	AnswerKey      string   `yaml:"answerKey,omitempty"`
-	FallbackStatic *bool    `yaml:"fallbackStatic,omitempty"`
-	Timeout        string   `yaml:"timeout,omitempty"`
+	Mode           string       `yaml:"mode,omitempty"`
+	Command        []string     `yaml:"command,omitempty"`
+	AnswerKey      string       `yaml:"answerKey,omitempty"`
+	FallbackStatic *bool        `yaml:"fallbackStatic,omitempty"`
+	Timeout        string       `yaml:"timeout,omitempty"`
+	Variants       *VariantSpec `yaml:"variants,omitempty"`
+}
+
+// VariantSpec defines offline declarative seeded variations for local exercises.
+type VariantSpec struct {
+	Choices   []VariantChoice   `yaml:"choices"`
+	Artifacts []VariantArtifact `yaml:"artifacts"`
+	AnswerKey map[string]any    `yaml:"answerKey,omitempty"`
+}
+
+// VariantChoice defines one seeded author-defined parameter choice.
+type VariantChoice struct {
+	Name   string           `yaml:"name"`
+	Values []any            `yaml:"values,omitempty"`
+	Range  *VariantIntRange `yaml:"range,omitempty"`
+	Count  *int             `yaml:"count,omitempty"`
+}
+
+// VariantIntRange defines an inclusive stepped integer range [Min, Max].
+type VariantIntRange struct {
+	Min  int64  `yaml:"min"`
+	Max  int64  `yaml:"max"`
+	Step *int64 `yaml:"step,omitempty"`
+}
+
+// VariantArtifact defines a templated learner artifact written to workspace artifacts/.
+type VariantArtifact struct {
+	Path         string `yaml:"path"`
+	Template     string `yaml:"template,omitempty"`
+	TemplateFile string `yaml:"templateFile,omitempty"`
 }
 
 // AnswerSpec declares structured student answers graded declaratively against

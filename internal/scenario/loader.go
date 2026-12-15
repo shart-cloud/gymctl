@@ -42,6 +42,13 @@ func ValidateExerciseYAML(data []byte) error {
 	}
 
 	if result.Valid() {
+		var exercise Exercise
+		if err := yaml.Unmarshal(data, &exercise); err != nil {
+			return fmt.Errorf("parse exercise yaml: %w", err)
+		}
+		if err := ValidateGeneratorSpec(exercise.Spec.Generator, exercise.Spec.Environment.Type); err != nil {
+			return fmt.Errorf("exercise generator validation failed: %w", err)
+		}
 		return nil
 	}
 

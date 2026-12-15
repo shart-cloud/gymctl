@@ -13,8 +13,22 @@ const Filename = "config.yaml"
 
 // File represents user preferences stored at ~/.gym/config.yaml.
 type File struct {
-	Version int         `yaml:"version" json:"version"`
-	Agent   AgentConfig `yaml:"agent" json:"agent"`
+	Version  int            `yaml:"version" json:"version"`
+	Agent    AgentConfig    `yaml:"agent" json:"agent"`
+	Practice PracticeConfig `yaml:"practice,omitempty" json:"practice,omitempty"`
+	// Profile selects ~/.gym/profiles/<name>.yaml (`gymctl profile use`).
+	Profile string `yaml:"profile,omitempty" json:"profile,omitempty"`
+	// Coach selects ~/.gym/agents/<name>.yaml (`gymctl agent use`).
+	Coach string `yaml:"coach,omitempty" json:"coach,omitempty"`
+	// LearnerState is the learner history file: YAML, or SQLite when it ends
+	// in .db. Empty means ~/.gym/progress.yaml. --progress-file overrides it.
+	LearnerState string `yaml:"learnerState,omitempty" json:"learnerState,omitempty"`
+}
+
+type PracticeConfig struct {
+	Target  string `yaml:"target,omitempty" json:"target,omitempty"`
+	Minutes int    `yaml:"minutes,omitempty" json:"minutes,omitempty"`
+	Cockpit bool   `yaml:"cockpit,omitempty" json:"cockpit,omitempty"`
 }
 
 // AgentConfig configures which AI backend powers `gymctl coach` and `gymctl quiz`.

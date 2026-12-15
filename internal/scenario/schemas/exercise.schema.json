@@ -174,8 +174,11 @@
         },
         "generator": {
           "type": "object",
-          "required": ["command"],
           "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["command", "declarative"]
+            },
             "command": {
               "type": "array",
               "minItems": 1,
@@ -183,8 +186,77 @@
             },
             "answerKey": {"type": "string"},
             "fallbackStatic": {"type": "boolean"},
-            "timeout": {"type": "string"}
+            "timeout": {"type": "string"},
+            "variants": {
+              "type": "object",
+              "required": ["choices", "artifacts"],
+              "properties": {
+                "choices": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                      },
+                      "values": {
+                        "type": "array",
+                        "minItems": 1
+                      },
+                      "range": {
+                        "type": "object",
+                        "required": ["min", "max"],
+                        "properties": {
+                          "min": {"type": "integer"},
+                          "max": {"type": "integer"},
+                          "step": {"type": "integer", "minimum": 1}
+                        },
+                        "additionalProperties": false
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "oneOf": [
+                      {"required": ["values"], "not": {"required": ["range"]}},
+                      {"required": ["range"], "not": {"required": ["values"]}}
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "artifacts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                      "path": {"type": "string", "minLength": 1},
+                      "template": {"type": "string", "minLength": 1},
+                      "templateFile": {"type": "string", "minLength": 1}
+                    },
+                    "oneOf": [
+                      {"required": ["template"], "not": {"required": ["templateFile"]}},
+                      {"required": ["templateFile"], "not": {"required": ["template"]}}
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "answerKey": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false
+            }
           },
+          "oneOf": [
+            {"required": ["command"], "not": {"required": ["variants"]}},
+            {"required": ["variants"], "not": {"required": ["command"]}}
+          ],
           "additionalProperties": true
         },
         "answers": {
