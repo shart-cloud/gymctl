@@ -21,6 +21,9 @@ const (
 type ProgressOptions struct {
 	Activity    string
 	RecentLimit int
+	// LearnerState is the learner history path. A *.db path means runs are
+	// read from that SQLite database; anything else reads arcade.yaml.
+	LearnerState string
 }
 
 // Accuracy reports exact hit/attempt counts and a rounded percentage.
@@ -137,10 +140,10 @@ type ProgressReport struct {
 	Notes                 []string          `json:"notes,omitempty"`
 }
 
-// LoadProgress reads offline arcade state from gymDir without creating or
-// modifying any files.
+// LoadProgress reads offline arcade state without creating or modifying any
+// files or databases.
 func LoadProgress(gymDir string, opts ProgressOptions) (*ProgressReport, error) {
-	arcadeFile, err := Load(gymDir)
+	arcadeFile, err := LoadRuns(gymDir, opts.LearnerState)
 	if err != nil {
 		return nil, err
 	}

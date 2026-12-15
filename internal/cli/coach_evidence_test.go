@@ -93,7 +93,7 @@ func TestLoadCoachEvidenceLeavesSQLiteUntouched(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	for _, stmt := range []string{`DROP TABLE import_audit_log`, `DELETE FROM schema_migrations WHERE version = 2`} {
+	for _, stmt := range []string{`DROP TABLE arcade_runs`, `DROP TABLE import_audit_log`, `DELETE FROM schema_migrations WHERE version >= 2`} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("downgrade learner db: %v", err)
 		}

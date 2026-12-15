@@ -259,15 +259,7 @@ func RecordRun(gymDir string, run RunRecord) error {
 			}
 		}
 	}
-	if canon, ok := NormalizeActivity(run.Activity); ok {
-		run.Activity = canon
-	} else if strings.TrimSpace(run.Activity) == "" {
-		run.Activity = ActivitySeamSweep
-	}
-	if strings.TrimSpace(run.CompletedAt) == "" {
-		run.CompletedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	f.Runs = append(f.Runs, run)
+	f.Runs = append(f.Runs, normalizeRun(run))
 	return Save(gymDir, f)
 }
 

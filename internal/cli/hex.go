@@ -33,8 +33,8 @@ It is Tetris × Minesweeper × byte-level protocol surgery:
     expired breach timers cost HULL. At 0 HULL the run ends.
   • f opens the Field Atlas listing every decoded field (offset, bytes, value,
     tshark filter, explanation). v opens the Field Quiz to decode values by hand.
-  • Runs are saved durably to ~/.gym/arcade.yaml (view with ` + "`gymctl arcade progress`" + `)
-    and feed ~/.gym/telemetry.yaml for adaptive topic focus without affecting
+  • Runs are saved with your learner history: ~/.gym/arcade.yaml, or your SQLite
+    learner database (view with ` + "`gymctl arcade progress`" + `), and feed ~/.gym/telemetry.yaml for adaptive topic focus without affecting
     exercise passes or exam readiness.
 
 Generates randomized Ethernet / 802.1Q / QinQ / IPv4 (options + fragmentation)

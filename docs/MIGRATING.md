@@ -19,7 +19,7 @@ gymctl                  # open the dashboard
 | A missing catalog asked to "download" and then printed a `git clone` line | It explains where gymctl looks and suggests `gymctl setup --pack` |
 | `practice` with no target used the first catalog track | It uses the track of your current exercise, then the first catalog track |
 | `coach` read its settings once, at launch | It re-reads your profile and coach before each question. A strict exam started mid-session blocks the next question. |
-| `gymctl hex` kept only a best score in `~/.gym/hex_best` | Each run is also saved to `~/.gym/arcade.yaml`. `hex_best` is still read and updated. |
+| `gymctl hex` kept only a best score in `~/.gym/hex_best` | Each run is also saved: to `~/.gym/arcade.yaml`, or to your SQLite learner database if you use one. `hex_best` is still read and updated. |
 
 ## Your data
 
@@ -32,7 +32,7 @@ gymctl                  # open the dashboard
 | `~/.gym/hex_best` | Still read and updated. |
 | `~/.gym/profiles/`, `~/.gym/agents/` | New, created only when you add a profile or coach. |
 | `~/.gym/practice/` | New: saved practice sessions and their history. |
-| `~/.gym/arcade.yaml` | New: arcade runs. |
+| `~/.gym/arcade.yaml` | New: arcade runs with YAML history. With SQLite they go to the database, and this file is kept as a backup. |
 | `~/.gym/progress.db` | New, created only by `gymctl setup --sqlite`. |
 
 Viewing commands such as `home`, `review`, `next`, `progress` and

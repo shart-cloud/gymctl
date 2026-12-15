@@ -67,9 +67,11 @@ func newArcadeCmd() *cobra.Command {
 		Long: `Launch offline hex-packet training activities built on SEAMSWEEP, or inspect
 your local arcade personal bests, accuracy, and recent practice.
 
-Arcade runs are tracked durably in ~/.gym/arcade.yaml (and feed adaptive topic
-telemetry) while staying strictly separate from exercise passes and exam
-readiness. No exercise catalog is required.
+Arcade runs are saved where your learner history is kept: ~/.gym/arcade.yaml
+with YAML history, or the arcade_runs table of your SQLite learner database
+(see gymctl setup --sqlite). They feed adaptive topic telemetry while staying
+strictly separate from exercise passes and exam readiness. No exercise catalog
+is required.
 
 Activities:
   gymctl arcade              Launch SEAMSWEEP seam-carving & layer-stack survival
@@ -191,9 +193,14 @@ func newArcadeProgressCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			learnerState, err := resolveProgressFile()
+			if err != nil {
+				return err
+			}
 			report, err := arcade.LoadProgress(gymDir, arcade.ProgressOptions{
-				Activity:    opts.activity,
-				RecentLimit: opts.limit,
+				Activity:     opts.activity,
+				RecentLimit:  opts.limit,
+				LearnerState: learnerState,
 			})
 			if err != nil {
 				return err
@@ -239,6 +246,10 @@ func runHexActivity(cmd *cobra.Command, opts hexLaunchOptions, entrypoint string
 	if err := checkStrictExamForArcade(gymDir); err != nil {
 		return err
 	}
+	learnerState, err := resolveProgressFile()
+	if err != nil {
+		return err
+	}
 
 	var frames [][]byte
 	if strings.TrimSpace(opts.pcapPath) != "" {
@@ -257,7 +268,7 @@ func runHexActivity(cmd *cobra.Command, opts hexLaunchOptions, entrypoint string
 		activity = arcade.ActivitySeamSweep
 	}
 	adaptiveTags := hexAdaptiveTags(opts.track)
-	best := loadBestScoreForActivity(gymDir, activity)
+	best := loadBestScoreForActivity(gymDir, learnerState, activity)
 
 	var lastSummary *hexdrill.RunSummary
 	var savedRun bool
@@ -346,7 +357,7 @@ func runHexActivity(cmd *cobra.Command, opts hexLaunchOptions, entrypoint string
 				return
 			}
 
-			if err := arcade.RecordRun(gymDir, rec); err != nil {
+			if err := arcade.RecordRunIn(gymDir, learnerState, rec); err != nil {
 				recordErr = err
 				return
 			}
@@ -401,14 +412,14 @@ func runHexActivity(cmd *cobra.Command, opts hexLaunchOptions, entrypoint string
 		fmt.Fprintf(out, "%s run over (%s): score=%d packets=%d best_combo=%d hull=%d/%d damage=%d\n",
 			label, lastSummary.Reason, lastSummary.Score, lastSummary.PacketsCleared, lastSummary.BestCombo, lastSummary.Hull, lastSummary.MaxHull, lastSummary.DamageTaken)
 		if savedRun {
-			fmt.Fprintf(out, "Arcade progress saved to ~/.gym/arcade.yaml — next: gymctl arcade progress · gymctl telemetry %s\n", opts.track)
+			fmt.Fprintf(out, "Arcade progress saved to %s — next: gymctl arcade progress · gymctl telemetry %s\n", arcade.Location(learnerState), opts.track)
 		}
 	}
 	return nil
 }
 
-func loadBestScoreForActivity(gymDir, activity string) int {
-	report, err := arcade.LoadProgress(gymDir, arcade.ProgressOptions{Activity: activity, RecentLimit: 1})
+func loadBestScoreForActivity(gymDir, learnerState, activity string) int {
+	report, err := arcade.LoadProgress(gymDir, arcade.ProgressOptions{Activity: activity, RecentLimit: 1, LearnerState: learnerState})
 	if err == nil && report != nil && report.Bests.BestScore > 0 {
 		return report.Bests.BestScore
 	}

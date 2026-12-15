@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gymctl/internal/agent"
+	"gymctl/internal/arcade"
 	"gymctl/internal/config"
 	"gymctl/internal/progress"
 )
@@ -206,6 +207,9 @@ func TestSetupSQLiteImportsYAMLAndSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(yamlPath)
+	if err := arcade.RecordRun(h.gymDir, arcade.RunRecord{ID: "run-1", Score: 700, PacketsCleared: 1, CompletedAt: "2026-12-01T09:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := h.run(newSetupCmd(), "--sqlite")
 	if err != nil {
@@ -214,6 +218,12 @@ func TestSetupSQLiteImportsYAMLAndSwitches(t *testing.T) {
 	dbPath := filepath.Join(h.gymDir, "progress.db")
 	if !strings.Contains(out, "imported 1 exercise and 1 attempt") {
 		t.Errorf("missing import summary:\n%s", out)
+	}
+	if !strings.Contains(out, "copied 1 arcade run") {
+		t.Errorf("missing arcade copy summary:\n%s", out)
+	}
+	if runs, ok, err := progress.PreviewArcadeRuns(dbPath); err != nil || !ok || len(runs) != 1 {
+		t.Fatalf("arcade runs in db = %d (ok=%v err=%v); want 1", len(runs), ok, err)
 	}
 	if got, err := resolveProgressFile(); err != nil || got != dbPath {
 		t.Fatalf("learner state = %q, %v; want %q", got, err, dbPath)
@@ -226,12 +236,21 @@ func TestSetupSQLiteImportsYAMLAndSwitches(t *testing.T) {
 		t.Fatal("setup --sqlite modified the YAML backup")
 	}
 
+	// A run saved to arcade.yaml by an older gymctl after the switch is
+	// copied by the next setup, and nothing is copied twice.
+	if err := arcade.RecordRun(h.gymDir, arcade.RunRecord{ID: "run-2", Score: 1200, PacketsCleared: 2, CompletedAt: "2026-12-02T09:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
 	out, err = h.run(newSetupCmd(), "--sqlite")
-	if err != nil || !strings.Contains(out, "SQLite at "+dbPath) {
+	if err != nil || !strings.Contains(out, "SQLite at "+dbPath) || !strings.Contains(out, "copied 1 arcade run") {
 		t.Fatalf("second run: %v\n%s", err, out)
 	}
 	if db, _ := progress.Load(dbPath); len(db.AttemptLog) != 1 {
 		t.Fatalf("second run duplicated attempts: %d", len(db.AttemptLog))
+	}
+	report, err := arcade.LoadProgress(h.gymDir, arcade.ProgressOptions{LearnerState: dbPath})
+	if err != nil || report.TotalRuns != 2 || report.Bests.BestScore != 1200 {
+		t.Fatalf("arcade progress from db = %+v, %v; want 2 runs, best 1200", report, err)
 	}
 }
 

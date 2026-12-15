@@ -17,10 +17,16 @@ gymctl arcade progress --json
 
 ## What is recorded
 
-Each finished run is appended to `~/.gym/arcade.yaml`: score, packets cleared,
+Each finished run is saved with your learner history: score, packets cleared,
 level, best combo, seam and field counts, hints, hull damage and elapsed time.
 Answers and decoded packet values are not stored. If you quit before doing
 anything, nothing is recorded.
+
+- With YAML history (the default), runs go to `~/.gym/arcade.yaml`.
+- With SQLite history (`gymctl setup --sqlite`), runs go to the `arcade_runs`
+  table of your learner database. Runs already in `arcade.yaml` are copied in
+  by `setup --sqlite` and again on the next recorded run, so none are lost;
+  `arcade.yaml` itself is left unchanged as a backup.
 
 Runs also write the same topic events to `~/.gym/telemetry.yaml` that SEAMSWEEP
 always has, so weak topics like `ipv6` or `fragmentation` still steer adaptive
@@ -29,7 +35,8 @@ packets and recommendations.
 ## What it does not affect
 
 Arcade results never count as exercise passes and never change readiness
-percentages. `progress --json` states this with `countsTowardExercises: false`
+percentages. In SQLite they sit in their own table, which learner history never
+reads. `progress --json` states this with `countsTowardExercises: false`
 and `countsTowardReadiness: false`.
 
 ## Progress
@@ -44,7 +51,7 @@ and `countsTowardReadiness: false`.
 - **Recent**: the latest runs, newest first.
 
 Runs recorded only in older telemetry are included once. A run that is in both
-`arcade.yaml` and telemetry is not counted twice.
+your saved runs and telemetry is not counted twice.
 
 A strict exam locks the arcade until `gymctl exam submit`.
 

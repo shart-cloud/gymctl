@@ -359,7 +359,10 @@ func homeReadiness(eval learning.Evaluation) *home.Readiness {
 // homeArcadeWhy summarizes arcade personal bests without writing anything.
 func homeArcadeWhy(gymDir string) string {
 	const fallback = "Offline hex-packet drills; results stay out of readiness."
-	report, err := arcade.LoadProgress(gymDir, arcade.ProgressOptions{RecentLimit: 1})
+	// Arcade follows the configured learner state, not a session's pinned file:
+	// arcade runs are not part of practice sessions.
+	learnerState, _ := resolveProgressFile()
+	report, err := arcade.LoadProgress(gymDir, arcade.ProgressOptions{RecentLimit: 1, LearnerState: learnerState})
 	if err != nil || report == nil || !report.HasData {
 		return fallback
 	}
