@@ -233,7 +233,7 @@ func writeAtomic(path string, s *Session) error {
 	if err != nil {
 		return fmt.Errorf("write practice session: %w", err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write practice session: %w", err)

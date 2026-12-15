@@ -160,7 +160,7 @@ func SaveRegistry(gymDir string, reg *RegistryFile) error {
 	if err != nil {
 		return fmt.Errorf("write pack registry: %w", err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write pack registry: %w", err)

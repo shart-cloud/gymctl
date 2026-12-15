@@ -131,7 +131,7 @@ func runACP(ctx context.Context, backend BackendInfo, req RunRequest) (string, e
 	if err != nil {
 		return "", fmt.Errorf("create sandbox cwd: %w", err)
 	}
-	defer os.RemoveAll(sandboxCwd)
+	defer func() { _ = os.RemoveAll(sandboxCwd) }()
 
 	cmd := exec.CommandContext(ctx, backend.Command[0], backend.Command[1:]...)
 	cmd.Dir = sandboxCwd

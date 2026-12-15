@@ -20,7 +20,7 @@ func runClaudeCLI(ctx context.Context, req RunRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create sandbox dir: %w", err)
 	}
-	defer os.RemoveAll(sandboxDir)
+	defer func() { _ = os.RemoveAll(sandboxDir) }()
 
 	args := []string{
 		"-p",
@@ -248,7 +248,7 @@ func runCodexCLI(ctx context.Context, req RunRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create sandbox dir: %w", err)
 	}
-	defer os.RemoveAll(sandboxDir)
+	defer func() { _ = os.RemoveAll(sandboxDir) }()
 
 	outPath := filepath.Join(sandboxDir, "last-message.txt")
 	args := []string{

@@ -294,7 +294,7 @@ func writeFileAtomic(dir, dest, pattern string, data []byte) error {
 		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
