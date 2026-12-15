@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"gymctl/internal/agent"
+	"gymctl/internal/arcade"
 	"gymctl/internal/config"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/pack"
@@ -279,14 +280,24 @@ func checkNoOpenSessionOnYAML(gymDir string) error {
 }
 
 // setupHistory reports the learner history file and, with toSQLite, imports
-// YAML history into ~/.gym/progress.db and selects it in config.yaml.
+// YAML history and arcade runs into ~/.gym/progress.db and selects it in
+// config.yaml. When SQLite is already selected, it copies any arcade runs
+// still only in arcade.yaml.
 func setupHistory(gymDir string, toSQLite bool) (setupStep, error) {
 	current, err := resolveProgressFile()
 	if err != nil {
 		return setupStep{}, err
 	}
 	if progress.IsSQLitePath(current) {
-		return setupStep{Name: "history", Status: "ok", Detail: "SQLite at " + current}, nil
+		detail := "SQLite at " + current
+		n, err := arcade.ImportYAMLRuns(gymDir, current)
+		if err != nil {
+			return setupStep{}, fmt.Errorf("copy arcade runs into %s: %w", current, err)
+		}
+		if n > 0 {
+			detail += fmt.Sprintf(" · copied %s from %s (kept as a backup)", pluralCount(n, "arcade run"), arcade.Path(gymDir))
+		}
+		return setupStep{Name: "history", Status: "ok", Detail: detail}, nil
 	}
 	if !toSQLite {
 		return setupStep{Name: "history", Status: "info", Detail: "YAML at " + current,
@@ -305,6 +316,13 @@ func setupHistory(gymDir string, toSQLite bool) (setupStep, error) {
 			pluralCount(rep.AttemptsAdded, "attempt"), current)
 	} else if !os.IsNotExist(statErr) {
 		return setupStep{}, statErr
+	}
+	n, err := arcade.ImportYAMLRuns(gymDir, dbPath)
+	if err != nil {
+		return setupStep{}, fmt.Errorf("copy arcade runs into %s: %w", dbPath, err)
+	}
+	if n > 0 {
+		detail += fmt.Sprintf(" · copied %s from %s", pluralCount(n, "arcade run"), arcade.Path(gymDir))
 	}
 	cfg, err := config.Load(gymDir)
 	if err != nil {

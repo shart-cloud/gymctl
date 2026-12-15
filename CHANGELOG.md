@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Arcade runs follow your learner history. With SQLite (`gymctl setup --sqlite`)
+  they are saved in the database's new `arcade_runs` table instead of
+  `~/.gym/arcade.yaml`. Existing runs are copied in by `setup` and on the next
+  recorded run; `arcade.yaml` is kept as a backup. Arcade results still never
+  count toward passes or readiness.
+- SQLite learner databases move to schema version 3 the next time a command
+  records progress. Viewing commands never upgrade the schema.
+
+### Development
+
+- CI runs golangci-lint on pull requests and fails on issues the change
+  introduces. `make lint` shows all issues; `make lint-new` shows only new ones.
+- CI runs [antislop](https://github.com/skew202/antislop) (`make antislop`) and
+  fails on `TODO`/`FIXME` markers and stubbed code. Rules are in `antislop.toml`.
+
 ## 2.0.0 (2026-12-15)
 
 gymctl 2.0 makes practice personal: one dashboard, saved sessions, your own

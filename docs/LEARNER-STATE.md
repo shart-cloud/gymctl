@@ -12,8 +12,8 @@ YAML at `~/.gym/progress.yaml` is the default. To switch to SQLite, run:
 gymctl setup --sqlite
 ```
 
-This copies your YAML history into `~/.gym/progress.db`, keeps the YAML file
-unchanged as a backup, and sets `learnerState` in `~/.gym/config.yaml`. Every
+This copies your YAML history and arcade runs into `~/.gym/progress.db`, keeps
+the YAML files unchanged as backups, and sets `learnerState` in `~/.gym/config.yaml`. Every
 command then uses the database without extra flags. Running it again is safe:
 attempts already imported are skipped. Setup refuses to switch while an
 unfinished practice session still records to YAML; finish it or run
@@ -61,7 +61,7 @@ Schema lifecycle is managed by `internal/storage` (`storage.OpenSQLite`, `storag
 - **Checksum verification:** `schema_migrations` stores `(version, name, checksum, applied_at)` where `checksum` is a SHA-256 digest of the migration SQL. Reopening a database with a tampered migration checksum fails with `storage.ErrMigrationChecksumMismatch`.
 - **Future-version guard:** opening a database migrated by a newer `gymctl` binary fails with `storage.ErrUnsupportedSchemaVersion` rather than misreading or corrupting newer state.
 
-### Current Tables (Schema Version 2)
+### Current Tables (Schema Version 3)
 
 1. **`schema_migrations`** (managed by `internal/storage`)
    - Tracks applied schema versions, names, SHA-256 checksums, and UTC timestamps.
@@ -73,6 +73,8 @@ Schema lifecycle is managed by `internal/storage` (`storage.OpenSQLite`, `storag
    - Append-ordered attempt log (`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT NOT NULL UNIQUE`), storing every `AttemptRecord` field plus provenance (`source`, `recorded_at`), indexed on `(exercise, seq)`, `completed_at`, and non-empty `exam_session_id`.
 5. **`import_audit_log`** (Migration 2 — `import_audit_log`)
    - Durable audit trail of YAML imports (`source_path`, `source_sha256`, exercise added/updated/skipped counts, attempt added/skipped counts, `imported_at`).
+6. **`arcade_runs`** (Migration 3 — `arcade_runs`)
+   - One row per arcade run keyed by run `id`, with `completed_at` (indexed), the run as JSON in `record`, and `recorded_at`. Learner snapshots never read this table, so arcade runs cannot become passes or readiness. Read-only views use `progress.PreviewArcadeRuns`, which never migrates; recording a run migrates and copies `arcade.yaml` runs that are missing (`INSERT OR IGNORE` by id).
 
 ## Idempotent Non-Destructive YAML Import & Export
 

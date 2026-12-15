@@ -196,7 +196,8 @@ packet decay floods the LAYER STACK:
   are recorded to `~/.gym/telemetry.yaml`. Weak topics (`ipv6`, `tcp-options`,
   `fragmentation`, `vlan`, …) become adaptive focus packets, feeding the same
   profile used by `gymctl telemetry`, `gymctl readiness`, and `gymctl cheatsheet`.
-  Runs are saved to `~/.gym/arcade.yaml`; `gymctl arcade progress` shows
+  Runs are saved with your learner history (`~/.gym/arcade.yaml`, or your
+  SQLite database after `gymctl setup --sqlite`); `gymctl arcade progress` shows
   bests, accuracy and your trend. Arcade results never count toward exercise
   passes or readiness. See [arcade](docs/ARCADE.md).
 

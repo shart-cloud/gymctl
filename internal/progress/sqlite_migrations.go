@@ -3,7 +3,7 @@ package progress
 import "gymctl/internal/storage"
 
 // CurrentSchemaVersion is the latest SQLite learner state schema version.
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 func learnerStateMigrations() []storage.Migration {
 	return []storage.Migration{
@@ -75,6 +75,23 @@ func learnerStateMigrations() []storage.Migration {
 					imported_at       TEXT NOT NULL
 				)`,
 				`CREATE INDEX idx_import_audit_log_sha256 ON import_audit_log (source_sha256)`,
+			},
+		},
+		{
+			// Arcade runs live beside learner history but in their own table:
+			// LoadSnapshot never reads it, so runs cannot become passes or
+			// readiness. The record column holds the run as JSON so new run
+			// fields need no migration.
+			Version: 3,
+			Name:    "arcade_runs",
+			Statements: []string{
+				`CREATE TABLE arcade_runs (
+					id           TEXT PRIMARY KEY,
+					completed_at TEXT NOT NULL DEFAULT '',
+					record       TEXT NOT NULL,
+					recorded_at  TEXT NOT NULL
+				)`,
+				`CREATE INDEX idx_arcade_runs_completed_at ON arcade_runs (completed_at)`,
 			},
 		},
 	}
