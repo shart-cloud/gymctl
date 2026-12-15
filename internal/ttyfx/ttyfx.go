@@ -89,15 +89,6 @@ func truncRunes(s string, width int) string {
 	return string(r[:width-1]) + "…"
 }
 
-func padRunes(s string, width int) string {
-	s = truncRunes(s, width)
-	n := len([]rune(s))
-	if n >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-n)
-}
-
 func sgr(code, text string) string {
 	if text == "" {
 		return ""
@@ -135,7 +126,8 @@ func easeOutCubic(t float64) float64 {
 	if t > 1 {
 		t = 1
 	}
-	return 1 - math.Pow(1-t, 3)
+	u := 1 - t
+	return 1 - u*u*u
 }
 
 func renderBar(width int, ratio float64, frame int, passed bool) string {

@@ -99,7 +99,6 @@ func wrapPlain(s string, width int) []string {
 		if len(wr) > width {
 			if cur != "" {
 				out = append(out, cur)
-				cur = ""
 			}
 			for len(wr) > width {
 				out = append(out, string(wr[:width]))
@@ -888,9 +887,6 @@ func (m Model) renderUIBlock(block *UIBlock, width int) []string {
 			if strings.TrimSpace(right) == "" {
 				right = "—"
 			}
-			if strings.TrimSpace(it.Detail) != "" && len([]rune(it.Label)) <= 6 {
-				// keep short rows compact; details render underneath for clarity
-			}
 			avail := max(4, contentW-labelW-2)
 			line := styleBold(colCyan).Render(left) + "  " + styleFg(colText).Render(plainTruncate(right, avail))
 			lines = append(lines, line)
@@ -956,7 +952,8 @@ func (m Model) renderUIBlock(block *UIBlock, width int) []string {
 		if t > 1 {
 			t = 1
 		}
-		ease := 1 - math.Pow(1-t, 3)
+		u := 1 - t
+		ease := 1 - u*u*u
 		filled := int(math.Round(float64(spec.Percent) / 100.0 * ease * float64(barW)))
 		if filled < 0 {
 			filled = 0

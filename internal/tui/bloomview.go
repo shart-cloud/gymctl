@@ -581,9 +581,10 @@ func (m Model) bloomDetailPet() bloom.Child {
 	for i, ln := range sprite {
 		right := ""
 		if m.petMood == pet.Celebrate {
-			if i == 0 {
+			switch i {
+			case 0:
 				right = "  " + sparkle(m.frame, 0)
-			} else if i == 1 {
+			case 1:
 				right = " " + sparkle(m.frame, 2)
 			}
 		}
