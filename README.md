@@ -41,7 +41,7 @@ cd gymctl
 go build -o gymctl ./cmd/gymctl
 ```
 
-Requires Go 1.24+.
+Requires Go 1.27+.
 
 ---
 
@@ -106,6 +106,55 @@ gymctl exam cka --backend vagrant --duration-minutes 120 --seed 42
 | `gymctl question [name]` (`q`) | Re-show the current exercise's question, elapsed time, workspace and `$PCAP` |
 | `gymctl env [name]` | Print `export` lines for the exercise (`eval "$(gymctl env)"`) |
 | `gymctl shell-init` | Print the shell integration; add `eval "$(gymctl shell-init)"` to `~/.bashrc` / `~/.zshrc` |
+| `gymctl hex [pcap]` | SEAMSWEEP — arcade hex-packet TUI: lock protocol seams, steer falling layer tetrominoes, inspect every field with the Field Atlas, quiz yourself, and feed learning telemetry |
+
+### SEAMSWEEP (`gymctl hex`)
+
+SEAMSWEEP is a Tetris × Minesweeper × byte-level protocol dissection arcade game.
+A generated (or `.pcap`) Ethernet frame is rendered as a raw hex grid; each
+protocol header boundary is a seam you must prove from the bytes and lock before
+packet decay floods the LAYER STACK:
+
+- **Hunt** with arrows/`hjkl`; `Space`/`s` locks a seam (wrong seam = checksum
+  failure: −1 integrity, garbage row, combo reset). `⚑N` row clues show how many
+  seams remain in each 16-byte row; `H` gives a layer hint, `r` runs a radar scan.
+- **Layer Stack** — every locked seam drops a protocol-shaped tetromino. Steer
+  with `a`/`d` (move), `w` (rotate), `z` (soft drop), `e` (hard drop); clear full
+  rows for combo points and don't let the well top out.
+- **Field Atlas** (`f`) lists every decoded field in the packet — offset, length,
+  raw hex, decoded value, `tshark` filter, and explanation. `y` yanks the filter
+  (OSC 52), `Y` copies the raw hex. **Field Quiz** (`v`) asks you to decode fields
+  by hand with byte-range highlighting.
+- **Telemetry tie-in** — seam grades, field answers, hints/radar, and run summaries
+  are recorded to `~/.gym/telemetry.yaml`. Weak topics (`ipv6`, `tcp-options`,
+  `fragmentation`, `vlan`, …) become adaptive focus packets, feeding the same
+  profile used by `gymctl telemetry`, `gymctl readiness`, and `gymctl cheatsheet`.
+  Best score is stored in `~/.gym/hex_best`.
+
+```bash
+gymctl hex                                  # adaptive arcade run
+gymctl hex --topic ipv6 --no-intro --seed 1 # deterministic drill
+gymctl hex --pcap "$CAPTURE_FILE"           # dissect a real capture
+gymctl telemetry gx-ia                      # see weak topics after the run
+```
+
+### Coach deck: ACP generative UI
+
+Interactive `gymctl coach` (and the cockpit Coach tab / `:coach`) now renders the
+ACP session stream as a live Bubble Tea deck: animated plan checklists, collapsible
+thoughts, tool-call cards, streaming markdown, context/cost meters, and generative
+UI components. The coach can call the `gym_ui` MCP tool to draw cards, callouts,
+checklists, key/value grids, code cards, meters, and protocol ladders directly in
+the deck (without spoilers). `gymctl coach --plain` keeps the line-oriented REPL;
+`gymctl coach --tui` forces the deck on non-interactive shells. Claude Code CLI
+stream-json tool calls/thoughts are mapped into the same event stream alongside
+Gemini/Claude/Codex ACP `session/update` events.
+
+`gymctl shell` and the coach TUI are laid out with
+[bloom](https://github.com/lrstanley/bloom) (alpha): responsive row/column
+layouts, modal layers with dimmed backdrops, animated border effects, hover and
+click handlers, and ambient motion. The TUI also uses Bubble Tea v2 terminal
+standards: OSC 9;4 progress and OSC 7501 program status.
 
 ### Drill workspaces (local exercises)
 

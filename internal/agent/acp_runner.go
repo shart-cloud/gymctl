@@ -19,23 +19,37 @@ type sandboxedACPClient struct {
 	mu      sync.Mutex
 	buf     strings.Builder
 	onChunk func(string)
+	onEvent func(Event)
 }
 
 func (c *sandboxedACPClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
-	chunk := params.Update.AgentMessageChunk
-	if chunk == nil || chunk.Content.Text == nil {
+	events := eventsFromUpdate(params.Update)
+	if len(events) == 0 {
 		return nil
 	}
-	text := chunk.Content.Text.Text
-	if text == "" {
-		return nil
+
+	var chunkText string
+	for _, ev := range events {
+		if ev.Kind == EventMessage && ev.Text != "" {
+			chunkText += ev.Text
+		}
 	}
+
 	c.mu.Lock()
-	c.buf.WriteString(text)
-	cb := c.onChunk
+	if chunkText != "" {
+		c.buf.WriteString(chunkText)
+	}
+	chunkCb := c.onChunk
+	eventCb := c.onEvent
 	c.mu.Unlock()
-	if cb != nil {
-		cb(text)
+
+	if chunkText != "" && chunkCb != nil {
+		chunkCb(chunkText)
+	}
+	if eventCb != nil {
+		for _, ev := range events {
+			eventCb(ev)
+		}
 	}
 	return nil
 }
@@ -143,7 +157,7 @@ func runACP(ctx context.Context, backend BackendInfo, req RunRequest) (string, e
 		_ = cmd.Wait()
 	}()
 
-	client := &sandboxedACPClient{onChunk: req.OnChunk}
+	client := &sandboxedACPClient{onChunk: req.OnChunk, onEvent: req.OnEvent}
 	conn := acp.NewClientSideConnection(client, stdin, stdout)
 
 	if _, err := conn.Initialize(ctx, acp.InitializeRequest{

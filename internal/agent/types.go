@@ -26,6 +26,7 @@ type RunRequest struct {
 	SystemPrompt  string
 	UserPrompt    string
 	OnChunk       func(string)
+	OnEvent       func(Event)
 }
 
 // DetectBackends inspects PATH and reports every supported agent backend.

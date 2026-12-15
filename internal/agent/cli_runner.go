@@ -83,6 +83,77 @@ func runClaudeCLI(ctx context.Context, req RunRequest) (string, error) {
 	var finalResult string
 	emitted := false
 
+	emitMessage := func(text string) {
+		if text == "" {
+			return
+		}
+		accumulated.WriteString(text)
+		emitted = true
+		if req.OnEvent != nil {
+			req.OnEvent(Event{Kind: EventMessage, Text: text})
+		} else if req.OnChunk != nil {
+			req.OnChunk(text)
+		}
+	}
+
+	type claudeBlock struct {
+		Type      string          `json:"type"`
+		Text      string          `json:"text"`
+		Thinking  string          `json:"thinking"`
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Input     json.RawMessage `json:"input"`
+		ToolUseID string          `json:"tool_use_id"`
+		Content   json.RawMessage `json:"content"`
+		IsError   bool            `json:"is_error"`
+	}
+	type claudeEvent struct {
+		Type    string `json:"type"`
+		Result  string `json:"result"`
+		Message struct {
+			Content []claudeBlock `json:"content"`
+		} `json:"message"`
+	}
+	toolKindFor := func(name string) string {
+		lower := strings.ToLower(name)
+		switch {
+		case strings.Contains(lower, "check"):
+			return "execute"
+		case strings.Contains(lower, "hint"):
+			return "think"
+		case strings.Contains(lower, "context"):
+			return "read"
+		case strings.Contains(lower, "ui"):
+			return "think"
+		case strings.Contains(lower, "read"):
+			return "read"
+		case strings.Contains(lower, "write"), strings.Contains(lower, "edit"):
+			return "edit"
+		default:
+			return "execute"
+		}
+	}
+	toolResultText := func(raw json.RawMessage) string {
+		if len(raw) == 0 {
+			return ""
+		}
+		var str string
+		if err := json.Unmarshal(raw, &str); err == nil {
+			return str
+		}
+		var blocks []claudeBlock
+		if err := json.Unmarshal(raw, &blocks); err == nil {
+			var parts []string
+			for _, b := range blocks {
+				if b.Type == "text" && b.Text != "" {
+					parts = append(parts, b.Text)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+		return string(raw)
+	}
+
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -90,28 +161,58 @@ func runClaudeCLI(ctx context.Context, req RunRequest) (string, error) {
 		if line == "" {
 			continue
 		}
-		var ev struct {
-			Type    string `json:"type"`
-			Result  string `json:"result"`
-			Message struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"message"`
-		}
+		var ev claudeEvent
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
 			continue
 		}
 		switch ev.Type {
 		case "assistant":
+			firstTextInEvent := true
 			for _, block := range ev.Message.Content {
-				if block.Type == "text" && block.Text != "" {
-					accumulated.WriteString(block.Text)
-					emitted = true
-					if req.OnChunk != nil {
-						req.OnChunk(block.Text)
+				switch block.Type {
+				case "text":
+					if block.Text != "" {
+						if accumulated.Len() > 0 && firstTextInEvent {
+							emitMessage("\n\n")
+						}
+						emitMessage(block.Text)
+						firstTextInEvent = false
 					}
+				case "thinking":
+					if block.Thinking != "" && req.OnEvent != nil {
+						req.OnEvent(Event{Kind: EventThought, Text: block.Thinking})
+					}
+				case "tool_use":
+					if req.OnEvent != nil {
+						name := block.Name
+						tc := &ToolCall{
+							ID:       block.ID,
+							Name:     name,
+							Title:    name,
+							Kind:     toolKindFor(name),
+							Status:   "in_progress",
+							RawInput: append(json.RawMessage(nil), block.Input...),
+						}
+						req.OnEvent(Event{Kind: EventToolCall, Tool: tc})
+					}
+				}
+			}
+		case "user":
+			for _, block := range ev.Message.Content {
+				if block.Type == "tool_result" && req.OnEvent != nil {
+					status := "completed"
+					if block.IsError {
+						status = "failed"
+					}
+					text := toolResultText(block.Content)
+					tc := &ToolCall{
+						ID:     block.ToolUseID,
+						Status: status,
+					}
+					if text != "" {
+						tc.Content = []ToolContent{{Type: "text", Text: text}}
+					}
+					req.OnEvent(Event{Kind: EventToolUpdate, Tool: tc})
 				}
 			}
 		case "result":
@@ -133,8 +234,8 @@ func runClaudeCLI(ctx context.Context, req RunRequest) (string, error) {
 	out := strings.TrimSpace(accumulated.String())
 	if out == "" && finalResult != "" {
 		out = strings.TrimSpace(finalResult)
-		if !emitted && req.OnChunk != nil {
-			req.OnChunk(out)
+		if !emitted {
+			emitMessage(out)
 		}
 	}
 	return out, nil

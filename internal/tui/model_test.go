@@ -105,10 +105,7 @@ func TestModelActionDoneReloadsProgress(t *testing.T) {
 	m.selectedEx = catalog[0].Exercise
 	m.selectedExPath = catalog[0].Dir
 
-	next, cmd := m.Update(actionDoneMsg{action: "check"})
-	if cmd != nil {
-		t.Fatalf("expected no command")
-	}
+	next, _ := m.Update(actionDoneMsg{action: "check"})
 	got := next.(Model)
 	if got.view != viewExerciseDetail {
 		t.Fatalf("expected detail view, got %v", got.view)

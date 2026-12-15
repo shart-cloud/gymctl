@@ -624,16 +624,37 @@ func buildTCP(srcPort, dstPort uint16, dataOff int, flags uint8, win uint16, rng
 	hdr[13] = flags
 	binary.BigEndian.PutUint16(hdr[14:16], win)
 	binary.BigEndian.PutUint16(hdr[16:18], uint16(rng.Intn(0xFFFF)))
-	// Realistic TCP options (MSS + SACK + Timestamps + NOP).
-	opts := []byte{0x02, 0x04, 0x05, 0xb4, 0x04, 0x02, 0x08, 0x0a, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x03, 0x07}
-	for i := 20; i < hdrLen; i++ {
-		if i-20 < len(opts) {
-			hdr[i] = opts[i-20]
-		} else {
-			hdr[i] = 0x01
-		}
-	}
+	// Realistic TCP options (MSS, Window Scale, SACK-Permitted, Timestamps)
+	// packed as complete TLVs so the byte stream always parses cleanly.
+	opts := buildTCPOptions(hdrLen-20, rng)
+	copy(hdr[20:], opts)
 	return hdr
+}
+
+func buildTCPOptions(avail int, rng *rand.Rand) []byte {
+	if avail <= 0 {
+		return nil
+	}
+	tsval := rng.Uint32()
+	tsecr := rng.Uint32()
+	wscale := byte(7)
+	blocks := [][]byte{
+		{0x02, 0x04, 0x05, 0xb4}, // MSS 1460
+		{0x03, 0x03, wscale},     // Window Scale
+		{0x04, 0x02},             // SACK-Permitted
+		{0x08, 0x0a, byte(tsval >> 24), byte(tsval >> 16), byte(tsval >> 8), byte(tsval), byte(tsecr >> 24), byte(tsecr >> 16), byte(tsecr >> 8), byte(tsecr)}, // Timestamps
+	}
+	out := make([]byte, 0, avail)
+	for _, blk := range blocks {
+		if len(out)+len(blk) > avail {
+			break
+		}
+		out = append(out, blk...)
+	}
+	for len(out) < avail {
+		out = append(out, 0x01) // NOP padding to 4-byte alignment
+	}
+	return out
 }
 
 func buildUDP(srcPort, dstPort uint16, payloadLen int, rng *rand.Rand) []byte {
@@ -647,7 +668,7 @@ func buildUDP(srcPort, dstPort uint16, payloadLen int, rng *rand.Rand) []byte {
 
 func genIPv4OptionsTCP(rng *rand.Rand, seed int64) *PacketChallenge {
 	ihl := 6 + rng.Intn(3)     // 6..8 -> 24..32 bytes (IPv4 options!)
-	dataOff := 6 + rng.Intn(3) // 6..8 -> 24..32 bytes (TCP options!)
+	dataOff := 6 + rng.Intn(5) // 6..10 -> 24..40 bytes (full TCP options!)
 	ttl := []uint8{48, 57, 64, 118, 128}[rng.Intn(5)]
 	dstPort := []uint16{80, 443, 8080, 8443, 22, 445}[rng.Intn(6)]
 	srcPort := uint16(32768 + rng.Intn(28000))
@@ -695,7 +716,7 @@ func genVLANIPv4Frag(rng *rand.Rand, seed int64) *PacketChallenge {
 
 func genIPv6ExtTCP(rng *rand.Rand, seed int64) *PacketChallenge {
 	extType := []uint8{0, 60}[rng.Intn(2)] // Hop-by-Hop or Destination Options
-	extUnits := rng.Intn(3)                 // 0 -> 8B, 1 -> 16B, 2 -> 24B
+	extUnits := rng.Intn(3)                // 0 -> 8B, 1 -> 16B, 2 -> 24B
 	extBytes := (extUnits + 1) * 8
 	ext := make([]byte, extBytes)
 	ext[0] = 6 // Next Header = TCP

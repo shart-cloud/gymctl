@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"bloomfx.dev/bloom"
+	"bloomfx.dev/bloom/anim"
 	tea "charm.land/bubbletea/v2"
 
 	"gymctl/internal/environment"
@@ -41,6 +43,8 @@ type actionDoneMsg struct {
 	action string
 	err    error
 }
+type trackPickMsg struct{ name string }
+type startChoiceMsg struct{ index int }
 
 type Model struct {
 	view           viewState
@@ -90,6 +94,16 @@ type Model struct {
 	checkRunning bool
 	// checkEvents is the live stream drained while a check runs.
 	checkEvents chan checkEventMsg
+
+	// bloom layout/input/motion state. Kept by pointer so value-receiver
+	// Update copies share the same root, focus, and animation state.
+	ui           *bloom.Root
+	focus        *bloom.Focus
+	phase        *anim.Sequence
+	helpPresence *anim.Presence
+	toast        *anim.Presence
+	helpOpen     bool
+	toastText    string
 }
 
 // tickMsg drives the pet animation (idle-blink).
@@ -97,7 +111,7 @@ type tickMsg struct{}
 
 // petTick schedules the next animation frame.
 func petTick() tea.Cmd {
-	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
 var greetings = []string{
@@ -119,6 +133,20 @@ func NewModel(catalog []scenario.CatalogEntry, prog *progress.File, tasksDir, pr
 		greeting:     greetings[rand.Intn(len(greetings))],
 	}
 	m.buildTracks()
+
+	m.focus = &bloom.Focus{}
+	m.ui = bloom.New(
+		bloom.WithFocus(m.focus),
+		bloom.WithColors(ColorText, ColorPanelBg),
+		bloom.WithFPS(60),
+		bloom.WithUnfocusedFPS(20),
+	)
+	phase := anim.NewLoop(6 * time.Second)
+	m.phase = &phase
+	helpPresence := anim.NewPresence(anim.Duration(180*time.Millisecond), anim.Ease(anim.OutCubic))
+	m.helpPresence = &helpPresence
+	toast := anim.NewPresence(anim.Duration(200*time.Millisecond), anim.Ease(anim.OutCubic))
+	m.toast = &toast
 	return m
 }
 
@@ -242,11 +270,74 @@ func (m *Model) reloadState() {
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(tea.RequestBackgroundColor, petTick())
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, petTick()}
+	if m.ui != nil {
+		cmds = append(cmds, m.ui.Init())
+	}
+	if m.phase != nil {
+		cmds = append(cmds, m.phase.Loop())
+	}
+	return tea.Batch(cmds...)
 }
 
-// Update implements tea.Model.
+// Update implements tea.Model. It feeds bloom and the animation values every
+// message, then dispatches application state changes.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	if m.ui != nil {
+		cmds = append(cmds, m.ui.Update(msg))
+	}
+	var anims []anim.Animation
+	if m.phase != nil {
+		anims = append(anims, m.phase)
+	}
+	if m.helpPresence != nil {
+		anims = append(anims, m.helpPresence)
+	}
+	if m.toast != nil {
+		anims = append(anims, m.toast)
+	}
+	if len(anims) > 0 {
+		cmds = append(cmds, anim.Update(msg, anims...))
+	}
+	next, cmd := m.updateModel(msg)
+	if cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if nextModel, ok := next.(Model); ok && nextModel.statusLine != "" && nextModel.statusLine != m.statusLine {
+		if toastCmd := nextModel.notify(nextModel.statusLine); toastCmd != nil {
+			cmds = append(cmds, toastCmd)
+		}
+		next = nextModel
+	}
+	return next, tea.Batch(cmds...)
+}
+
+func (m *Model) notify(text string) tea.Cmd {
+	m.toastText = text
+	if m.toast == nil {
+		return nil
+	}
+	return m.toast.ShowFor(3 * time.Second)
+}
+
+func (m *Model) openHelp() tea.Cmd {
+	m.helpOpen = true
+	if m.helpPresence == nil {
+		return nil
+	}
+	return m.helpPresence.Show()
+}
+
+func (m *Model) closeHelp() tea.Cmd {
+	m.helpOpen = false
+	if m.helpPresence == nil {
+		return nil
+	}
+	return m.helpPresence.Hide()
+}
+
+func (m Model) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -260,6 +351,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.isDarkTheme = msg.IsDark()
 		applyTheme(m.isDarkTheme)
+		if m.ui != nil {
+			m.ui.SetColors(ColorText, ColorPanelBg)
+		}
 		return m, nil
 
 	case tea.FocusMsg:
@@ -272,6 +366,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseWheelMsg:
 		return m.handleMouseWheel(msg)
+
+	case trackPickMsg:
+		for i, t := range m.tracks {
+			if t.name == msg.name {
+				m.trackCursor = i
+				m.selectedTrack = t.name
+				m.exerciseCursor = 0
+				m.listScroll = 0
+				m.view = viewExerciseList
+				break
+			}
+		}
+		return m, nil
+
+	case startChoiceMsg:
+		if msg.index >= 0 && msg.index < 2 {
+			m.startChoice = msg.index
+		}
+		return m, nil
 
 	case trackClickedMsg:
 		if msg.index >= 0 && msg.index < len(m.tracks) {
@@ -428,6 +541,18 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKeyPress(key string) (tea.Model, tea.Cmd) {
+	if m.helpOpen {
+		switch key {
+		case "ctrl+c":
+			return m, tea.Quit
+		case "?", "esc", "q":
+			return m, m.closeHelp()
+		}
+		return m, nil
+	}
+	if key == "?" {
+		return m, m.openHelp()
+	}
 	switch m.view {
 	case viewHome:
 		switch key {

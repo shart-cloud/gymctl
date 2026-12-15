@@ -5,12 +5,12 @@ Output demos/out/hex-seam-demo.gif
 
 Set Shell "bash"
 Set FontSize 14
-Set Width 1280
-Set Height 760
+Set Width 1300
+Set Height 800
 Set Padding 12
 Set Theme "Catppuccin Mocha"
 Set Framerate 24
-Set TypingSpeed 60ms
+Set TypingSpeed 45ms
 
 Hide
 Type "export PATH=$HOME/.local/bin:$PATH"
@@ -18,53 +18,77 @@ Enter
 Sleep 200ms
 Show
 
+# SEAMSWEEP title screen with telemetry adaptive focus
 Type "gymctl hex --topic ipv6 --seed 1"
 Enter
-Sleep 1.2s
+Sleep 1.6s
+Screenshot demos/out/seamsweep-intro.png
 
-# Move to byte 0x0E (14 = end of Ethernet, start of IPv6) and mark seam
-Type "wwwll"
-Sleep 350ms
+# Jack in
+Space
+Sleep 800ms
+
+# Lock first seam at 0x0E (14 = end of Ethernet, start of IPv6): piece spawns
+Type "llllllllllllll"
+Sleep 250ms
 Type "s"
-Sleep 500ms
+Sleep 650ms
 
-# Move to byte 0x36 (54 = 14 + 40B IPv6 fixed header) and mark seam
-Type "jjjbb"
-Sleep 350ms
+# Hard-drop the IPv6 piece into the layer stack
+Type "e"
+Sleep 450ms
+
+# Lock remaining seams: 0x36, 0x46, 0x4E, 0x56
+Type "llllllllllllllllllllllllllllllllllllllll"
+Sleep 200ms
 Type "s"
-Sleep 500ms
-
-# Move to byte 0x46 (70 = after 16B IPv6 DestOpts Ext Header) and mark seam
-Type "j"
 Sleep 300ms
+Type "e"
+Sleep 200ms
+Type "llllllllllllllll"
+Sleep 150ms
 Type "s"
-Sleep 500ms
-
-# Move to byte 0x4E (78 = after 8B IPv6 Fragment Ext Header) and mark seam
-Type "ww"
-Sleep 300ms
+Sleep 250ms
+Type "llllllll"
+Sleep 150ms
 Type "s"
-Sleep 500ms
-
-# Move to byte 0x56 (86 = after 8B UDP Header, start of Payload) and mark seam
-Type "ww"
-Sleep 300ms
+Sleep 250ms
+Type "llllllll"
+Sleep 150ms
 Type "s"
-Sleep 600ms
-
-# Grade seams to show ✓ ALL SEAMS EXACT + color-coded protocol layer map!
-Type "c"
-Sleep 1.5s
+Sleep 700ms
 Screenshot demos/out/hex-seam-demo.png
 
-# Flip to Field Extraction mode and highlight target bytes
-Type "f"
-Sleep 900ms
-Type "?"
-Sleep 1.0s
+# Advance to the next adaptive packet
+Enter
+Sleep 600ms
 
-# Quit cleanly
+# Field Atlas — every decoded field in the packet (offset, value, hex, tshark filter)
+Type "f"
+Sleep 700ms
+Type "jjjj"
+Sleep 500ms
+Screenshot demos/out/seamsweep-atlas.png
 Escape
 Sleep 300ms
-Type "q"
+
+# Field Quiz — decode values by hand; highlight bytes in the hex dump
+Type "v"
+Sleep 500ms
+Type "?"
 Sleep 400ms
+Type "60"
+Enter
+Sleep 800ms
+Escape
+Sleep 300ms
+
+# Help overlay
+Type "?"
+Sleep 700ms
+Escape
+Sleep 300ms
+
+# Quit cleanly
+Type "q"
+Sleep 500ms

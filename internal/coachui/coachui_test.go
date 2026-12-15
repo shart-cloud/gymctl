@@ -1,0 +1,113 @@
+package coachui
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"charm.land/lipgloss/v2"
+
+	"gymctl/internal/agent"
+)
+
+func TestCoachUIRendersACPStreamAndGenerativeComponents(t *testing.T) {
+	m := NewModel()
+	m.SetSize(72, 40)
+	m.StartTurn("why is my tshark filter empty?")
+
+	m.ApplyEvent(agent.Event{Kind: agent.EventThought, Text: "First I should inspect the check results and the live terminal snapshot."})
+	m.ApplyEvent(agent.Event{Kind: agent.EventPlan, Plan: []agent.PlanItem{
+		{Content: "Read check results", Status: "completed"},
+		{Content: "Probe live terminal", Status: "in_progress"},
+		{Content: "Ask one focused question", Status: "pending"},
+	}})
+	m.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &agent.ToolCall{
+		ID: "t1", Name: "gym_check", Kind: "execute", Title: "Run checks", Status: "completed",
+		RawOutput: json.RawMessage(`{"passedCount":1,"totalCount":4}`),
+	}})
+	uiSpec := map[string]any{
+		"kind":  "ladder",
+		"title": "Protocol ladder",
+		"tone":  "hint",
+		"items": []map[string]any{
+			{"label": "Ethernet II", "value": "14 B", "state": "done"},
+			{"label": "IPv4", "value": "IHL x 4", "state": "doing", "detail": "watch the low nibble"},
+			{"label": "TCP", "value": "DataOff x 4", "state": "todo"},
+		},
+	}
+	raw, _ := json.Marshal(uiSpec)
+	name := "gym_ui"
+	m.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &agent.ToolCall{
+		ID: "ui1", Name: name, Title: "gym_ui", RawInput: raw,
+	}})
+	m.ApplyEvent(agent.Event{Kind: agent.EventUsage, Usage: &agent.Usage{Used: 21000, Size: 200000, Cost: 0.0042, Currency: "USD"}})
+	m.ApplyEvent(agent.Event{Kind: agent.EventMessage, Text: "Check the **display filter** first.\n\n- Inspect `frame.protocols`\n- Try ``http.request``\n\n```bash\ntshark -r $PCAP -Y http\n```\n"})
+	m.FinishTurn("", 2, nil)
+
+	// Animation frames should not break layout.
+	m.Step()
+	m.Step()
+	view := m.ViewSize(72, 40)
+	for _, want := range []string{"YOU", "COACH", "PLAN 1/3", "THINKING", "gym_check", "Protocol ladder", "Ethernet II", "watch the low nibble", "Check the display filter first", "tshark -r $PCAP -Y http", "ctx"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected view to contain %q\n%s", want, view)
+		}
+	}
+	for i, line := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(line); w > 72 {
+			t.Fatalf("line %d exceeds width 72 (%d): %q", i, w, line)
+		}
+	}
+
+	m.ToggleThoughts()
+	if !strings.Contains(m.ViewSize(72, 40), "t collapse") {
+		t.Fatalf("expected expanded thoughts toggle label")
+	}
+
+	// Tool updates merge into the existing card rather than duplicating it.
+	m.ApplyEvent(agent.Event{Kind: agent.EventToolUpdate, Tool: &agent.ToolCall{ID: "t1", Status: "failed", RawOutput: json.RawMessage(`{"error":"timeout"}`)}})
+	if got := m.Turns[0].Tools[0].Call.Status; got != "failed" {
+		t.Fatalf("expected tool status update to failed, got %q", got)
+	}
+	if len(m.Turns[0].Tools) != 1 {
+		t.Fatalf("expected tool update to merge, got %d cards", len(m.Turns[0].Tools))
+	}
+	if len(m.Turns[0].UI) != 1 {
+		t.Fatalf("expected one generative UI block, got %d", len(m.Turns[0].UI))
+	}
+}
+
+func TestCoachUIMetersChecklistKVMeterCodeCard(t *testing.T) {
+	m := NewModel()
+	m.StartTurn("show me all the widgets")
+	kinds := []map[string]any{
+		{"kind": "callout", "title": "Heads up", "body": "This is a callout", "tone": "warn"},
+		{"kind": "checklist", "title": "Steps", "items": []map[string]any{{"label": "done", "state": "done"}, {"label": "doing", "state": "doing"}}},
+		{"kind": "kv", "title": "Fields", "items": []map[string]any{{"label": "ttl", "value": "64"}, {"label": "proto", "value": "6"}}},
+		{"kind": "code", "title": "Command", "code": "tshark -r x.pcap", "lang": "bash"},
+		{"kind": "meter", "title": "Readiness", "percent": 73, "body": "almost there"},
+		{"kind": "card", "title": "Summary", "body": "plain card", "footer": "note"},
+	}
+	for i, spec := range kinds {
+		raw, _ := json.Marshal(spec)
+		m.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &agent.ToolCall{
+			ID: "ui" + string(rune('a'+i)), Name: "gym_ui", RawInput: raw,
+		}})
+	}
+	m.ApplyEvent(agent.Event{Kind: agent.EventMessage, Text: "done"})
+	m.FinishTurn("", 1, nil)
+	for i := 0; i < 24; i++ {
+		m.Step()
+	}
+	view := m.ViewSize(80, 80)
+	for _, want := range []string{"Heads up", "This is a callout", "Steps", "Fields", "tshark -r x.pcap", "Readiness", "73%", "Summary", "note"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q in view\n%s", want, view)
+		}
+	}
+	for i, line := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(line); w > 80 {
+			t.Fatalf("line %d exceeds width 80 (%d): %q", i, w, line)
+		}
+	}
+}

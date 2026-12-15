@@ -1,13 +1,16 @@
 package cockpit
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"context"
 	"strings"
 	"testing"
 
+	"gymctl/internal/agent"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
+	"gymctl/internal/termemu"
 )
 
 func TestExamCommandsHotSwapFlagAndSubmit(t *testing.T) {
@@ -149,5 +152,76 @@ func TestFloatingModalCompositorProgressBarAndYank(t *testing.T) {
 	m = next.(Model)
 	if cmd == nil || !strings.Contains(m.statusNotice, "OSC 52") {
 		t.Fatalf("expected OSC 52 SetClipboard command from :yank, got notice=%q", m.statusNotice)
+	}
+}
+
+func TestCoachStreamingEventsRenderGenerativeUI(t *testing.T) {
+	m := NewModel(Config{
+		Exercise: &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "gx-ia-test", Title: "Test"}},
+		Context:  &mcpserver.ExerciseContext{Name: "gx-ia-test", Title: "Test"},
+		AskCoach: func(_ context.Context, _ string, _ *termemu.Snapshot, _ bool) (string, int, error) {
+			return "Start with `frame.protocols`.", 2, nil
+		},
+	})
+	m.width = 130
+	m.height = 36
+	m.activeTab = TabCoach
+	m.mode = ModePanel
+
+	// Start a streaming coach turn.
+	m.coachInput = "why is my filter empty?"
+	next, cmd := m.handlePanelKey(nilKey("enter"))
+	m = next.(Model)
+	if cmd == nil || !m.coachRunning {
+		t.Fatalf("expected coach turn to start")
+	}
+
+	// Simulate ACP session events pushed via p.Send.
+	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventPlan, Plan: []agent.PlanItem{
+		{Content: "Inspect checks", Status: "in_progress"},
+	}})
+	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &agent.ToolCall{
+		ID: "t1", Name: "gym_check", Kind: "execute", Status: "completed",
+	}})
+	raw := []byte(`{"kind":"callout","title":"Hint","body":"Check frame.protocols first","tone":"hint"}`)
+	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &agent.ToolCall{
+		ID: "ui1", Name: "gym_ui", RawInput: raw,
+	}})
+	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventMessage, Text: "Start with `frame.protocols`."})
+
+	next, _ = m.Update(coachReplyMsg{reply: "Start with `frame.protocols`.", tier: 2})
+	m = next.(Model)
+	if m.coachRunning {
+		t.Fatalf("expected coach running false after reply")
+	}
+	view := m.View().Content
+	for _, want := range []string{"PLAN 0/1", "gym_check", "Check frame.protocols first", "frame.protocols"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected cockpit coach view to contain %q", want)
+		}
+	}
+
+	// Thought toggle key and clipboard yank use the coach UI text.
+	m.coachUI.ToggleThoughts()
+	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventThought, Text: "private reasoning"})
+	m.statusNotice = ""
+	next, cmd = m.handlePanelKey(nilKey("ctrl+o"))
+	m = next.(Model)
+	if m.coachUI.ShowThoughts {
+		t.Fatalf("expected ctrl+o to toggle thoughts off")
+	}
+}
+
+func nilKey(s string) tea.KeyPressMsg {
+	if len(s) == 1 {
+		return tea.KeyPressMsg{Code: rune(s[0]), Text: s}
+	}
+	switch s {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "ctrl+o":
+		return tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
+	default:
+		return tea.KeyPressMsg{}
 	}
 }

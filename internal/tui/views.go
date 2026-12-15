@@ -53,83 +53,79 @@ func (m Model) renderEnvironmentPanel(ex *scenario.Exercise) string {
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	var content string
-	switch m.view {
-	case viewHome:
-		content = m.viewHome()
-	case viewTrackSelect:
-		content = m.viewTrackSelect()
-	case viewExerciseList:
-		content = m.viewExerciseList()
-	case viewExerciseDetail:
-		content = m.viewExerciseDetail()
-	case viewHintPeek:
-		content = m.viewHintPeek()
-	case viewStartConfirm:
-		content = m.viewStartConfirm()
-	case viewCheckRun:
-		content = m.viewCheckRun()
-	}
-	v := tea.NewView(content)
-	v.AltScreen = true
-	v.ReportFocus = true
-	v.MouseMode = tea.MouseModeCellMotion
-	v.WindowTitle = "gymctl shell"
-	if m.selectedEx != nil {
-		v.WindowTitle = "gymctl: " + m.selectedEx.Metadata.Name
-	}
-	v.OnMouse = m.onMouse(content)
-	return v
+	return m.bloomView()
 }
 
 func (m Model) viewHome() string {
 	var b strings.Builder
-	b.WriteString("  " + renderHomeHeader() + "\n\n")
+	b.WriteString("\n")
+
+	width := m.width
+	if width <= 0 {
+		width = 88
+	}
+	ruleW := width - 4
+	if ruleW > 92 {
+		ruleW = 92
+	}
+	if ruleW < 20 {
+		ruleW = 20
+	}
+
+	brand := gradientText("gymctl", m.frame, ColorAccent, ColorSecondary, ColorSuccess)
+	b.WriteString("  " + brand + StyleSecondary.Render(" · jerry's gym"))
+	if m.hasFocus || m.frame > 0 {
+		b.WriteString("   " + pulseDot(m.frame, ColorSuccess) + StyleFooter.Render(" live"))
+	}
+	b.WriteString("\n")
+	b.WriteString("  " + shimmerSweep(ruleW, m.frame) + "\n\n")
 
 	done, total := m.overallProgress()
 
-	barWidth := 40
-	if m.width > 0 && m.width-20 < barWidth {
-		barWidth = m.width - 20
+	barWidth := 38
+	if m.width > 0 && m.width-24 < barWidth {
+		barWidth = m.width - 24
 	}
 	if barWidth < 10 {
 		barWidth = 10
 	}
-	bar := renderProgressBar(done, total, barWidth)
-	progressText := fmt.Sprintf("%s\n\n%s exercises completed out of %s total",
-		bar,
-		StyleHighlight.Render(fmt.Sprintf("%d", done)),
-		StyleHighlight.Render(fmt.Sprintf("%d", total)))
+	bar := animatedBar(done, total, barWidth, m.frame)
+	progressText := fmt.Sprintf("%s\n%s", bar,
+		StyleBody.Render(fmt.Sprintf("%s of %s exercises complete · %d tracks",
+			StyleHighlight.Render(fmt.Sprintf("%d", done)),
+			StyleHighlight.Render(fmt.Sprintf("%d", total)),
+			len(m.tracks))))
+	if active := m.activeExerciseName(); active != "" {
+		progressText += "\n" + pulseDot(m.frame, ColorAccent) + " " +
+			StyleBody.Render("active: ") + StyleHighlight.Render(active) + StyleFooter.Render(" — press enter to browse")
+	}
 
 	tracksBody := "No tracks found."
 	if len(m.tracks) > 0 {
 		lines := make([]string, 0, len(m.tracks))
-		for _, track := range m.tracks {
-			trackProgress := renderProgressBar(track.completed, track.total, 20)
-			lines = append(lines, fmt.Sprintf("%s %s  %s", StyleHighlight.Render("▸"), StyleBody.Render(track.name), trackProgress))
+		for i, track := range m.tracks {
+			trackProgress := animatedBar(track.completed, track.total, 18, m.frame+i*3)
+			lines = append(lines, fmt.Sprintf("%s %s  %s",
+				StyleSecondary.Render("▸"),
+				StyleBody.Render(track.name),
+				trackProgress))
 		}
 		tracksBody = strings.Join(lines, "\n")
 	}
 
-	b.WriteString("  " + renderPanel("jerry says", m.greeting) + "\n")
-	b.WriteString("  " + renderPanel("progress", progressText) + "\n")
-	b.WriteString("  " + renderPanel("tracks", tracksBody) + "\n")
-
-	if active := m.activeExerciseName(); active != "" {
-		b.WriteString("  " + renderPanel("active exercise",
-			StyleHighlight.Render("◉ ")+StyleBody.Render(active)+StyleFooter.Render(" — press enter to browse")) + "\n")
-	}
-
+	b.WriteString("  " + renderPanel("mission control", progressText) + "\n\n")
+	b.WriteString("  " + renderPanel("tracks", tracksBody) + "\n\n")
+	b.WriteString("  " + renderPanel("jerry says", StyleBody.Render(m.greeting)) + "\n\n")
 	b.WriteString("  " + renderPanel("controls", strings.Join([]string{
-		StyleKey.Render("enter") + StyleFooter.Render(" browse exercises"),
-		StyleKey.Render("q") + StyleFooter.Render("     quit"),
-	}, "\n")) + "\n")
+		StyleKeyCap.Render("enter") + StyleFooter.Render("  browse exercises"),
+		StyleKeyCap.Render("q") + StyleFooter.Render("      quit"),
+	}, "\n")) + "\n\n")
 
 	// Jerry idles at the bottom of the home screen, blinking.
-	b.WriteString("\n")
 	for _, ln := range pet.Sprite(pet.Idle, m.frame) {
 		b.WriteString("  " + StyleDim.Render(ln) + "\n")
 	}
+	b.WriteString("  " + StyleSecondary.Render("jerry") + StyleFooter.Render(" · idling · watching the cluster"))
 
 	return b.String()
 }
@@ -138,7 +134,8 @@ func (m Model) viewTrackSelect() string {
 	var b strings.Builder
 
 	b.WriteString("\n")
-	b.WriteString("  " + StyleSectionTitle.Render("select a track") + "\n\n")
+	b.WriteString("  " + StyleSecondary.Render("◆ ") + StyleSectionTitle.Render("select a track") + "  " + StyleFooter.Render(spinner(m.frame)) + "\n")
+	b.WriteString("  " + shimmerSweep(min(60, max(20, m.width-8)), m.frame) + "\n\n")
 
 	var lines []string
 	if len(m.tracks) == 0 {
@@ -146,11 +143,12 @@ func (m Model) viewTrackSelect() string {
 	}
 
 	for i, t := range m.tracks {
+		shortBar := animatedBar(t.completed, t.total, 14, m.frame+i*2)
 		line := fmt.Sprintf("%d. %s  ·  %d/%d complete", i+1, t.name, t.completed, t.total)
 		if i == m.trackCursor {
-			lines = append(lines, StyleSelected.Render("> "+line))
+			lines = append(lines, StyleSelected.Render("> "+line)+"  "+shortBar+" "+pulseDot(m.frame, ColorAccent))
 		} else {
-			lines = append(lines, "  "+StyleBody.Render(line))
+			lines = append(lines, "  "+StyleBody.Render(line)+"  "+shortBar)
 		}
 	}
 	b.WriteString("  " + renderPanel("tracks", strings.Join(lines, "\n")) + "\n")
@@ -171,7 +169,15 @@ func (m Model) viewExerciseList() string {
 	visRows := m.visibleListRows()
 
 	b.WriteString("\n")
-	b.WriteString("  " + StyleTrack.Render(m.selectedTrack) + "\n\n")
+	exercisesAll := m.trackExercises()
+	trackDone := 0
+	for _, entry := range exercisesAll {
+		if st, ok := m.prog.Exercises[entry.Exercise.Metadata.Name]; ok && st.Status == "completed" {
+			trackDone++
+		}
+	}
+	b.WriteString("  " + StyleTrack.Render(m.selectedTrack) + "  " + animatedBar(trackDone, len(exercisesAll), 18, m.frame) + "\n")
+	b.WriteString("  " + shimmerSweep(min(60, max(20, m.width-8)), m.frame) + "\n\n")
 
 	start := m.listScroll
 	end := start + visRows
@@ -230,7 +236,7 @@ func (m Model) viewExerciseList() string {
 		}
 
 		if i == m.exerciseCursor {
-			lines = append(lines, StyleSelected.Render(fmt.Sprintf("> %d. %s", i+1, lineContent)))
+			lines = append(lines, StyleSelected.Render(fmt.Sprintf("> %d. %s", i+1, lineContent))+" "+pulseDot(m.frame, ColorAccent))
 		} else {
 			lines = append(lines, fmt.Sprintf("  %d. %s", i+1, lineContent))
 		}
@@ -415,10 +421,33 @@ func (m Model) petMoodForSelected() pet.Mood {
 // counter (driven by tickMsg) makes him blink.
 func (m Model) renderPetBlock() string {
 	var b strings.Builder
-	for _, ln := range pet.Sprite(m.petMood, m.frame) {
-		b.WriteString("  " + StyleDim.Render(ln) + "\n")
+	sprite := pet.Sprite(m.petMood, m.frame)
+	for i, ln := range sprite {
+		left := "  "
+		right := ""
+		if m.petMood == pet.Celebrate {
+			if i == 0 {
+				right = "  " + sparkle(m.frame, 0)
+			} else if i == 1 {
+				right = " " + sparkle(m.frame, 2)
+			}
+		}
+		if i == 1 && m.petMood == pet.Thinking {
+			right = " " + StyleSecondary.Render(spinner(m.frame))
+		}
+		b.WriteString(left + StyleDim.Render(ln) + right + "\n")
 	}
-	b.WriteString("  " + StyleFooter.Render("jerry · "+m.petMood.Label()))
+	moodColor := ColorAccent
+	switch m.petMood {
+	case pet.Happy, pet.Celebrate:
+		moodColor = ColorSuccess
+	case pet.Sad:
+		moodColor = ColorError
+	case pet.Thinking:
+		moodColor = ColorSecondary
+	}
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(moodColor).Render("jerry") +
+		StyleFooter.Render(" · "+m.petMood.Label()))
 	return b.String()
 }
 
@@ -436,7 +465,12 @@ func (m Model) viewCheckRun() string {
 		title = "running check · " + name
 	}
 	b.WriteString("\n")
-	b.WriteString("  " + StyleCardTitle.Render(title) + "\n")
+	if m.checkRunning {
+		b.WriteString("  " + StyleSecondary.Render(spinner(m.frame)+" ") + StyleSecondary.Bold(true).Render(title) + "  " + StyleFooter.Render("streaming…") + "\n")
+		b.WriteString("  " + shimmerSweep(min(64, max(20, m.width-8)), m.frame) + "\n")
+	} else {
+		b.WriteString("  " + StyleCardTitle.Render(title) + "\n")
+	}
 	if !m.checkRunning && m.statusLine != "" {
 		b.WriteString("  " + StyleDim.Render(m.statusLine) + "\n")
 	}

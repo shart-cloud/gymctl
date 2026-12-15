@@ -123,11 +123,8 @@ func TestCheckEventReducerAccumulatesAndFinalizes(t *testing.T) {
 		t.Fatalf("checkOutput = %#v", m.checkOutput)
 	}
 
-	next, cmd := m.Update(checkEventMsg{done: true, err: nil})
+	next, _ := m.Update(checkEventMsg{done: true, err: nil})
 	m = next.(Model)
-	if cmd != nil {
-		t.Fatal("expected no follow-up command once the stream is done")
-	}
 	if m.checkRunning {
 		t.Fatal("checkRunning should be false after done")
 	}
