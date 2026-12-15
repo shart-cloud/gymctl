@@ -1,0 +1,1737 @@
+package cockpit
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	internalexam "gymctl/internal/exam"
+	"gymctl/internal/mcpserver"
+	"gymctl/internal/scenario"
+	"gymctl/internal/termemu"
+)
+
+type Tab int
+
+const (
+	TabBrief Tab = iota
+	TabAnswers
+	TabChecks
+	TabCoach
+	TabExam
+)
+
+type InputMode int
+
+const (
+	ModeTerminal InputMode = iota // Typing directly into embedded libghostty-vt PTY
+	ModeNormal                    // Vim control & scrollback mode (Ctrl+\ or Ctrl+Space)
+	ModeCommand                   // Vim `:` command bar (:brief, :answers, :check, :coach, :zen, :next, :prev, :goto, :flag, :status, :submit, :q)
+	ModePanel                     // Typing inside Answers form or Coach input (Esc -> Normal)
+)
+
+// QuestionPayload carries refreshed exercise, workspace, and terminal state
+// when hot-swapping questions inside an active exam cockpit.
+type QuestionPayload struct {
+	Exercise      *scenario.Exercise
+	Context       *mcpserver.ExerciseContext
+	WorkDir       string
+	ExamSession   *internalexam.Session
+	Terminal      termemu.Terminal
+	InitialKV     map[string]string
+	TargetSeconds int64
+}
+
+type Config struct {
+	Exercise           *scenario.Exercise
+	Context            *mcpserver.ExerciseContext
+	WorkDir            string
+	ExamSession        *internalexam.Session
+	Terminal           termemu.Terminal // nil when built without -tags ghostty
+	InitialKV          map[string]string
+	StrictLocked       bool
+	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
+	SaveAnswers        func(values map[string]string) error
+	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, error)
+	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error)
+	SwitchExamQuestion func(ctx context.Context, targetIndex int, cols, rows uint16) (*QuestionPayload, error)
+	ToggleExamFlag     func(targetIndex int) (*internalexam.Session, string, error)
+	SubmitExam         func(ctx context.Context) (*internalexam.Session, string, error)
+}
+
+type tickMsg struct{}
+type checkResultMsg struct {
+	summary *mcpserver.CheckSummary
+	err     error
+}
+type coachReplyMsg struct {
+	reply string
+	tier  int
+	err   error
+}
+type examSwitchMsg struct {
+	payload *QuestionPayload
+	err     error
+}
+type examSubmitMsg struct {
+	session   *internalexam.Session
+	scorecard string
+	err       error
+}
+
+type Model struct {
+	cfg               Config
+	width             int
+	height            int
+	mode              InputMode
+	drawerOpen        bool
+	activeTab         Tab
+	startTime         time.Time
+	questionStartTime time.Time
+	statusNotice      string
+	cmdInput          string
+
+	// Brief / Exam panel scrolling
+	briefScroll int
+	examScroll  int
+
+	// Floating modal overlay (Lip Gloss v2 Compositor over Zen terminal)
+	modalOpen bool
+	modalHelp bool
+
+	// Inline answer form state
+	answerFields []scenario.AnswerField
+	answerValues map[string]string
+	answerCursor int
+
+	// Checks state
+	checkSummary *mcpserver.CheckSummary
+	checkRunning bool
+	checkErr     error
+
+	// Coach pane state
+	coachTier    int
+	coachInput   string
+	coachHistory []string
+	coachRunning bool
+
+	// Exam hot-swap & submission state
+	examSwitching  bool
+	examSubmitting bool
+	examScorecard  string
+}
+
+func NewModel(cfg Config) Model {
+	now := time.Now()
+	initialMode := ModeNormal
+	if cfg.Terminal != nil {
+		initialMode = ModeTerminal
+	}
+	m := Model{
+		cfg:               cfg,
+		mode:              initialMode,
+		drawerOpen:        true,
+		activeTab:         TabBrief,
+		startTime:         now,
+		questionStartTime: now,
+	}
+	m.loadExerciseState(cfg.Exercise, cfg.Context, cfg.InitialKV)
+	return m
+}
+
+func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.ExerciseContext, initialKV map[string]string) {
+	var fields []scenario.AnswerField
+	if ex != nil && ex.Spec.Answers != nil {
+		for _, f := range ex.Spec.Answers.Fields {
+			if f.Type != "file_sha256" {
+				fields = append(fields, f)
+			}
+		}
+	}
+	vals := map[string]string{}
+	for k, v := range initialKV {
+		vals[k] = v
+	}
+	tier := 1
+	if exCtx != nil && exCtx.CoachTier > 0 {
+		tier = exCtx.CoachTier
+	}
+	m.answerFields = fields
+	m.answerValues = vals
+	m.answerCursor = 0
+	m.briefScroll = 0
+	m.checkSummary = nil
+	m.checkErr = nil
+	m.checkRunning = false
+	m.coachTier = tier
+	m.coachInput = ""
+	m.coachHistory = nil
+	m.coachRunning = false
+	m.questionStartTime = time.Now()
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(40*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m Model) Init() tea.Cmd {
+	return tickCmd()
+}
+
+func (m *Model) syncTermSize() {
+	if m.cfg.Terminal == nil {
+		return
+	}
+	cols, rows := m.termDimensions()
+	_ = m.cfg.Terminal.Resize(cols, rows)
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.syncTermSize()
+		return m, nil
+
+	case tickMsg:
+		return m, tickCmd()
+
+	case tea.MouseWheelMsg:
+		mouse := msg.Mouse()
+		overPanel := m.modalOpen && !m.modalHelp
+		if !overPanel && m.drawerOpen {
+			overPanel = mouse.X < m.leftPaneWidth()+2
+		}
+		switch mouse.Button {
+		case tea.MouseWheelUp:
+			if overPanel && m.activeTab == TabBrief {
+				if m.briefScroll > 0 {
+					m.briefScroll = max(0, m.briefScroll-3)
+				}
+			} else if overPanel && m.activeTab == TabExam {
+				if m.examScroll > 0 {
+					m.examScroll = max(0, m.examScroll-3)
+				}
+			} else if m.cfg.Terminal != nil {
+				_ = m.cfg.Terminal.ScrollDelta(-3)
+			}
+		case tea.MouseWheelDown:
+			if overPanel && m.activeTab == TabBrief {
+				m.briefScroll += 3
+			} else if overPanel && m.activeTab == TabExam {
+				m.examScroll += 3
+			} else if m.cfg.Terminal != nil {
+				_ = m.cfg.Terminal.ScrollDelta(3)
+			}
+		}
+		return m, nil
+
+	case checkResultMsg:
+		m.checkRunning = false
+		m.checkErr = msg.err
+		if msg.summary != nil {
+			m.checkSummary = msg.summary
+			if msg.summary.AllPassed {
+				m.statusNotice = fmt.Sprintf("All %d/%d checks passed!", msg.summary.PassedCount, msg.summary.TotalCount)
+			} else {
+				m.statusNotice = fmt.Sprintf("Checks: %d/%d passing", msg.summary.PassedCount, msg.summary.TotalCount)
+			}
+		}
+		return m, nil
+
+	case coachReplyMsg:
+		m.coachRunning = false
+		if msg.err != nil {
+			m.coachHistory = append(m.coachHistory, "error: "+msg.err.Error())
+		} else {
+			if msg.tier > 0 {
+				m.coachTier = msg.tier
+			}
+			m.coachHistory = append(m.coachHistory, fmt.Sprintf("coach (L%d): %s", m.coachTier, strings.TrimSpace(msg.reply)))
+		}
+		return m, nil
+
+	case examSwitchMsg:
+		m.examSwitching = false
+		if msg.err != nil {
+			m.statusNotice = "exam switch error: " + msg.err.Error()
+			return m, nil
+		}
+		if msg.payload != nil {
+			m.cfg.Exercise = msg.payload.Exercise
+			m.cfg.Context = msg.payload.Context
+			m.cfg.WorkDir = msg.payload.WorkDir
+			m.cfg.ExamSession = msg.payload.ExamSession
+			if msg.payload.Terminal != nil {
+				m.cfg.Terminal = msg.payload.Terminal
+			}
+			if msg.payload.TargetSeconds > 0 {
+				m.cfg.TargetSeconds = msg.payload.TargetSeconds
+			}
+			m.loadExerciseState(msg.payload.Exercise, msg.payload.Context, msg.payload.InitialKV)
+			m.activeTab = TabBrief
+			m.syncTermSize()
+			if m.cfg.ExamSession != nil {
+				q := m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex]
+				m.statusNotice = fmt.Sprintf("Switched to Q%d/%d: %s", q.Index, len(m.cfg.ExamSession.Questions), q.Exercise)
+			}
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+		}
+		return m, nil
+
+	case examSubmitMsg:
+		m.examSubmitting = false
+		if msg.err != nil {
+			m.statusNotice = "exam submit error: " + msg.err.Error()
+			return m, nil
+		}
+		if msg.session != nil {
+			m.cfg.ExamSession = msg.session
+		}
+		m.cfg.StrictLocked = false
+		m.examScorecard = msg.scorecard
+		m.examScroll = 0
+		m.drawerOpen = true
+		m.activeTab = TabExam
+		m.mode = ModeNormal
+		m.syncTermSize()
+		if msg.session != nil {
+			verdict := "FAIL"
+			if msg.session.Passed {
+				verdict = "PASS"
+			}
+			m.statusNotice = fmt.Sprintf("Exam submitted: %s (%d%%) — coach unlocked!", verdict, msg.session.TotalScorePercent)
+		} else {
+			m.statusNotice = "Exam submitted — coach unlocked!"
+		}
+		return m, nil
+
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	// Always-available global shortcuts.
+	switch key {
+	case "ctrl+q":
+		return m, tea.Quit
+	case "ctrl+\\", "ctrl+space", "ctrl+@":
+		if m.mode == ModeNormal {
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+		} else {
+			m.mode = ModeNormal
+			m.cmdInput = ""
+		}
+		return m, nil
+	case "ctrl+b":
+		return m.toggleBriefView()
+	case "ctrl+a":
+		return m.openTab(TabAnswers, ModePanel)
+	case "ctrl+k":
+		if !m.drawerOpen {
+			m.modalOpen = true
+			m.modalHelp = false
+		}
+		m.activeTab = TabChecks
+		m.mode = ModeNormal
+		m.syncTermSize()
+		return m, m.triggerCheck()
+	case "ctrl+t":
+		return m.openTab(TabCoach, ModePanel)
+	}
+
+	switch m.mode {
+	case ModeTerminal:
+		return m.handleTerminalKey(msg)
+	case ModeNormal:
+		return m.handleNormalKey(msg)
+	case ModeCommand:
+		return m.handleCommandKey(msg)
+	case ModePanel:
+		return m.handlePanelKey(msg)
+	}
+	return m, nil
+}
+
+func (m Model) openTab(tab Tab, targetMode InputMode) (tea.Model, tea.Cmd) {
+	m.modalHelp = false
+	if !m.drawerOpen {
+		// In Zen full-width mode, float the requested tab as a z-indexed modal
+		// directly over the live terminal without resizing the PTY!
+		m.modalOpen = true
+	} else {
+		m.modalOpen = false
+	}
+	m.activeTab = tab
+	m.mode = targetMode
+	m.syncTermSize()
+	return m, nil
+}
+
+func (m Model) toggleBriefView() (tea.Model, tea.Cmd) {
+	m.modalHelp = false
+	if !m.drawerOpen {
+		// Zen mode: toggle centered floating Brief modal over the live PTY!
+		if m.modalOpen && m.activeTab == TabBrief {
+			m.modalOpen = false
+			m.statusNotice = "Floating brief closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			} else {
+				m.mode = ModeNormal
+			}
+			return m, nil
+		}
+		m.modalOpen = true
+		m.activeTab = TabBrief
+		m.mode = ModeNormal
+		m.statusNotice = "Floating brief popped out (j/k scroll · Esc close · :split to dock)"
+		return m, nil
+	}
+	if m.activeTab == TabBrief {
+		m.drawerOpen = false
+		m.modalOpen = false
+		m.syncTermSize()
+		m.statusNotice = "Zen full-width terminal (:brief floats over PTY)"
+		if m.cfg.Terminal != nil {
+			m.mode = ModeTerminal
+		} else {
+			m.mode = ModeNormal
+		}
+		return m, nil
+	}
+	m.activeTab = TabBrief
+	m.mode = ModeNormal
+	return m, nil
+}
+
+func (m Model) handleTerminalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.cfg.Terminal == nil {
+		m.mode = ModeNormal
+		return m, nil
+	}
+	key := msg.String()
+	_, rows := m.termDimensions()
+	half := max(3, int(rows)/2)
+
+	// Allow Shift+PgUp / Shift+PgDn scrolling right inside Terminal mode.
+	switch key {
+	case "shift+pgup":
+		_ = m.cfg.Terminal.ScrollDelta(-half)
+		return m, nil
+	case "shift+pgdown":
+		_ = m.cfg.Terminal.ScrollDelta(half)
+		return m, nil
+	}
+
+	if raw := encodeKey(msg); len(raw) > 0 {
+		if m.cfg.Terminal.IsScrolledUp() {
+			_ = m.cfg.Terminal.ScrollBottom()
+		}
+		_, _ = m.cfg.Terminal.WriteInput(raw)
+	}
+	return m, nil
+}
+
+func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	_, rows := m.termDimensions()
+	half := max(3, int(rows)/2)
+	page := max(5, int(rows)-2)
+
+	switch key {
+	case ":":
+		m.mode = ModeCommand
+		m.cmdInput = ""
+		return m, nil
+	case "i", "a", "enter", "esc":
+		if m.modalOpen {
+			m.modalOpen = false
+			m.modalHelp = false
+			m.statusNotice = "Modal closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+			return m, nil
+		}
+		if m.cfg.Terminal != nil {
+			if key == "i" || key == "a" {
+				_ = m.cfg.Terminal.ScrollBottom()
+			}
+			m.mode = ModeTerminal
+		}
+		return m, nil
+	case "q":
+		if m.modalOpen {
+			m.modalOpen = false
+			m.modalHelp = false
+			m.statusNotice = "Modal closed"
+			if m.cfg.Terminal != nil {
+				m.mode = ModeTerminal
+			}
+			return m, nil
+		}
+		return m, nil
+	case "z":
+		m.modalOpen = false
+		m.modalHelp = false
+		m.drawerOpen = !m.drawerOpen
+		m.syncTermSize()
+		if m.drawerOpen {
+			m.statusNotice = "Split drawer shown"
+		} else {
+			m.statusNotice = "Zen full-width terminal (:brief floats modal over PTY)"
+		}
+		return m, nil
+	case "b":
+		return m.toggleBriefView()
+	case "y":
+		return m.yankContext()
+	case "A":
+		return m.openTab(TabAnswers, ModePanel)
+	case "c":
+		return m.openTab(TabCoach, ModePanel)
+	case "K", "r":
+		if !m.drawerOpen {
+			m.modalOpen = true
+			m.modalHelp = false
+		}
+		m.activeTab = TabChecks
+		m.syncTermSize()
+		return m, m.triggerCheck()
+	case "h":
+		if !m.drawerOpen && !m.modalOpen {
+			m.drawerOpen = true
+			m.syncTermSize()
+		}
+		if m.activeTab == TabAnswers || m.activeTab == TabCoach {
+			m.mode = ModePanel
+		}
+		return m, nil
+	case "l":
+		m.modalOpen = false
+		m.modalHelp = false
+		if m.cfg.Terminal != nil {
+			m.mode = ModeTerminal
+		}
+		return m, nil
+
+	// Vim scrollback motions (scrolls floating modal if open, else libghostty-vt history!).
+	case "k", "up":
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief && m.briefScroll > 0 {
+				m.briefScroll--
+			} else if m.activeTab == TabExam && m.examScroll > 0 {
+				m.examScroll--
+			}
+		} else if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(-1)
+		} else if m.briefScroll > 0 {
+			m.briefScroll--
+		}
+		return m, nil
+	case "j", "down":
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll++
+			} else if m.activeTab == TabExam {
+				m.examScroll++
+			}
+		} else if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(1)
+		} else {
+			m.briefScroll++
+		}
+		return m, nil
+	case "ctrl+u":
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll = max(0, m.briefScroll-half)
+			} else if m.activeTab == TabExam {
+				m.examScroll = max(0, m.examScroll-half)
+			}
+		} else if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(-half)
+		} else {
+			m.briefScroll = max(0, m.briefScroll-half)
+		}
+		return m, nil
+	case "ctrl+d":
+		if m.modalOpen && !m.modalHelp {
+			if m.activeTab == TabBrief {
+				m.briefScroll += half
+			} else if m.activeTab == TabExam {
+				m.examScroll += half
+			}
+		} else if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(half)
+		} else {
+			m.briefScroll += half
+		}
+		return m, nil
+	case "pgup":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(-page)
+		}
+		return m, nil
+	case "pgdown", "ctrl+f":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollDelta(page)
+		}
+		return m, nil
+	case "g":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollTop()
+		} else {
+			m.briefScroll = 0
+		}
+		return m, nil
+	case "G":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollBottom()
+		}
+		return m, nil
+	case "[":
+		if m.drawerOpen && m.activeTab == TabBrief && m.briefScroll > 0 {
+			m.briefScroll = max(0, m.briefScroll-5)
+		} else if m.drawerOpen && m.activeTab == TabExam && m.examScroll > 0 {
+			m.examScroll = max(0, m.examScroll-5)
+		}
+		return m, nil
+	case "]":
+		if m.drawerOpen && m.activeTab == TabBrief {
+			m.briefScroll += 5
+		} else if m.drawerOpen && m.activeTab == TabExam {
+			m.examScroll += 5
+		}
+		return m, nil
+	case ">":
+		if m.hasActiveExam() {
+			return m.triggerExamStep(+1)
+		}
+		return m, nil
+	case "<":
+		if m.hasActiveExam() {
+			return m.triggerExamStep(-1)
+		}
+		return m, nil
+	case "f":
+		if m.hasActiveExam() {
+			return m.toggleExamFlag(m.cfg.ExamSession.CurrentIndex)
+		}
+		return m, nil
+	case "e":
+		if m.cfg.ExamSession != nil || m.examScorecard != "" {
+			return m.openTab(TabExam, ModeNormal)
+		}
+		return m, nil
+	case "?":
+		m.modalOpen = !m.modalOpen || !m.modalHelp
+		m.modalHelp = m.modalOpen
+		if m.modalOpen {
+			m.statusNotice = "Help overlay shown (Esc or q to close)"
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "esc":
+		m.cmdInput = ""
+		m.mode = ModeNormal
+		return m, nil
+	case "backspace":
+		if len(m.cmdInput) > 0 {
+			m.cmdInput = m.cmdInput[:len(m.cmdInput)-1]
+		} else {
+			m.mode = ModeNormal
+		}
+		return m, nil
+	case "space":
+		m.cmdInput += " "
+		return m, nil
+	case "enter":
+		raw := strings.TrimSpace(m.cmdInput)
+		m.cmdInput = ""
+		return m.executeCommand(raw)
+	default:
+		if msg.Text != "" {
+			m.cmdInput += msg.Text
+		}
+	}
+	return m, nil
+}
+
+// executeCommand handles Vim-style `:` commands.
+func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
+	if raw == "" {
+		m.mode = ModeNormal
+		return m, nil
+	}
+	fields := strings.Fields(raw)
+	verb := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
+
+	switch verb {
+	case "q", "quit", "wq", "exit":
+		return m, tea.Quit
+
+	case "brief", "b":
+		return m.toggleBriefView()
+
+	case "pop", "float":
+		m.drawerOpen = false
+		m.modalOpen = true
+		m.modalHelp = false
+		m.syncTermSize()
+		m.mode = ModeNormal
+		if m.activeTab == TabAnswers || m.activeTab == TabCoach {
+			m.mode = ModePanel
+		}
+		m.statusNotice = "Floating panel over Zen terminal (Esc close · :split dock)"
+		return m, nil
+
+	case "yank", "y":
+		m.mode = ModeNormal
+		return m.yankContext()
+
+	case "answers", "answer", "ans", "a":
+		return m.openTab(TabAnswers, ModePanel)
+
+	case "check", "checks", "k":
+		m.modalHelp = false
+		if !m.drawerOpen {
+			m.modalOpen = true
+		}
+		m.activeTab = TabChecks
+		m.mode = ModeNormal
+		m.syncTermSize()
+		return m, m.triggerCheck()
+
+	case "coach", "tutor", "c":
+		m.modalHelp = false
+		if !m.drawerOpen {
+			m.modalOpen = true
+		}
+		m.activeTab = TabCoach
+		m.mode = ModePanel
+		m.syncTermSize()
+		if rest != "" {
+			return m.submitCoachQuestion(rest)
+		}
+		return m, nil
+
+	case "zen", "hide", "close":
+		m.drawerOpen = false
+		m.modalOpen = false
+		m.modalHelp = false
+		m.syncTermSize()
+		if m.cfg.Terminal != nil {
+			m.mode = ModeTerminal
+		} else {
+			m.mode = ModeNormal
+		}
+		m.statusNotice = "Zen full-width terminal (:brief floats modal · :split docks drawer)"
+		return m, nil
+
+	case "split", "open", "show", "dock":
+		m.drawerOpen = true
+		m.modalOpen = false
+		m.modalHelp = false
+		m.syncTermSize()
+		m.mode = ModeNormal
+		m.statusNotice = "Split drawer docked"
+		return m, nil
+
+	case "top":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollTop()
+		}
+		m.mode = ModeNormal
+		return m, nil
+
+	case "bottom", "bot", "tail":
+		if m.cfg.Terminal != nil {
+			_ = m.cfg.Terminal.ScrollBottom()
+		}
+		if m.cfg.Terminal != nil {
+			m.mode = ModeTerminal
+		} else {
+			m.mode = ModeNormal
+		}
+		return m, nil
+
+	case "next", "n":
+		m.mode = ModeNormal
+		return m.triggerExamStep(+1)
+
+	case "prev", "previous", "p":
+		m.mode = ModeNormal
+		return m.triggerExamStep(-1)
+
+	case "goto", "go":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session (start with `gymctl exam start <exam-id> --cockpit`)"
+			return m, nil
+		}
+		if rest == "" {
+			m.statusNotice = fmt.Sprintf("Usage: :goto <1..%d>", len(m.cfg.ExamSession.Questions))
+			return m, nil
+		}
+		n, err := strconv.Atoi(rest)
+		if err != nil || n < 1 || n > len(m.cfg.ExamSession.Questions) {
+			m.statusNotice = fmt.Sprintf("Invalid question %q (1..%d)", rest, len(m.cfg.ExamSession.Questions))
+			return m, nil
+		}
+		return m.triggerExamSwitch(n - 1)
+
+	case "flag", "f":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session"
+			return m, nil
+		}
+		idx := m.cfg.ExamSession.CurrentIndex
+		if rest != "" {
+			n, err := strconv.Atoi(rest)
+			if err != nil || n < 1 || n > len(m.cfg.ExamSession.Questions) {
+				m.statusNotice = fmt.Sprintf("Invalid question %q (1..%d)", rest, len(m.cfg.ExamSession.Questions))
+				return m, nil
+			}
+			idx = n - 1
+		}
+		return m.toggleExamFlag(idx)
+
+	case "status", "exam", "e":
+		if m.cfg.ExamSession == nil && m.examScorecard == "" {
+			m.mode = ModeNormal
+			m.statusNotice = "No exam session active"
+			return m, nil
+		}
+		return m.openTab(TabExam, ModeNormal)
+
+	case "submit":
+		m.mode = ModeNormal
+		if !m.hasActiveExam() {
+			m.statusNotice = "No active exam session to submit"
+			return m, nil
+		}
+		m.statusNotice = fmt.Sprintf("Confirm grading all %d questions: type :submit! to finish exam", len(m.cfg.ExamSession.Questions))
+		return m, nil
+
+	case "submit!":
+		m.mode = ModeNormal
+		return m.triggerExamSubmit()
+
+	case "help", "h":
+		m.mode = ModeNormal
+		m.modalOpen = true
+		m.modalHelp = true
+		m.statusNotice = "Help overlay shown (Esc or q to close)"
+		return m, nil
+
+	default:
+		m.mode = ModeNormal
+		m.statusNotice = fmt.Sprintf("Unknown command :%s (try :help)", verb)
+		return m, nil
+	}
+}
+
+// yankContext copies the most relevant path or output to the OS clipboard via
+// Bubble Tea v2.3 native OSC 52 SetClipboard.
+func (m Model) yankContext() (tea.Model, tea.Cmd) {
+	var text, label string
+	switch {
+	case m.activeTab == TabCoach && len(m.coachHistory) > 0:
+		text = m.coachHistory[len(m.coachHistory)-1]
+		label = "latest coach message"
+	case m.activeTab == TabChecks && m.checkSummary != nil:
+		var lines []string
+		for _, c := range m.checkSummary.Checks {
+			mark := "FAIL"
+			if c.Passed {
+				mark = "PASS"
+			}
+			lines = append(lines, fmt.Sprintf("[%s] %s %s", mark, c.Name, c.Message))
+		}
+		text = strings.Join(lines, "\n")
+		label = "check results"
+	case m.cfg.Context != nil && len(m.cfg.Context.WorkspaceFiles) > 0:
+		chosen := m.cfg.Context.WorkspaceFiles[0]
+		for _, f := range m.cfg.Context.WorkspaceFiles {
+			low := strings.ToLower(f)
+			if strings.HasSuffix(low, ".pcap") || strings.HasSuffix(low, ".pcapng") || strings.HasSuffix(low, ".rw") {
+				chosen = f
+				break
+			}
+		}
+		text = chosen
+		label = chosen
+	default:
+		text = m.cfg.WorkDir
+		label = m.cfg.WorkDir
+	}
+	if strings.TrimSpace(text) == "" {
+		m.statusNotice = "Nothing to yank"
+		return m, nil
+	}
+	m.statusNotice = "Yanked (OSC 52): " + trimRunes(label, 42)
+	return m, tea.SetClipboard(text)
+}
+
+func (m Model) hasActiveExam() bool {
+	return m.cfg.ExamSession != nil &&
+		m.cfg.ExamSession.Status == internalexam.StatusActive &&
+		len(m.cfg.ExamSession.Questions) > 0
+}
+
+func (m Model) currentQuestionElapsedSec() int64 {
+	since := int64(time.Since(m.questionStartTime).Seconds())
+	if since < 0 {
+		since = 0
+	}
+	if m.hasActiveExam() && m.cfg.ExamSession.CurrentIndex >= 0 && m.cfg.ExamSession.CurrentIndex < len(m.cfg.ExamSession.Questions) {
+		return m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex].ActiveSeconds + since
+	}
+	return since
+}
+
+func (m Model) effectiveTargetSec() int64 {
+	if m.cfg.TargetSeconds > 0 {
+		return m.cfg.TargetSeconds
+	}
+	if m.hasActiveExam() && m.cfg.ExamSession.DurationMinutes > 0 && len(m.cfg.ExamSession.Questions) > 0 {
+		return int64(m.cfg.ExamSession.DurationMinutes*60) / int64(len(m.cfg.ExamSession.Questions))
+	}
+	return 0
+}
+
+func (m Model) triggerExamStep(delta int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	n := len(m.cfg.ExamSession.Questions)
+	target := (m.cfg.ExamSession.CurrentIndex + delta + n) % n
+	return m.triggerExamSwitch(target)
+}
+
+func (m Model) triggerExamSwitch(targetIdx int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	if m.cfg.SwitchExamQuestion == nil {
+		m.statusNotice = "Exam hot-swap unavailable in this view"
+		return m, nil
+	}
+	if m.examSwitching || m.examSubmitting {
+		return m, nil
+	}
+	if targetIdx < 0 || targetIdx >= len(m.cfg.ExamSession.Questions) {
+		return m, nil
+	}
+	// Save any unsaved inline answers before leaving this question.
+	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
+		_ = m.cfg.SaveAnswers(m.answerValues)
+	}
+	m.examSwitching = true
+	m.statusNotice = fmt.Sprintf("Switching to Q%d/%d...", targetIdx+1, len(m.cfg.ExamSession.Questions))
+	switchFn := m.cfg.SwitchExamQuestion
+	cols, rows := m.termDimensions()
+	return m, func() tea.Msg {
+		payload, err := switchFn(context.Background(), targetIdx, cols, rows)
+		return examSwitchMsg{payload: payload, err: err}
+	}
+}
+
+func (m Model) toggleExamFlag(targetIdx int) (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() || m.cfg.ToggleExamFlag == nil {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	sess, notice, err := m.cfg.ToggleExamFlag(targetIdx)
+	if err != nil {
+		m.statusNotice = "flag error: " + err.Error()
+		return m, nil
+	}
+	if sess != nil {
+		m.cfg.ExamSession = sess
+	}
+	m.statusNotice = notice
+	return m, nil
+}
+
+func (m Model) triggerExamSubmit() (tea.Model, tea.Cmd) {
+	if !m.hasActiveExam() || m.cfg.SubmitExam == nil {
+		m.statusNotice = "No active exam session"
+		return m, nil
+	}
+	if m.examSubmitting || m.examSwitching {
+		return m, nil
+	}
+	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
+		_ = m.cfg.SaveAnswers(m.answerValues)
+	}
+	m.examSubmitting = true
+	m.statusNotice = fmt.Sprintf("Grading all %d exam questions...", len(m.cfg.ExamSession.Questions))
+	submitFn := m.cfg.SubmitExam
+	return m, func() tea.Msg {
+		sess, card, err := submitFn(context.Background())
+		return examSubmitMsg{session: sess, scorecard: card, err: err}
+	}
+}
+
+func (m Model) triggerCheck() tea.Cmd {
+	if m.cfg.RunCheck == nil || m.checkRunning {
+		return nil
+	}
+	m.checkRunning = true
+	m.statusNotice = "Running checks..."
+	fn := m.cfg.RunCheck
+	elapsed := m.currentQuestionElapsedSec()
+	return func() tea.Msg {
+		sum, err := fn(context.Background(), elapsed)
+		return checkResultMsg{summary: sum, err: err}
+	}
+}
+
+func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
+	if m.cfg.StrictLocked {
+		m.statusNotice = "Strict exam active — coach locked until `gymctl exam submit`"
+		return m, nil
+	}
+	if q == "" || m.coachRunning || m.cfg.AskCoach == nil {
+		return m, nil
+	}
+	escalate := false
+	if strings.EqualFold(q, "/deeper") || strings.EqualFold(q, "/d") {
+		escalate = true
+		q = "I need the next coaching level based on my current terminal output and checks."
+	}
+	m.coachHistory = append(m.coachHistory, "you: "+q)
+	m.coachInput = ""
+	m.coachRunning = true
+	askFn := m.cfg.AskCoach
+	term := m.cfg.Terminal
+	return m, func() tea.Msg {
+		var snap *termemu.Snapshot
+		if term != nil {
+			if s, err := term.Snapshot(80); err == nil && s.Active {
+				snap = &s
+			}
+		}
+		reply, tier, err := askFn(context.Background(), q, snap, escalate)
+		return coachReplyMsg{reply: reply, tier: tier, err: err}
+	}
+}
+
+func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "esc" {
+		m.mode = ModeNormal
+		return m, nil
+	}
+
+	switch m.activeTab {
+	case TabBrief:
+		switch key {
+		case "up", "k":
+			if m.briefScroll > 0 {
+				m.briefScroll--
+			}
+		case "down", "j":
+			m.briefScroll++
+		}
+
+	case TabExam:
+		switch key {
+		case "up", "k":
+			if m.examScroll > 0 {
+				m.examScroll--
+			}
+		case "down", "j":
+			m.examScroll++
+		}
+
+	case TabAnswers:
+		if len(m.answerFields) == 0 {
+			return m, nil
+		}
+		curKey := m.answerFields[m.answerCursor].Key
+		switch key {
+		case "up":
+			if m.answerCursor > 0 {
+				m.answerCursor--
+			}
+		case "down", "tab":
+			m.answerCursor = (m.answerCursor + 1) % len(m.answerFields)
+		case "backspace":
+			val := m.answerValues[curKey]
+			if len(val) > 0 {
+				m.answerValues[curKey] = val[:len(val)-1]
+			}
+		case "enter":
+			if m.cfg.SaveAnswers != nil {
+				if err := m.cfg.SaveAnswers(m.answerValues); err != nil {
+					m.statusNotice = "save error: " + err.Error()
+				} else {
+					m.statusNotice = "Saved answer.txt — run :check or Ctrl+K to grade"
+				}
+			}
+			m.answerCursor = (m.answerCursor + 1) % len(m.answerFields)
+		case "space":
+			m.answerValues[curKey] += " "
+		default:
+			if msg.Text != "" {
+				m.answerValues[curKey] += msg.Text
+			}
+		}
+
+	case TabChecks:
+		if key == "enter" || key == "r" {
+			return m, m.triggerCheck()
+		}
+
+	case TabCoach:
+		if m.cfg.StrictLocked {
+			return m, nil
+		}
+		switch key {
+		case "backspace":
+			if len(m.coachInput) > 0 {
+				m.coachInput = m.coachInput[:len(m.coachInput)-1]
+			}
+		case "space":
+			m.coachInput += " "
+		case "enter":
+			return m.submitCoachQuestion(strings.TrimSpace(m.coachInput))
+		default:
+			if msg.Text != "" {
+				m.coachInput += msg.Text
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m Model) leftPaneWidth() int {
+	w := m.width
+	if w < 60 {
+		w = 110
+	}
+	leftW := (w * 38) / 100
+	if leftW < 34 {
+		leftW = 34
+	}
+	return leftW
+}
+
+func (m Model) termDimensions() (uint16, uint16) {
+	w, h := m.width, m.height
+	if w < 60 {
+		w = 110
+	}
+	if h < 16 {
+		h = 32
+	}
+	cols := w - 4
+	if m.drawerOpen {
+		cols = w - m.leftPaneWidth() - 6
+	}
+	rows := h - 5
+	if cols < 20 {
+		cols = 20
+	}
+	if rows < 6 {
+		rows = 6
+	}
+	return uint16(cols), uint16(rows)
+}
+
+func (m Model) View() tea.View {
+	w, h := m.width, m.height
+	if w < 60 {
+		w = 110
+	}
+	if h < 16 {
+		h = 32
+	}
+
+	header := m.renderHeader(w)
+	bodyH := h - 4
+	if bodyH < 10 {
+		bodyH = 10
+	}
+
+	termFocused := m.mode == ModeTerminal
+	leftBorderColor := lipgloss.Color("240")
+	rightBorderColor := lipgloss.Color("240")
+	switch m.mode {
+	case ModeTerminal:
+		rightBorderColor = lipgloss.Color("86")
+	case ModeNormal, ModeCommand:
+		rightBorderColor = lipgloss.Color("220")
+		leftBorderColor = lipgloss.Color("220")
+	case ModePanel:
+		leftBorderColor = lipgloss.Color("212")
+	}
+
+	var rightContent string
+	if m.cfg.Terminal != nil {
+		rendered, err := m.cfg.Terminal.RenderANSI(termFocused)
+		if err != nil {
+			rightContent = fmt.Sprintf("terminal render error: %v", err)
+		} else {
+			rightContent = rendered
+		}
+	} else {
+		rightContent = strings.Join([]string{
+			"",
+			"  Embedded libghostty-vt terminal is disabled in this pure-Go build.",
+			"",
+			"  Rebuild with `make build-ghostty` (or `-tags ghostty`) to enable",
+			"  the live split-pane PTY shell right here.",
+			"",
+			"  Workspace: " + m.cfg.WorkDir,
+			"  Use :brief, :answers, :check, :coach, :zen, :q in Normal mode.",
+		}, "\n")
+	}
+
+	var body string
+	if m.drawerOpen {
+		leftW := m.leftPaneWidth()
+		rightW := w - leftW - 4
+		if rightW < 24 {
+			rightW = 24
+		}
+		leftContent := m.renderLeftPanel(leftW-4, bodyH-2)
+		leftPane := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(leftBorderColor).
+			Width(leftW).
+			Height(bodyH).
+			Padding(0, 1).
+			Render(leftContent)
+
+		rightPane := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(rightBorderColor).
+			Width(rightW).
+			Height(bodyH).
+			Render(rightContent)
+
+		body = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
+	} else {
+		rightPane := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(rightBorderColor).
+			Width(w - 2).
+			Height(bodyH).
+			Render(rightContent)
+		body = rightPane
+	}
+
+	footer := m.renderFooter(w)
+	content := header + "\n" + body + "\n" + footer
+
+	// Lip Gloss v2.1 Compositor: float a centered z-indexed modal directly over
+	// the live terminal without resizing or reflowing the embedded PTY!
+	if m.modalOpen {
+		modalW := min(max(56, (w*68)/100), w-6)
+		modalH := min(max(14, (h*72)/100), h-6)
+		var modalInner string
+		modalTitle := "Floating Panel"
+		if m.modalHelp {
+			modalTitle = "gymctl cockpit — Vim & Exam Commands (Esc/q to close)"
+			modalInner = m.renderHelpModal()
+		} else {
+			modalTitle = "Floating Drawer — Esc close · :split dock"
+			modalInner = m.renderLeftPanel(modalW-6, modalH-4)
+		}
+		modalHeader := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(modalTitle) + "\n"
+		modalBox := lipgloss.NewStyle().
+			Border(lipgloss.DoubleBorder()).
+			BorderForeground(lipgloss.Color("212")).
+			Background(lipgloss.Color("235")).
+			Width(modalW).
+			Height(modalH).
+			Padding(0, 1).
+			Render(modalHeader + modalInner)
+
+		mx := max(1, (w-modalW)/2)
+		my := max(1, (h-modalH)/2)
+		comp := lipgloss.NewCompositor(
+			lipgloss.NewLayer(content).ID("base").Z(0),
+			lipgloss.NewLayer(modalBox).ID("modal").X(mx).Y(my).Z(10),
+		)
+		content = comp.Render()
+	}
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	title := "gymctl cockpit"
+	if m.cfg.Exercise != nil {
+		title = "gymctl cockpit: " + m.cfg.Exercise.Metadata.Name
+	}
+	v.WindowTitle = title
+
+	// Bubble Tea v2.3 native terminal progress bar (OSC 9;4) & program status (OSC 7501).
+	v.ProgressBar = m.buildProgressBar()
+	v.ProgramStatus = m.buildProgramStatus(title)
+	return v
+}
+
+func (m Model) buildProgressBar() *tea.ProgressBar {
+	if m.checkRunning || m.coachRunning || m.examSubmitting || m.examSwitching {
+		return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+	}
+	targetSec := m.effectiveTargetSec()
+	if targetSec <= 0 {
+		return nil
+	}
+	elapsedSec := m.currentQuestionElapsedSec()
+	pct := int((elapsedSec * 100) / targetSec)
+	if pct < 1 {
+		pct = 1
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	switch {
+	case elapsedSec > targetSec:
+		return tea.NewProgressBar(tea.ProgressBarError, 100)
+	case pct >= 75:
+		return tea.NewProgressBar(tea.ProgressBarWarning, pct)
+	default:
+		return tea.NewProgressBar(tea.ProgressBarDefault, pct)
+	}
+}
+
+func (m Model) buildProgramStatus(title string) *tea.ProgramStatus {
+	switch {
+	case m.checkRunning:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Running checks"}
+	case m.coachRunning:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Socratic coach thinking"}
+	case m.examSubmitting:
+		return &tea.ProgramStatus{State: tea.ProgramStateWorking, App: "gymctl", Title: title, Message: "Grading exam"}
+	case m.checkSummary != nil && m.checkSummary.AllPassed:
+		return &tea.ProgramStatus{State: tea.ProgramStateDone, App: "gymctl", Title: title, Message: "All checks passed"}
+	default:
+		return &tea.ProgramStatus{State: tea.ProgramStateIdle, App: "gymctl", Title: title}
+	}
+}
+
+func (m Model) renderHelpModal() string {
+	lines := []string{
+		"",
+		"  Modes:",
+		"    Ctrl+\\ / Ctrl+Space   Toggle [TERMINAL] <-> [NORMAL]",
+		"    i / a / Enter / Esc   Return to [TERMINAL] (or close floating modal)",
+		"    :                     Open Vim [COMMAND] bar",
+		"",
+		"  Layout & Pop-Out Modals:",
+		"    z / :zen              Full-width Zen terminal (no side drawer)",
+		"    b / :brief / Ctrl+B   Toggle Brief (floats as modal in Zen mode!)",
+		"    :pop                  Float active tab over full-width terminal",
+		"    :split                Dock side-by-side split drawer",
+		"    y / :yank             Copy artifact path / coach / check output (OSC 52)",
+		"",
+		"  Scrollback (libghostty-vt):",
+		"    k/j · Ctrl+U/D · g/G  Line / half-page / top / bottom in Normal mode",
+		"    Mouse Wheel / Shift+PgUp/Dn  Scroll directly inside Terminal mode",
+		"",
+		"  Exam Navigation (active exam session):",
+		"    :next / :prev / </>   Hot-swap next / previous question workspace",
+		"    :goto <n>             Jump to question N (1-based)",
+		"    :flag [n] / f         Toggle ★ review flag",
+		"    :status / e           Open Exam navigator & scorecard tab",
+		"    :submit -> :submit!   Grade all questions & unlock coach",
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderHeader(width int) string {
+	title := "gymctl cockpit"
+	if m.cfg.Exercise != nil {
+		title = m.cfg.Exercise.Metadata.Name
+	}
+
+	elapsedSec := m.currentQuestionElapsedSec()
+	targetSec := m.effectiveTargetSec()
+	paceBadge := formatPaceBadge(elapsedSec, targetSec)
+
+	clock := paceBadge
+	if m.hasActiveExam() {
+		q := m.cfg.ExamSession.Questions[m.cfg.ExamSession.CurrentIndex]
+		flag := ""
+		if q.Flagged {
+			flag = " ★"
+		}
+		clock = fmt.Sprintf("EXAM %s · Q%d/%d%s · %s left  |  %s",
+			strings.ToUpper(m.cfg.ExamSession.ExamID),
+			q.Index,
+			len(m.cfg.ExamSession.Questions),
+			flag,
+			m.cfg.ExamSession.Remaining(time.Now().UTC()),
+			paceBadge,
+		)
+	}
+	checkBadge := ""
+	if m.checkSummary != nil {
+		checkBadge = fmt.Sprintf("  |  checks %d/%d", m.checkSummary.PassedCount, m.checkSummary.TotalCount)
+	}
+	scrollBadge := ""
+	if m.cfg.Terminal != nil && m.cfg.Terminal.IsScrolledUp() {
+		scrollBadge = "  |  [SCROLLBACK · G bottom]"
+	}
+	bar := fmt.Sprintf(" %s  |  %s%s%s", title, clock, checkBadge, scrollBadge)
+	return lipgloss.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("230")).
+		Background(lipgloss.Color("62")).
+		Width(width).
+		Render(bar)
+}
+
+func formatMMSS(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	return fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+}
+
+func formatPaceBadge(elapsedSec, targetSec int64) string {
+	if targetSec <= 0 {
+		return fmt.Sprintf("elapsed %s", formatMMSS(elapsedSec))
+	}
+	ratio := float64(elapsedSec) / float64(targetSec)
+	label := fmt.Sprintf("pace %s/%s", formatMMSS(elapsedSec), formatMMSS(targetSec))
+	switch {
+	case ratio > 1.0:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(lipgloss.Color("160")).Render(" OVER " + formatMMSS(elapsedSec) + "/" + formatMMSS(targetSec) + " ")
+	case ratio >= 0.75:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("226")).Render(label)
+	default:
+		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("120")).Render(label)
+	}
+}
+
+func (m Model) renderLeftPanel(innerW, innerH int) string {
+	tabLabels := []struct {
+		t    Tab
+		name string
+	}{
+		{TabBrief, "Brief"},
+		{TabAnswers, "Answers"},
+		{TabChecks, "Checks"},
+		{TabCoach, "Coach"},
+	}
+	if m.cfg.ExamSession != nil || m.examScorecard != "" {
+		tabLabels = append(tabLabels, struct {
+			t    Tab
+			name string
+		}{TabExam, "Exam"})
+	}
+	var tabs []string
+	for _, tl := range tabLabels {
+		st := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+		if m.activeTab == tl.t {
+			st = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Underline(true)
+		}
+		tabs = append(tabs, st.Render(tl.name))
+	}
+	header := strings.Join(tabs, "  ") + "\n" + strings.Repeat("─", max(10, innerW)) + "\n"
+
+	var body string
+	switch m.activeTab {
+	case TabExam:
+		var raw string
+		if m.examScorecard != "" {
+			raw = m.examScorecard
+		} else if m.cfg.ExamSession != nil {
+			var b strings.Builder
+			s := m.cfg.ExamSession
+			flagged := 0
+			visited := 0
+			for _, q := range s.Questions {
+				if q.Flagged {
+					flagged++
+				}
+				if q.Visited {
+					visited++
+				}
+			}
+			fmt.Fprintf(&b, "%s (%s mode)\n", s.ExamName, s.Mode)
+			fmt.Fprintf(&b, "Visited: %d/%d · Flagged: %d · Pace target: %s/Q\n",
+				visited, len(s.Questions), flagged, formatMMSS(m.effectiveTargetSec()))
+			b.WriteString("Commands: :next :prev :goto <n> :flag [n] :submit!\n\n")
+			for i, q := range s.Questions {
+				cur := " "
+				if i == s.CurrentIndex {
+					cur = "▸"
+				}
+				vis := "○"
+				if q.Visited {
+					vis = "●"
+				}
+				flg := " "
+				if q.Flagged {
+					flg = "★"
+				}
+				sec := q.ActiveSeconds
+				if i == s.CurrentIndex && s.Status == internalexam.StatusActive {
+					sec = m.currentQuestionElapsedSec()
+				}
+				fmt.Fprintf(&b, "%s Q%-2d %s %s %-24s %s\n",
+					cur, q.Index, vis, flg, trimRunes(q.Exercise, 24), formatMMSS(sec))
+			}
+			raw = b.String()
+		} else {
+			raw = "No exam session active."
+		}
+		lines := wrapLines(raw, innerW)
+		start := m.examScroll
+		if start >= len(lines) {
+			start = max(0, len(lines)-1)
+		}
+		end := min(len(lines), start+max(4, innerH-3))
+		body = strings.Join(lines[start:end], "\n")
+
+	case TabBrief:
+		var b strings.Builder
+		if m.cfg.Context != nil {
+			fmt.Fprintf(&b, "%s\n", m.cfg.Context.Title)
+			if m.cfg.Context.Objective != "" {
+				fmt.Fprintf(&b, "Objective %s · %s\n\n", m.cfg.Context.Objective, m.cfg.Context.Difficulty)
+			}
+			b.WriteString(strings.TrimSpace(m.cfg.Context.Description) + "\n")
+			if len(m.cfg.Context.WorkspaceFiles) > 0 {
+				b.WriteString("\nArtifacts:\n")
+				for _, f := range m.cfg.Context.WorkspaceFiles {
+					fmt.Fprintf(&b, "  • %s\n", f)
+				}
+			}
+		}
+		lines := wrapLines(b.String(), innerW)
+		start := m.briefScroll
+		if start >= len(lines) {
+			start = max(0, len(lines)-1)
+		}
+		end := min(len(lines), start+max(4, innerH-3))
+		body = strings.Join(lines[start:end], "\n")
+
+	case TabAnswers:
+		if len(m.answerFields) == 0 {
+			body = "This exercise does not declare spec.answers fields.\nWrite answers in the terminal pane directly."
+		} else {
+			var b strings.Builder
+			b.WriteString("Up/Down select · Type value · Enter saves · Esc -> Normal\n\n")
+			for i, f := range m.answerFields {
+				prefix := "  "
+				if i == m.answerCursor && m.mode == ModePanel {
+					prefix = "▸ "
+				}
+				val := m.answerValues[f.Key]
+				fmt.Fprintf(&b, "%s%s: %s\n", prefix, f.Key, val)
+				if f.Prompt != "" {
+					fmt.Fprintf(&b, "    %s\n", lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render(f.Prompt))
+				}
+			}
+			body = b.String()
+		}
+
+	case TabChecks:
+		if m.checkRunning {
+			body = "Running checks..."
+		} else if m.checkErr != nil {
+			body = "Check error: " + m.checkErr.Error()
+		} else if m.checkSummary == nil {
+			body = "Run :check (or Ctrl+K) to grade."
+		} else {
+			var b strings.Builder
+			fmt.Fprintf(&b, "Passed: %d/%d\n\n", m.checkSummary.PassedCount, m.checkSummary.TotalCount)
+			for _, c := range m.checkSummary.Checks {
+				mark := "✗"
+				if c.Passed {
+					mark = "✓"
+				}
+				if c.Message != "" {
+					fmt.Fprintf(&b, "[%s] %s — %s\n", mark, c.Name, c.Message)
+				} else {
+					fmt.Fprintf(&b, "[%s] %s\n", mark, c.Name)
+				}
+			}
+			body = b.String()
+		}
+
+	case TabCoach:
+		if m.cfg.StrictLocked {
+			body = "Strict exam mode is active.\nCoaching is locked until `gymctl exam submit`."
+		} else {
+			var b strings.Builder
+			fmt.Fprintf(&b, "Socratic Coach (L%d) · sees live terminal · /deeper escalates · Esc -> Normal\n\n", m.coachTier)
+			if len(m.coachHistory) == 0 {
+				b.WriteString("Ask a question below and press Enter.\n")
+			} else {
+				wrapped := wrapLines(strings.Join(m.coachHistory, "\n\n"), innerW)
+				maxHist := max(4, innerH-7)
+				if len(wrapped) > maxHist {
+					wrapped = wrapped[len(wrapped)-maxHist:]
+				}
+				b.WriteString(strings.Join(wrapped, "\n") + "\n")
+			}
+			if m.coachRunning {
+				b.WriteString("\n[thinking...]\n")
+			}
+			fmt.Fprintf(&b, "\nyou> %s█", m.coachInput)
+			body = b.String()
+		}
+	}
+
+	return header + body
+}
+
+func (m Model) renderFooter(width int) string {
+	if m.mode == ModeCommand {
+		return lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("220")).
+			Width(width).
+			Render(":" + m.cmdInput + "█")
+	}
+
+	modeBadge := ""
+	help := ""
+	switch m.mode {
+	case ModeTerminal:
+		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" [TERMINAL] ")
+		help = "Ctrl+\\ / Ctrl+Space Normal+Scroll  ·  Wheel / Shift+PgUp/Dn Scroll  ·  Ctrl+Q Quit"
+	case ModeNormal:
+		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(" [NORMAL] ")
+		if m.hasActiveExam() {
+			help = ":next :prev :goto :flag :status :submit! :brief :answers :zen :q  ·  </> Nav  ·  f Flag  ·  i Term"
+		} else {
+			help = ":cmd (:brief :answers :check :coach :zen :q)  ·  k/j Ctrl+U/D g/G Scroll  ·  z Zen  ·  i Terminal"
+		}
+	case ModePanel:
+		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Render(" [PANEL] ")
+		help = "Esc Normal  ·  Ctrl+\\ Normal  ·  Ctrl+K Check  ·  Ctrl+Q Quit"
+	}
+
+	notice := ""
+	if m.statusNotice != "" {
+		notice = "  |  " + m.statusNotice
+	}
+	return modeBadge + lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Render(help+notice)
+}
+
+func trimRunes(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 1 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-1] + "…"
+}
+
+func wrapLines(text string, width int) []string {
+	if width < 10 {
+		width = 40
+	}
+	var out []string
+	for _, rawLine := range strings.Split(text, "\n") {
+		if len(rawLine) <= width {
+			out = append(out, rawLine)
+			continue
+		}
+		words := strings.Fields(rawLine)
+		cur := ""
+		for _, w := range words {
+			if cur == "" {
+				cur = w
+			} else if len(cur)+1+len(w) <= width {
+				cur += " " + w
+			} else {
+				out = append(out, cur)
+				cur = w
+			}
+		}
+		if cur != "" {
+			out = append(out, cur)
+		}
+	}
+	return out
+}
+
+func encodeKey(msg tea.KeyPressMsg) []byte {
+	switch msg.String() {
+	case "enter":
+		return []byte{'\r'}
+	case "backspace":
+		return []byte{0x7f}
+	case "tab":
+		return []byte{'\t'}
+	case "esc":
+		return []byte{0x1b}
+	case "up":
+		return []byte("\x1b[A")
+	case "down":
+		return []byte("\x1b[B")
+	case "right":
+		return []byte("\x1b[C")
+	case "left":
+		return []byte("\x1b[D")
+	case "home":
+		return []byte("\x1b[H")
+	case "end":
+		return []byte("\x1b[F")
+	case "delete":
+		return []byte("\x1b[3~")
+	case "pgup":
+		return []byte("\x1b[5~")
+	case "pgdown":
+		return []byte("\x1b[6~")
+	case "ctrl+c":
+		return []byte{0x03}
+	case "ctrl+d":
+		return []byte{0x04}
+	case "ctrl+l":
+		return []byte{0x0c}
+	case "ctrl+r":
+		return []byte{0x12}
+	case "ctrl+u":
+		return []byte{0x15}
+	case "ctrl+w":
+		return []byte{0x17}
+	case "ctrl+z":
+		return []byte{0x1a}
+	case "space":
+		return []byte{' '}
+	}
+	if msg.Text != "" {
+		return []byte(msg.Text)
+	}
+	return nil
+}

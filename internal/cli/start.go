@@ -12,6 +12,7 @@ import (
 	"gymctl/internal/environment"
 	"gymctl/internal/pet"
 	"gymctl/internal/progress"
+	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 	"gymctl/internal/ui"
 )
@@ -20,6 +21,7 @@ type startOptions struct {
 	noCluster bool
 	provider  string
 	emitCD    bool
+	seed      int64
 }
 
 func newStartCmd() *cobra.Command {
@@ -184,7 +186,22 @@ func newStartCmd() *cobra.Command {
 			workDir := ""
 			switch exercise.Spec.Environment.Type {
 			case "local":
-				workDir, err = prepareLocalWorkspace(exercise, entry.Dir, fresh)
+				wsOpts := localWorkspaceOptions{
+					Fresh: fresh,
+					Seed:  opts.seed,
+					OnNotice: func(msg string) {
+						ColorWarning.Fprintf(cmd.OutOrStdout(), "⚠ %s\n", msg)
+					},
+				}
+				if exercise.Spec.Generator != nil && (fresh || opts.seed > 0) {
+					err = WithSpinner("Generating fresh drill artifacts", func() error {
+						var genErr error
+						workDir, genErr = prepareLocalWorkspaceWithOptions(ctx, exercise, entry.Dir, wsOpts)
+						return genErr
+					})
+				} else {
+					workDir, err = prepareLocalWorkspaceWithOptions(ctx, exercise, entry.Dir, wsOpts)
+				}
 				if err != nil {
 					return err
 				}
@@ -211,6 +228,7 @@ func newStartCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&opts.noCluster, "no-cluster", false, "Skip kubernetes cluster creation")
 	cmd.Flags().StringVar(&opts.provider, "provider", "", "Override kubernetes backend provider (kind or vagrant)")
+	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Seed for procedural scenario generation (forces a fresh workspace)")
 	cmd.Flags().BoolVar(&opts.emitCD, "emit-cd", false, "Emit __gymctl_cd directive for shell wrapper")
 	_ = cmd.Flags().MarkHidden("emit-cd")
 
@@ -267,6 +285,12 @@ func markStarted(exercise *scenario.Exercise) (bool, error) {
 		entry.StartedAt = time.Now().UTC().Format(time.RFC3339)
 		entry.HintsUsed = 0
 		entry.Resets = 0
+		if gymDir, err := resolveGymDir(); err == nil {
+			if ts, err := questions.LoadTutorState(gymDir); err == nil {
+				delete(ts.CoachTiers, exercise.Metadata.Name)
+				_ = questions.SaveTutorState(gymDir, ts)
+			}
+		}
 	}
 	entry.Status = "in_progress"
 	progressFile.Exercises[exercise.Metadata.Name] = entry
@@ -281,8 +305,20 @@ func printWorkspaceFooter(cmd *cobra.Command, exercise *scenario.Exercise, workD
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Workspace: %s\n", workDir)
 	if exercise.Spec.Environment.Type == "local" {
-		if pcap := localWorkspaceEnv(exercise)["PCAP"]; pcap != "" {
+		wsEnv := localWorkspaceEnv(exercise)
+		if seed := wsEnv["GYM_SEED"]; seed != "" {
+			fmt.Fprintf(out, "Seed:      %s  (reproduce with: gymctl start %s --seed %s)\n", seed, exercise.Metadata.Name, seed)
+		}
+		if pcap := wsEnv["CAPTURE_FILE"]; pcap != "" {
+			fmt.Fprintf(out, "$CAPTURE_FILE / $PCAP: %s\n", pcap)
+		} else if pcap := wsEnv["PCAP"]; pcap != "" {
 			fmt.Fprintf(out, "$PCAP:     %s\n", pcap)
+		}
+		if keylog := wsEnv["KEYLOG_FILE"]; keylog != "" {
+			fmt.Fprintf(out, "$KEYLOG_FILE:          %s\n", keylog)
+		}
+		if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
+			ColorDim.Fprintln(out, "Submit answers with `gymctl answer` or write answer.txt directly.")
 		}
 		ColorDim.Fprintln(out, "Lost the question? `gymctl q` or `cat QUESTION.md`.")
 	}

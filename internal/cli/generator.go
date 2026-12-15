@@ -1,0 +1,279 @@
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/yaml"
+
+	"gymctl/internal/pack"
+	"gymctl/internal/scenario"
+)
+
+const (
+	attemptStateFilename = "attempt.yaml"
+	privateKeyFilename   = "answer-key.json"
+)
+
+// AttemptState persists private metadata for an active generated drill attempt
+// under ~/.gym/state/<exercise>/attempt.yaml — outside the student workspace.
+type AttemptState struct {
+	Exercise      string `yaml:"exercise"`
+	Seed          int64  `yaml:"seed,omitempty"`
+	AnswerKeyPath string `yaml:"answerKeyPath,omitempty"`
+	Generated     bool   `yaml:"generated"`
+	FallbackNote  string `yaml:"fallbackNote,omitempty"`
+	GeneratedAt   string `yaml:"generatedAt,omitempty"`
+}
+
+func resolveAttemptStateDir(exerciseName string) (string, error) {
+	gymDir, err := resolveGymDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(gymDir, "state", exerciseName), nil
+}
+
+func loadAttemptState(exerciseName string) (*AttemptState, error) {
+	dir, err := resolveAttemptStateDir(exerciseName)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, attemptStateFilename))
+	if err != nil {
+		return nil, err
+	}
+	var st AttemptState
+	if err := yaml.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("parse attempt state: %w", err)
+	}
+	return &st, nil
+}
+
+func saveAttemptState(st AttemptState) error {
+	dir, err := resolveAttemptStateDir(st.Exercise)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create attempt state dir: %w", err)
+	}
+	data, err := yaml.Marshal(&st)
+	if err != nil {
+		return fmt.Errorf("marshal attempt state: %w", err)
+	}
+	return os.WriteFile(filepath.Join(dir, attemptStateFilename), data, 0o600)
+}
+
+func generateRandomSeed() int64 {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		// Positive 1..999,999,999 integer compatible with all Python/Scapy CLI flags.
+		n := int64(binary.LittleEndian.Uint32(b[:]) % 999999999)
+		if n == 0 {
+			return 1
+		}
+		return n
+	}
+	n := time.Now().UnixNano() % 999999999
+	if n <= 0 {
+		return 42
+	}
+	return n
+}
+
+// runExerciseGenerator executes spec.generator into a staging directory, stores
+// the answer key privately under ~/.gym/state/<exercise>/answer-key.json, and
+// copies non-key artifacts into dstArtifactsDir.
+func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64) (*AttemptState, error) {
+	gen := exercise.Spec.Generator
+	if gen == nil || len(gen.Command) == 0 {
+		return nil, fmt.Errorf("missing generator command")
+	}
+
+	if seed <= 0 {
+		seed = generateRandomSeed()
+	}
+
+	timeout := 90 * time.Second
+	if strings.TrimSpace(gen.Timeout) != "" {
+		if d, err := time.ParseDuration(gen.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	packRoot, _ := pack.FindPackRoot(taskDir)
+	if packRoot == "" {
+		// Fall back to 2 levels up from tasks/<track>/<exercise> -> repo root.
+		if absTask, err := filepath.Abs(taskDir); err == nil {
+			packRoot = filepath.Dir(filepath.Dir(filepath.Dir(absTask)))
+		}
+	}
+
+	stagingDir, err := os.MkdirTemp("", "gymctl-gen-*")
+	if err != nil {
+		return nil, fmt.Errorf("create generator staging dir: %w", err)
+	}
+	defer os.RemoveAll(stagingDir)
+
+	vars := map[string]string{
+		"PACK_DIR":    packRoot,
+		"TASK_DIR":    taskDir,
+		"GYM_SEED":    strconv.FormatInt(seed, 10),
+		"GYM_GEN_OUT": stagingDir,
+	}
+	argv := make([]string, len(gen.Command))
+	for i, arg := range gen.Command {
+		argv[i] = expandGeneratorTemplate(arg, vars)
+	}
+
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	cmd.Dir = packRoot
+	cmd.Env = append(os.Environ(),
+		"PACK_DIR="+packRoot,
+		"TASK_DIR="+taskDir,
+		"GYM_SEED="+strconv.FormatInt(seed, 10),
+		"GYM_GEN_OUT="+stagingDir,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("generator failed (%s): %w\n%s", strings.Join(argv, " "), err, strings.TrimSpace(string(output)))
+	}
+
+	// Locate the generated answer key file and move it into private state.
+	stateDir, err := resolveAttemptStateDir(exercise.Metadata.Name)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create attempt state dir: %w", err)
+	}
+
+	privateKeyPath := ""
+	keySrc := findGeneratedAnswerKey(stagingDir, gen.AnswerKey)
+	if keySrc != "" {
+		privateKeyPath = filepath.Join(stateDir, privateKeyFilename)
+		if err := copyFile(keySrc, privateKeyPath); err != nil {
+			return nil, fmt.Errorf("store private answer key: %w", err)
+		}
+		_ = os.Chmod(privateKeyPath, 0o600)
+	}
+
+	if err := os.RemoveAll(dstArtifactsDir); err != nil {
+		return nil, fmt.Errorf("clear workspace artifacts: %w", err)
+	}
+	if err := os.MkdirAll(dstArtifactsDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create workspace artifacts: %w", err)
+	}
+	// copyArtifacts automatically skips any answer-key files!
+	if err := copyArtifacts(stagingDir, dstArtifactsDir); err != nil {
+		return nil, fmt.Errorf("copy generated artifacts: %w", err)
+	}
+
+	st := AttemptState{
+		Exercise:      exercise.Metadata.Name,
+		Seed:          seed,
+		AnswerKeyPath: privateKeyPath,
+		Generated:     true,
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := saveAttemptState(st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func expandGeneratorTemplate(s string, vars map[string]string) string {
+	for k, v := range vars {
+		s = strings.ReplaceAll(s, "${"+k+"}", v)
+		s = strings.ReplaceAll(s, "$"+k, v)
+	}
+	return s
+}
+
+func findGeneratedAnswerKey(stagingDir, pattern string) string {
+	pattern = strings.TrimSpace(pattern)
+	if pattern != "" {
+		exact := filepath.Join(stagingDir, pattern)
+		if info, err := os.Stat(exact); err == nil && !info.IsDir() {
+			return exact
+		}
+		if matches, err := filepath.Glob(exact); err == nil && len(matches) > 0 {
+			sort.Strings(matches)
+			return matches[0]
+		}
+	}
+	// Auto-detect any answer key file in stagingDir.
+	var found []string
+	_ = filepath.WalkDir(stagingDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if isAnswerKeyFile(d.Name()) {
+			found = append(found, path)
+		}
+		return nil
+	})
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Strings(found)
+	return found[0]
+}
+
+// resolveExerciseAnswerKey returns the path to the active answer key JSON for an
+// exercise: private generated key first, then static taskDir key as fallback.
+func resolveExerciseAnswerKey(exercise *scenario.Exercise, taskDir string) string {
+	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil && st.AnswerKeyPath != "" {
+		if _, err := os.Stat(st.AnswerKeyPath); err == nil {
+			return st.AnswerKeyPath
+		}
+	}
+
+	candidates := []string{}
+	if exercise.Spec.Answers != nil && strings.TrimSpace(exercise.Spec.Answers.AnswerKey) != "" {
+		candidates = append(candidates, exercise.Spec.Answers.AnswerKey)
+	}
+	if exercise.Spec.Generator != nil && strings.TrimSpace(exercise.Spec.Generator.AnswerKey) != "" {
+		candidates = append(candidates, filepath.Join("artifacts", exercise.Spec.Generator.AnswerKey))
+	}
+
+	for _, rel := range candidates {
+		full := rel
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(taskDir, rel)
+		}
+		if info, err := os.Stat(full); err == nil && !info.IsDir() {
+			return full
+		}
+		if matches, err := filepath.Glob(full); err == nil && len(matches) > 0 {
+			sort.Strings(matches)
+			return matches[0]
+		}
+	}
+
+	// Final fallback: auto-discover a single *.answer-key.json in taskDir/artifacts.
+	artDir := filepath.Join(taskDir, workspaceArtifactsDir)
+	if key := findGeneratedAnswerKey(artDir, "*.answer-key.json"); key != "" {
+		return key
+	}
+	return ""
+}
+
+func generatorFallbackStatic(gen *scenario.GeneratorSpec) bool {
+	if gen == nil || gen.FallbackStatic == nil {
+		return true
+	}
+	return *gen.FallbackStatic
+}

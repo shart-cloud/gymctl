@@ -95,7 +95,7 @@ func newWatchCmd() *cobra.Command {
 				if err := os.MkdirAll(workDir, 0o755); err != nil {
 					return err
 				}
-				if err := exportCheckEnv(entry.Exercise); err != nil {
+				if err := exportCheckEnv(entry.Exercise, entry.Dir); err != nil {
 					return err
 				}
 				return watchDocker(ctx, cmd, entry, workDir, entry.Dir, opts)
@@ -203,7 +203,21 @@ func watchKubernetes(ctx context.Context, cmd *cobra.Command, entry *scenario.Ca
 }
 
 func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario.CatalogEntry, workDir string, opts *watchOptions, prevPassCount int) (done bool, passCount int) {
-	results, allPassed := checks.RunExerciseChecks(ctx, entry.Exercise, workDir)
+	var results []checks.Result
+	allPassed := true
+	if entry.Exercise.Spec.Answers != nil && len(entry.Exercise.Spec.Answers.Fields) > 0 {
+		if gymWorkDir, err := resolveWorkDir(entry.Exercise.Metadata.Name); err == nil {
+			keyPath := resolveExerciseAnswerKey(entry.Exercise, entry.Dir)
+			ansResults, ansPassed := checks.RunAnswerChecks(entry.Exercise, gymWorkDir, keyPath)
+			results = append(results, ansResults...)
+			allPassed = allPassed && ansPassed
+		}
+	}
+	if len(entry.Exercise.Spec.Checks) > 0 {
+		checkResults, checksPassed := checks.RunExerciseChecks(ctx, entry.Exercise, workDir)
+		results = append(results, checkResults...)
+		allPassed = allPassed && checksPassed
+	}
 
 	passedCount := 0
 	for _, r := range results {
@@ -222,7 +236,7 @@ func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario
 	}
 
 	if allPassed {
-		if err := markCompleted(entry.Exercise); err != nil {
+		if err := markCompleted(entry.Exercise, passedCount, len(results)); err != nil {
 			ColorDim.Fprintf(out, "  warning: could not save progress: %v\n", err)
 		}
 		pet.RenderCLI(out, entry.Exercise.Spec.JerryDialog, "onComplete", entry.Exercise.Metadata.Name)

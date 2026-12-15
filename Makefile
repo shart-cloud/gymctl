@@ -18,11 +18,28 @@ LDFLAGS=-ldflags "-X gymctl/internal/cli.Version=$(VERSION)"
 all: build
 
 # Build the binary
-.PHONY: build
+.PHONY: build build-ghostty install-ghostty
 build:
 	@echo "Building $(BINARY_NAME)..."
 	@mkdir -p $(BUILD_DIR)
 	$(GO) build $(GOFLAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_PATH)/main.go
+
+# Build with embedded libghostty-vt terminal cockpit (requires libghostty-vt via pkg-config)
+build-ghostty:
+	@echo "Building $(BINARY_NAME) with embedded libghostty-vt..."
+	@mkdir -p $(BUILD_DIR)
+	PKG_CONFIG_PATH="$(HOME)/.local/lib/pkgconfig:$${PKG_CONFIG_PATH}" CGO_ENABLED=1 $(GO) build -tags ghostty $(GOFLAGS) -ldflags "-s -w -X gymctl/internal/cli.Version=$(VERSION)" -o $(BUILD_DIR)/$(BINARY_NAME)-ghostty ./$(CMD_PATH)
+
+# Build and install the libghostty-vt cockpit build to ~/.local/bin/gymctl
+install-ghostty: build-ghostty
+	@mkdir -p "$(HOME)/.local/bin"
+	@install -m 0755 $(BUILD_DIR)/$(BINARY_NAME)-ghostty "$(HOME)/.local/bin/$(BINARY_NAME)"
+	@echo "Installed $(BINARY_NAME) (ghostty build) to $(HOME)/.local/bin/$(BINARY_NAME)"
+
+# Record animated GIFs and PNG screenshots of TUI screens via Charm VHS
+.PHONY: demo
+demo:
+	@./scripts/record-demos.sh
 
 # Run the application
 .PHONY: run

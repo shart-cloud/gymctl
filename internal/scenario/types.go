@@ -34,7 +34,9 @@ type ExerciseSpec struct {
 	Tags                 []string        `yaml:"tags,omitempty"`
 	Prerequisites        []string        `yaml:"prerequisites,omitempty"`
 	Environment          EnvironmentSpec `yaml:"environment"`
-	Checks               []Check         `yaml:"checks"`
+	Generator            *GeneratorSpec  `yaml:"generator,omitempty"`
+	Answers              *AnswerSpec     `yaml:"answers,omitempty"`
+	Checks               []Check         `yaml:"checks,omitempty"`
 	Hints                []Hint          `yaml:"hints"`
 	SuccessMessage       string          `yaml:"successMessage,omitempty"`
 	References           []Reference     `yaml:"references,omitempty"`
@@ -216,4 +218,37 @@ type NodeExecSpec struct {
 	User    string `yaml:"user,omitempty"`
 	Script  string `yaml:"script,omitempty"`
 	Timeout string `yaml:"timeout,omitempty"`
+}
+
+// GeneratorSpec configures just-in-time procedural artifact generation.
+type GeneratorSpec struct {
+	Command        []string `yaml:"command"`
+	AnswerKey      string   `yaml:"answerKey,omitempty"`
+	FallbackStatic *bool    `yaml:"fallbackStatic,omitempty"`
+	Timeout        string   `yaml:"timeout,omitempty"`
+}
+
+// AnswerSpec declares structured student answers graded declaratively against
+// a private answer key JSON file or literal expected values.
+type AnswerSpec struct {
+	File      string        `yaml:"file,omitempty"`
+	Format    string        `yaml:"format,omitempty"`
+	AnswerKey string        `yaml:"answerKey,omitempty"`
+	Fields    []AnswerField `yaml:"fields"`
+}
+
+type AnswerField struct {
+	Key             string        `yaml:"key"`
+	Prompt          string        `yaml:"prompt,omitempty"`
+	Type            string        `yaml:"type,omitempty"`
+	FilePath        string        `yaml:"filePath,omitempty"`
+	CaseInsensitive bool          `yaml:"caseInsensitive,omitempty"`
+	Tolerance       *float64      `yaml:"tolerance,omitempty"`
+	Separator       string        `yaml:"separator,omitempty"`
+	Expect          *AnswerExpect `yaml:"expect,omitempty"`
+}
+
+type AnswerExpect struct {
+	FromKey string      `yaml:"fromKey,omitempty"`
+	Value   interface{} `yaml:"value,omitempty"`
 }

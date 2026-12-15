@@ -3,26 +3,32 @@ package exam
 import "strings"
 
 type Definition struct {
-	ID              string
-	Name            string
-	Domains         []Domain
-	DomainWeights   map[string]int
-	DomainOrder     []string
-	TrackPrefix     string
-	AllowedTracks   []string
-	DefaultDuration int
-	DefaultBackend  string
+	ID                  string
+	Name                string
+	Format              string
+	TargetChallenges    int
+	PassingScorePercent int
+	Domains             []Domain
+	DomainWeights       map[string]int
+	DomainOrder         []string
+	TrackPrefix         string
+	AllowedTracks       []string
+	DefaultDuration     int
+	DefaultBackend      string
 	// ObjectiveAliases maps an exercise from another track onto this exam's
 	// domains. Keys are "track:objective" (e.g. "sec503:4.1") or
 	// "track:domain" (e.g. "sec503:1"); values are this exam's domain IDs.
 	// The exact objective key wins over the domain key.
 	ObjectiveAliases map[string]string
+	// SourcePath is non-empty when loaded dynamically from a pack exam.yaml file.
+	SourcePath string
 }
 
 type Domain struct {
-	ID     string
-	Name   string
-	Weight int
+	ID         string      `yaml:"id" json:"id"`
+	Name       string      `yaml:"name" json:"name"`
+	Weight     int         `yaml:"weight,omitempty" json:"weight,omitempty"`
+	Objectives []Objective `yaml:"objectives,omitempty" json:"objectives,omitempty"`
 }
 
 func BuiltIn(id string) (Definition, bool) {

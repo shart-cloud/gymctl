@@ -24,11 +24,11 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
-		if cmd.Name() == "shell-init" {
+		if cmd.Name() == "shell-init" || cmd.Name() == "validate" || cmd.Name() == "hex" || cmd.Name() == "seed" || cmd.Name() == "clear-baseline" {
 			return nil
 		}
 
-		if cmd.Name() == "check" || cmd.Name() == "hint" || cmd.Name() == "describe" || cmd.Name() == "quiz" {
+		if cmd.Name() == "check" || cmd.Name() == "hint" || cmd.Name() == "describe" {
 			specPath, err := cmd.Flags().GetString("spec")
 			if err == nil && strings.TrimSpace(specPath) != "" {
 				return nil
@@ -91,5 +91,15 @@ func init() {
 		newLabCmd(),
 		newQuestionCmd(),
 		newShellInitCmd(),
+		newPackCmd(),
+		newAnswerCmd(),
+		newCoachCmd(),
+		newMCPCmd(),
+		newCockpitCmd(),
+		newDrillCmd(),
+		newReadinessCmd(),
+		newTelemetryCmd(),
+		newCheatsheetCmd(),
+		newHexCmd(),
 	)
 }

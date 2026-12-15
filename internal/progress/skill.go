@@ -1,0 +1,176 @@
+package progress
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	ReadinessUnseen    = "unseen"
+	ReadinessLearning  = "learning"
+	ReadinessRusty     = "rusty"
+	ReadinessExamReady = "exam-ready"
+)
+
+// RecordAttempt appends an attempt to AttemptLog and updates the exercise's
+// FSRS-style retention stability, median cold solve time, and readiness state.
+func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
+	if file == nil || strings.TrimSpace(rec.Exercise) == "" {
+		return
+	}
+	if file.Exercises == nil {
+		file.Exercises = map[string]ExerciseStatus{}
+	}
+	if targetSeconds <= 0 {
+		targetSeconds = 15 * 60
+	}
+
+	now := time.Now().UTC()
+	if rec.CompletedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, rec.CompletedAt); err == nil {
+			now = parsed
+		}
+	} else {
+		rec.CompletedAt = now.Format(time.RFC3339)
+	}
+	if rec.ID == "" {
+		rec.ID = fmt.Sprintf("att-%d-%d", now.Unix(), len(file.AttemptLog)+1)
+	}
+	rec.ColdSolve = rec.Passed && rec.HintsUsed == 0 && rec.CoachTierUsed == 0
+
+	file.AttemptLog = append(file.AttemptLog, rec)
+
+	st := file.Exercises[rec.Exercise]
+	st.Attempts++
+	st.LastAttemptAt = rec.CompletedAt
+
+	if rec.ColdSolve {
+		st.ColdPasses++
+	}
+
+	// Recompute median cold solve duration from AttemptLog for this exercise.
+	var coldDurations []int64
+	for _, a := range file.AttemptLog {
+		if a.Exercise == rec.Exercise && a.ColdSolve && a.DurationSeconds > 0 {
+			coldDurations = append(coldDurations, a.DurationSeconds)
+		}
+	}
+	if len(coldDurations) > 0 {
+		sort.Slice(coldDurations, func(i, j int) bool { return coldDurations[i] < coldDurations[j] })
+		st.MedianColdSeconds = coldDurations[len(coldDurations)/2]
+	}
+
+	// Update FSRS-inspired memory stability (in days).
+	prev := st.StabilityDays
+	switch {
+	case rec.ColdSolve && (rec.DurationSeconds <= 0 || rec.DurationSeconds <= targetSeconds):
+		if prev < 2 {
+			st.StabilityDays = 5.0
+		} else {
+			st.StabilityDays = math.Min(120.0, math.Round(prev*2.3*10)/10)
+		}
+	case rec.ColdSolve:
+		if prev < 1.5 {
+			st.StabilityDays = 3.0
+		} else {
+			st.StabilityDays = math.Min(60.0, math.Round(prev*1.6*10)/10)
+		}
+	case rec.Passed:
+		if prev < 1 {
+			st.StabilityDays = 1.5
+		} else {
+			st.StabilityDays = math.Min(14.0, math.Round(prev*1.15*10)/10)
+		}
+	default:
+		if prev <= 0 {
+			st.StabilityDays = 0.5
+		} else {
+			st.StabilityDays = math.Max(0.5, math.Round(prev*0.4*10)/10)
+		}
+	}
+
+	reviewDelay := time.Duration(st.StabilityDays * float64(24*time.Hour))
+	st.NextReviewAt = now.Add(reviewDelay).Format(time.RFC3339)
+	st.Readiness = ReadinessAt(st, now, targetSeconds)
+	file.Exercises[rec.Exercise] = st
+}
+
+// Retrievability returns an exponential retention estimate in [0, 1] at `now`.
+// Unseen exercises return 0; freshly reviewed ones approach 1.0; at StabilityDays
+// elapsed, retrievability equals 0.5 (half-life).
+func Retrievability(st ExerciseStatus, now time.Time) float64 {
+	if st.Attempts == 0 && !strings.EqualFold(st.Status, "completed") {
+		return 0
+	}
+	lastRaw := st.LastAttemptAt
+	if lastRaw == "" {
+		lastRaw = st.CompletedAt
+	}
+	if lastRaw == "" {
+		return 0.5
+	}
+	last, err := time.Parse(time.RFC3339, lastRaw)
+	if err != nil {
+		return 0.5
+	}
+	stability := st.StabilityDays
+	if stability <= 0 {
+		// Legacy v1 completed exercise without explicit stability: assume 7-day baseline.
+		stability = 7.0
+	}
+	elapsedDays := now.Sub(last).Hours() / 24.0
+	if elapsedDays <= 0 {
+		return 1.0
+	}
+	return math.Exp(-math.Ln2 * elapsedDays / stability)
+}
+
+// ReadinessAt classifies an exercise's live readiness at `now`, accounting for
+// memory decay, cold-solve history, and exam pace vs targetSeconds.
+func ReadinessAt(st ExerciseStatus, now time.Time, targetSeconds int64) string {
+	hasHistory := st.Attempts > 0 || strings.EqualFold(st.Status, "completed") || st.Status == "in_progress" || st.Status == "started"
+	if !hasHistory {
+		return ReadinessUnseen
+	}
+	if targetSeconds <= 0 {
+		targetSeconds = 15 * 60
+	}
+
+	// Legacy v1 entries (completed without v2 AttemptLog): treat as cold-passed if 0 hints.
+	coldPasses := st.ColdPasses
+	if coldPasses == 0 && st.Attempts == 0 && strings.EqualFold(st.Status, "completed") && st.HintsUsed == 0 {
+		coldPasses = 1
+	}
+
+	ret := Retrievability(st, now)
+	overdue := false
+	if st.NextReviewAt != "" {
+		if due, err := time.Parse(time.RFC3339, st.NextReviewAt); err == nil && now.After(due) {
+			overdue = true
+		}
+	} else if ret > 0 && ret < 0.5 {
+		overdue = true
+	}
+
+	if coldPasses > 0 {
+		if overdue {
+			return ReadinessRusty
+		}
+		paceBudget := targetSeconds
+		if coldPasses >= 2 {
+			paceBudget = int64(float64(targetSeconds) * 1.15)
+		}
+		if st.MedianColdSeconds == 0 || st.MedianColdSeconds <= paceBudget {
+			return ReadinessExamReady
+		}
+		return ReadinessLearning
+	}
+
+	if strings.EqualFold(st.Status, "completed") && overdue {
+		return ReadinessRusty
+	}
+	return ReadinessLearning
+}

@@ -1,0 +1,153 @@
+package cockpit
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	internalexam "gymctl/internal/exam"
+	"gymctl/internal/mcpserver"
+	"gymctl/internal/scenario"
+)
+
+func TestExamCommandsHotSwapFlagAndSubmit(t *testing.T) {
+	sess := &internalexam.Session{
+		ID:              "gx-ia-test",
+		ExamID:          "gx-ia",
+		ExamName:        "GIAC Experienced Intrusion Analyst",
+		Mode:            internalexam.ModeStrict,
+		DurationMinutes: 240,
+		Status:          internalexam.StatusActive,
+		CurrentIndex:    0,
+		Questions: []internalexam.QuestionState{
+			{Index: 1, Exercise: "q1-ex", Title: "Q1", Domain: "Protocol Analysis"},
+			{Index: 2, Exercise: "q2-ex", Title: "Q2", Domain: "Network Forensics"},
+		},
+	}
+
+	switchedTo := -1
+	submitted := false
+
+	m := NewModel(Config{
+		Exercise:      &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "q1-ex", Title: "Q1"}},
+		Context:       &mcpserver.ExerciseContext{Name: "q1-ex", Title: "Q1"},
+		ExamSession:   sess,
+		StrictLocked:  true,
+		TargetSeconds: 576,
+		SwitchExamQuestion: func(ctx context.Context, targetIdx int, cols, rows uint16) (*QuestionPayload, error) {
+			switchedTo = targetIdx
+			sess.CurrentIndex = targetIdx
+			q := sess.Questions[targetIdx]
+			return &QuestionPayload{
+				Exercise:      &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: q.Exercise, Title: q.Title}},
+				Context:       &mcpserver.ExerciseContext{Name: q.Exercise, Title: q.Title},
+				ExamSession:   sess,
+				TargetSeconds: 576,
+			}, nil
+		},
+		ToggleExamFlag: func(targetIdx int) (*internalexam.Session, string, error) {
+			sess.Questions[targetIdx].Flagged = !sess.Questions[targetIdx].Flagged
+			return sess, "flagged", nil
+		},
+		SubmitExam: func(ctx context.Context) (*internalexam.Session, string, error) {
+			submitted = true
+			sess.Status = internalexam.StatusSubmitted
+			sess.TotalScorePercent = 100
+			sess.Passed = true
+			return sess, "# Exam Scorecard\nPASS 100%", nil
+		},
+	})
+
+	// :flag toggles flag on Q1
+	next, _ := m.executeCommand("flag")
+	m = next.(Model)
+	if !sess.Questions[0].Flagged {
+		t.Fatalf("expected Q1 to be flagged")
+	}
+
+	// :next triggers SwitchExamQuestion to index 1
+	next, cmd := m.executeCommand("next")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected tea.Cmd for :next")
+	}
+	msg := cmd()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if switchedTo != 1 || m.cfg.Exercise.Metadata.Name != "q2-ex" {
+		t.Fatalf("expected switch to q2-ex (idx 1), got idx=%d ex=%s", switchedTo, m.cfg.Exercise.Metadata.Name)
+	}
+
+	// :submit requires confirmation (:submit!)
+	next, cmd = m.executeCommand("submit")
+	m = next.(Model)
+	if cmd != nil || submitted {
+		t.Fatalf("plain :submit should ask for confirmation before grading")
+	}
+
+	// :submit! grades exam and unlocks strict mode
+	next, cmd = m.executeCommand("submit!")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected tea.Cmd for :submit!")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if !submitted || m.cfg.StrictLocked || m.activeTab != TabExam || !strings.Contains(m.examScorecard, "PASS") {
+		t.Fatalf("expected submitted unlocked scorecard in TabExam, got submitted=%v locked=%v tab=%v", submitted, m.cfg.StrictLocked, m.activeTab)
+	}
+}
+
+func TestPaceBadgeFormatting(t *testing.T) {
+	if got := formatMMSS(576); got != "09:36" {
+		t.Fatalf("expected 09:36, got %s", got)
+	}
+	over := formatPaceBadge(600, 576)
+	if !strings.Contains(over, "OVER") {
+		t.Fatalf("expected OVER pace badge when exceeding target, got %q", over)
+	}
+}
+
+func TestFloatingModalCompositorProgressBarAndYank(t *testing.T) {
+	m := NewModel(Config{
+		Exercise: &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "gx-ia-ipv6-ext-ndp-001", Title: "IPv6 Test"}},
+		Context: &mcpserver.ExerciseContext{
+			Name:           "gx-ia-ipv6-ext-ndp-001",
+			Title:          "IPv6 Test",
+			Description:    "Inspect the IPv6 extension header chain.",
+			WorkspaceFiles: []string{"artifacts/ipv6-ext-ndp-77.pcap"},
+		},
+		WorkDir:       "/tmp/work",
+		TargetSeconds: 600,
+	})
+	m.width = 120
+	m.height = 36
+
+	// Switch to Zen full-width mode, then :brief floats a centered modal over it.
+	next, _ := m.executeCommand("zen")
+	m = next.(Model)
+	if m.drawerOpen || m.modalOpen {
+		t.Fatalf("expected Zen mode with drawer=false modal=false")
+	}
+
+	next, _ = m.executeCommand("brief")
+	m = next.(Model)
+	if m.drawerOpen || !m.modalOpen || m.activeTab != TabBrief {
+		t.Fatalf("expected floating Brief modal over Zen terminal, got drawer=%v modal=%v tab=%v", m.drawerOpen, m.modalOpen, m.activeTab)
+	}
+
+	v := m.View()
+	if !strings.Contains(v.Content, "Floating Drawer") || !strings.Contains(v.Content, "Inspect the IPv6") {
+		t.Fatalf("expected Lip Gloss Compositor floating modal in View")
+	}
+	if v.ProgressBar == nil || v.ProgramStatus == nil {
+		t.Fatalf("expected Bubble Tea v2.3 ProgressBar and ProgramStatus on View")
+	}
+
+	// :yank returns an OSC 52 SetClipboard tea.Cmd
+	next, cmd := m.executeCommand("yank")
+	m = next.(Model)
+	if cmd == nil || !strings.Contains(m.statusNotice, "OSC 52") {
+		t.Fatalf("expected OSC 52 SetClipboard command from :yank, got notice=%q", m.statusNotice)
+	}
+}

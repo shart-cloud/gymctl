@@ -46,9 +46,10 @@ func newExamCmd() *cobra.Command {
 		Short: "Generate exam playlists",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			def, ok := internalexam.BuiltIn(args[0])
+			examsDirs := resolveActiveExamsDirs()
+			def, ok := internalexam.Resolve(args[0], examsDirs)
 			if !ok {
-				return fmt.Errorf("unknown exam %q (available: %s)", args[0], strings.Join(internalexam.IDs(), ", "))
+				return fmt.Errorf("unknown exam %q (available: %s)", args[0], strings.Join(internalexam.AllIDs(examsDirs), ", "))
 			}
 
 			durationMinutes := opts.durationMinutes
@@ -125,6 +126,17 @@ func newExamCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.backend, "backend", "", "Backend for this exam run (defaults by exam)")
 	cmd.Flags().BoolVar(&opts.domainBalanced, "domain-balanced", true, "Bias task selection to exam domain spread")
 	cmd.Flags().BoolVar(&opts.includeScaffold, "include-scaffold", false, "Include scaffolded exercises")
+
+	cmd.AddCommand(
+		newExamStartCmd(),
+		newExamStatusCmd(),
+		newExamNextCmd(),
+		newExamPrevCmd(),
+		newExamGotoCmd(),
+		newExamFlagCmd(),
+		newExamSubmitCmd(),
+		newExamAbortCmd(),
+	)
 
 	return cmd
 }

@@ -11,6 +11,7 @@ import (
 	"gymctl/internal/pet"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 type hintOptions struct {
@@ -115,6 +116,7 @@ func newHintCmd() *cobra.Command {
 				}
 				shownHint = &hint
 				shownHintIndex = i + 1
+				recordExerciseTelemetry(exercise, telemetry.EventHintUsed, nil, "", shownHintIndex, 0)
 
 				if isJSONOutput() {
 					continue
