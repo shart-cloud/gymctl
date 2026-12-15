@@ -594,9 +594,10 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "j", "down":
 		if m.modalOpen && !m.modalHelp {
-			if m.activeTab == TabBrief {
+			switch m.activeTab {
+			case TabBrief:
 				m.briefScroll++
-			} else if m.activeTab == TabExam {
+			case TabExam:
 				m.examScroll++
 			}
 		} else if m.cfg.Terminal != nil {
@@ -607,9 +608,10 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+u":
 		if m.modalOpen && !m.modalHelp {
-			if m.activeTab == TabBrief {
+			switch m.activeTab {
+			case TabBrief:
 				m.briefScroll = max(0, m.briefScroll-half)
-			} else if m.activeTab == TabExam {
+			case TabExam:
 				m.examScroll = max(0, m.examScroll-half)
 			}
 		} else if m.cfg.Terminal != nil {
@@ -620,9 +622,10 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+d":
 		if m.modalOpen && !m.modalHelp {
-			if m.activeTab == TabBrief {
+			switch m.activeTab {
+			case TabBrief:
 				m.briefScroll += half
-			} else if m.activeTab == TabExam {
+			case TabExam:
 				m.examScroll += half
 			}
 		} else if m.cfg.Terminal != nil {
@@ -1245,9 +1248,10 @@ func (m *Model) triggerVTDrama(state, msg string) {
 		m.vtToast = msg
 	}
 	m.vtToastTicks = max(m.vtToastTicks, 74)
-	if state == "pass" {
+	switch state {
+	case "pass":
 		m.statusNotice = "✓ checks passed — nice work"
-	} else if state == "fail" {
+	case "fail":
 		m.statusNotice = "✗ not quite — check the failed items"
 	}
 }
@@ -1465,7 +1469,7 @@ func (m Model) View() tea.View {
 		modalW := min(max(56, (w*68)/100), w-6)
 		modalH := min(max(14, (h*72)/100), h-6)
 		var modalInner string
-		modalTitle := "Floating Panel"
+		var modalTitle string
 		if m.modalHelp {
 			modalTitle = "gymctl cockpit — Vim & Exam Commands (Esc/q to close)"
 			modalInner = m.renderHelpModal()

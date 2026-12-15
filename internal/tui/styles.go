@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
@@ -182,33 +181,6 @@ func DifficultyStyle(difficulty string) lipgloss.Style {
 	default:
 		return StyleBody
 	}
-}
-
-// renderProgressBar draws a flat accent/faint bar: ▓ for filled, ░ for empty.
-func renderProgressBar(current, total, width int) string {
-	if total == 0 {
-		return StyleBarEmpty.Render("no exercises")
-	}
-
-	percentage := (current * 100) / total
-	filled := (current * width) / total
-
-	var bar strings.Builder
-	for i := 0; i < width; i++ {
-		if i < filled {
-			bar.WriteString(StyleBarFill.Render("▓"))
-		} else {
-			bar.WriteString(StyleBarEmpty.Render("░"))
-		}
-	}
-	return bar.String() + StyleHighlight.Render(fmt.Sprintf(" %d%%", percentage))
-}
-
-// renderHomeHeader renders the minimal home breadcrumb — no banner, no box.
-func renderHomeHeader() string {
-	return StyleHeader.Render("gymctl") +
-		StyleTicketBorder.Render(" · ") +
-		StyleHeader.Render("jerry's gym")
 }
 
 func applyTheme(isDark bool) {

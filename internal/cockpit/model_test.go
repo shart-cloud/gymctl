@@ -205,7 +205,7 @@ func TestCoachStreamingEventsRenderGenerativeUI(t *testing.T) {
 	m.coachUI.ToggleThoughts()
 	m.coachUI.ApplyEvent(agent.Event{Kind: agent.EventThought, Text: "private reasoning"})
 	m.statusNotice = ""
-	next, cmd = m.handlePanelKey(nilKey("ctrl+o"))
+	next, _ = m.handlePanelKey(nilKey("ctrl+o"))
 	m = next.(Model)
 	if m.coachUI.ShowThoughts {
 		t.Fatalf("expected ctrl+o to toggle thoughts off")

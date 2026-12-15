@@ -163,9 +163,10 @@ func getSystemChecks() []diagnosticCheck {
 			Check: func(ctx context.Context) (bool, string, string) {
 				cmd := exec.CommandContext(ctx, "docker", "info")
 				if err := cmd.Run(); err != nil {
-					if runtime.GOOS == "linux" {
+					switch runtime.GOOS {
+					case "linux":
 						return false, "Docker daemon is not running", "sudo systemctl start docker"
-					} else if runtime.GOOS == "darwin" {
+					case "darwin":
 						return false, "Docker daemon is not running", "Start Docker Desktop"
 					}
 					return false, "Docker daemon is not running", "Start the Docker service"

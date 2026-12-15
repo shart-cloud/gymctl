@@ -116,7 +116,7 @@ func watchDocker(ctx context.Context, cmd *cobra.Command, entry *scenario.Catalo
 	if err != nil {
 		return fmt.Errorf("create file watcher: %w", err)
 	}
-	defer watcher.Close()
+	defer func() { _ = watcher.Close() }()
 
 	// Add watchDir and all existing subdirectories (fsnotify doesn't recurse automatically)
 	if err := addDirRecursive(watcher, watchDir); err != nil {
@@ -251,7 +251,7 @@ func runChecksAndRender(ctx context.Context, cmd *cobra.Command, entry *scenario
 			CleanVolumes:    true,
 			Exercise:        entry.Exercise.Metadata.Name,
 		}
-		CleanupHook(cmd, entry.Exercise, cleanupConfig)
+		_ = CleanupHook(cmd, entry.Exercise, cleanupConfig) // reports its own failures
 		return true, passedCount
 	}
 	return false, passedCount

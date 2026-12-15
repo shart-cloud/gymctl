@@ -218,10 +218,13 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 					score = 100
 				}
 			}
-			if passed {
+			switch {
+			case ans == "":
+				// keep the SKIPPED label set above
+			case passed:
 				fxLabel = "VIVA PASS"
 				fxDetail = fmt.Sprintf("%d/100", score)
-			} else {
+			default:
 				fxLabel = "VIVA NEEDS WORK"
 				fxDetail = "review the rubric and try again"
 			}

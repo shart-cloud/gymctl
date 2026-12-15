@@ -308,7 +308,7 @@ func newCheckCmd() *cobra.Command {
 						CleanVolumes:    true,
 						Exercise:        exercise.Metadata.Name,
 					}
-					CleanupHook(cmd, exercise, cleanupConfig)
+					_ = CleanupHook(cmd, exercise, cleanupConfig) // reports its own failures
 				}
 
 				return nil

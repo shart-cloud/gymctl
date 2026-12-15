@@ -10,7 +10,7 @@ import (
 func NewSpinner(suffix string) *spinner.Spinner {
 	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond)
 	s.Suffix = " " + suffix
-	s.Color("cyan", "bold")
+	_ = s.Color("cyan", "bold") // cosmetic only
 	return s
 }
 
@@ -24,11 +24,11 @@ func WithSpinner(message string, fn func() error) error {
 	s.Stop()
 
 	if err != nil {
-		ColorError.Printf("%s %s\n", IconFail, message)
+		_, _ = ColorError.Printf("%s %s\n", IconFail, message)
 		return err
 	}
 
-	ColorSuccess.Printf("%s %s\n", IconSuccess, message)
+	_, _ = ColorSuccess.Printf("%s %s\n", IconSuccess, message)
 	return nil
 }
 
@@ -58,7 +58,7 @@ func (sm *SpinnerManager) Success(message string) {
 	if message == "" {
 		message = sm.message
 	}
-	ColorSuccess.Printf("%s %s\n", IconSuccess, message)
+	_, _ = ColorSuccess.Printf("%s %s\n", IconSuccess, message)
 	sm.spinner = nil
 }
 
@@ -69,7 +69,7 @@ func (sm *SpinnerManager) Fail(message string) {
 	if message == "" {
 		message = sm.message
 	}
-	ColorError.Printf("%s %s\n", IconFail, message)
+	_, _ = ColorError.Printf("%s %s\n", IconFail, message)
 	sm.spinner = nil
 }
 

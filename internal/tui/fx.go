@@ -71,27 +71,6 @@ func animatedBar(current, total, width int, frame int) string {
 	return b.String() + StyleHighlight.Render(fmt.Sprintf(" %d%%", pct))
 }
 
-// shimmerSweep renders a thin rule with a moving highlight band.
-func shimmerSweep(width int, frame int) string {
-	if width < 8 {
-		width = 8
-	}
-	band := width / 5
-	if band < 3 {
-		band = 3
-	}
-	pos := (frame / 2) % (width + band)
-	var b strings.Builder
-	for i := 0; i < width; i++ {
-		if i >= pos-band && i <= pos {
-			b.WriteString(lipgloss.NewStyle().Foreground(ColorAccent).Render("─"))
-		} else {
-			b.WriteString(StyleTicketBorder.Render("─"))
-		}
-	}
-	return b.String()
-}
-
 func pulseDot(frame int, c color.Color) string {
 	if (frame/4)%2 == 0 {
 		return lipgloss.NewStyle().Bold(true).Foreground(c).Render("●")

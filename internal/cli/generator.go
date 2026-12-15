@@ -141,7 +141,7 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 	if err != nil {
 		return nil, fmt.Errorf("create generator staging dir: %w", err)
 	}
-	defer os.RemoveAll(stagingDir)
+	defer func() { _ = os.RemoveAll(stagingDir) }()
 
 	vars := map[string]string{
 		"PACK_DIR":    packRoot,
@@ -227,7 +227,7 @@ func runDeclarativeExerciseGenerator(exercise *scenario.Exercise, taskDir, dstAr
 	if err != nil {
 		return nil, fmt.Errorf("create generator staging dir: %w", err)
 	}
-	defer os.RemoveAll(stagingDir)
+	defer func() { _ = os.RemoveAll(stagingDir) }()
 
 	if err := variants.WriteArtifacts(stagingDir, res.Artifacts); err != nil {
 		return nil, fmt.Errorf("stage generated artifacts: %w", err)

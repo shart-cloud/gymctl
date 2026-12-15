@@ -62,23 +62,23 @@ func buildVagrantfile(spec *scenario.KubernetesSpec, machines []vagrantMachine, 
 
 	var b strings.Builder
 	b.WriteString("Vagrant.configure(\"2\") do |config|\n")
-	b.WriteString(fmt.Sprintf("  config.vm.box = %q\n", box))
+	fmt.Fprintf(&b, "  config.vm.box = %q\n", box)
 	// Increase boot timeout for slow Windows/macOS machines (default is 300s).
 	b.WriteString("  config.vm.boot_timeout = 600\n")
 	b.WriteString("\n")
 
 	for _, m := range machines {
-		b.WriteString(fmt.Sprintf("  config.vm.define %q do |node|\n", m.VMName))
-		b.WriteString(fmt.Sprintf("    node.vm.hostname = %q\n", m.VMName))
+		fmt.Fprintf(&b, "  config.vm.define %q do |node|\n", m.VMName)
+		fmt.Fprintf(&b, "    node.vm.hostname = %q\n", m.VMName)
 
 		// Hyper-V doesn't support static IP assignment on private networks.
 		if m.IP != "" && backend != BackendHyperV {
-			b.WriteString(fmt.Sprintf("    node.vm.network \"private_network\", ip: %q\n", m.IP))
+			fmt.Fprintf(&b, "    node.vm.network \"private_network\", ip: %q\n", m.IP)
 		}
 
 		writeProviderBlock(&b, m, backend)
 
-		b.WriteString(fmt.Sprintf("    node.vm.provision \"shell\", inline: %q\n", "set -e; sudo mkdir -p /etc/jerry-gym; echo role="+m.Role+" | sudo tee /etc/jerry-gym/role >/dev/null"))
+		fmt.Fprintf(&b, "    node.vm.provision \"shell\", inline: %q\n", "set -e; sudo mkdir -p /etc/jerry-gym; echo role="+m.Role+" | sudo tee /etc/jerry-gym/role >/dev/null")
 
 		// Bootstrap provisioners by mode:
 		//   managed  — install containerd + k8s, then kubeadm init/join
@@ -102,9 +102,10 @@ func buildVagrantfile(spec *scenario.KubernetesSpec, machines []vagrantMachine, 
 // writeRoleBootstrapProvisioner runs the kubeadm init (control-plane) or join
 // (worker) provisioner. Shared by the managed and prebaked bootstrap modes.
 func writeRoleBootstrapProvisioner(b *strings.Builder, m vagrantMachine, bp bootstrapParams, backend VagrantBackend) {
-	if m.Role == "control-plane" {
+	switch m.Role {
+	case "control-plane":
 		writeControlPlaneProvisioner(b, m, bp, backend)
-	} else if m.Role == "worker" {
+	case "worker":
 		writeWorkerJoinProvisioner(b)
 	}
 }
@@ -125,14 +126,14 @@ func writeProviderBlock(b *strings.Builder, m vagrantMachine, backend VagrantBac
 func writeVirtualBoxBlock(b *strings.Builder, m vagrantMachine) {
 	b.WriteString("    node.vm.provider \"virtualbox\" do |vb|\n")
 	// Set a clean display name in the VirtualBox GUI.
-	b.WriteString(fmt.Sprintf("      vb.name = %q\n", m.VMName))
+	fmt.Fprintf(b, "      vb.name = %q\n", m.VMName)
 	// Keep VMs headless — required on Windows/macOS where GUI pops up by default.
 	b.WriteString("      vb.gui = false\n")
 	if m.CPUs > 0 {
-		b.WriteString(fmt.Sprintf("      vb.cpus = %d\n", m.CPUs))
+		fmt.Fprintf(b, "      vb.cpus = %d\n", m.CPUs)
 	}
 	if m.MemoryMB > 0 {
-		b.WriteString(fmt.Sprintf("      vb.memory = %d\n", m.MemoryMB))
+		fmt.Fprintf(b, "      vb.memory = %d\n", m.MemoryMB)
 	}
 	// Fix DNS resolution inside VMs on Windows hosts. Without this,
 	// apt/curl/kubeadm often fail to resolve hostnames.
@@ -143,12 +144,12 @@ func writeVirtualBoxBlock(b *strings.Builder, m vagrantMachine) {
 
 func writeHyperVBlock(b *strings.Builder, m vagrantMachine) {
 	b.WriteString("    node.vm.provider \"hyperv\" do |hv|\n")
-	b.WriteString(fmt.Sprintf("      hv.vmname = %q\n", m.VMName))
+	fmt.Fprintf(b, "      hv.vmname = %q\n", m.VMName)
 	if m.CPUs > 0 {
-		b.WriteString(fmt.Sprintf("      hv.cpus = %d\n", m.CPUs))
+		fmt.Fprintf(b, "      hv.cpus = %d\n", m.CPUs)
 	}
 	if m.MemoryMB > 0 {
-		b.WriteString(fmt.Sprintf("      hv.memory = %d\n", m.MemoryMB))
+		fmt.Fprintf(b, "      hv.memory = %d\n", m.MemoryMB)
 	}
 	b.WriteString("      hv.enable_virtualization_extensions = true\n")
 	b.WriteString("    end\n")
@@ -156,12 +157,12 @@ func writeHyperVBlock(b *strings.Builder, m vagrantMachine) {
 
 func writeVMwareBlock(b *strings.Builder, m vagrantMachine) {
 	b.WriteString("    node.vm.provider \"vmware_desktop\" do |vmw|\n")
-	b.WriteString(fmt.Sprintf("      vmw.vmx[\"displayName\"] = %q\n", m.VMName))
+	fmt.Fprintf(b, "      vmw.vmx[\"displayName\"] = %q\n", m.VMName)
 	if m.CPUs > 0 {
-		b.WriteString(fmt.Sprintf("      vmw.vmx[\"numvcpus\"] = \"%d\"\n", m.CPUs))
+		fmt.Fprintf(b, "      vmw.vmx[\"numvcpus\"] = \"%d\"\n", m.CPUs)
 	}
 	if m.MemoryMB > 0 {
-		b.WriteString(fmt.Sprintf("      vmw.vmx[\"memsize\"] = \"%d\"\n", m.MemoryMB))
+		fmt.Fprintf(b, "      vmw.vmx[\"memsize\"] = \"%d\"\n", m.MemoryMB)
 	}
 	b.WriteString("      vmw.gui = false\n")
 	b.WriteString("    end\n")
@@ -170,10 +171,10 @@ func writeVMwareBlock(b *strings.Builder, m vagrantMachine) {
 func writeLibvirtBlock(b *strings.Builder, m vagrantMachine) {
 	b.WriteString("    node.vm.provider \"libvirt\" do |lv|\n")
 	if m.CPUs > 0 {
-		b.WriteString(fmt.Sprintf("      lv.cpus = %d\n", m.CPUs))
+		fmt.Fprintf(b, "      lv.cpus = %d\n", m.CPUs)
 	}
 	if m.MemoryMB > 0 {
-		b.WriteString(fmt.Sprintf("      lv.memory = %d\n", m.MemoryMB))
+		fmt.Fprintf(b, "      lv.memory = %d\n", m.MemoryMB)
 	}
 	b.WriteString("      lv.driver = \"kvm\"\n")
 	// Detect the guest IP via the QEMU guest agent instead of the DHCP lease
@@ -187,7 +188,7 @@ func writeLibvirtBlock(b *strings.Builder, m vagrantMachine) {
 
 // writeInlineProvisioner writes a named shell provisioner using Ruby heredoc syntax.
 func writeInlineProvisioner(b *strings.Builder, name string, script string) {
-	b.WriteString(fmt.Sprintf("    node.vm.provision \"shell\", name: %q, inline: <<-'SHELL'\n", name))
+	fmt.Fprintf(b, "    node.vm.provision \"shell\", name: %q, inline: <<-'SHELL'\n", name)
 	b.WriteString(script)
 	if !strings.HasSuffix(script, "\n") {
 		b.WriteString("\n")

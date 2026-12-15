@@ -124,7 +124,7 @@ func (w *WorkstationManager) isRunning(ctx context.Context) (bool, error) {
 
 func (w *WorkstationManager) startContainer(ctx context.Context, gymctlBinaryPath string) error {
 	// Remove existing container if it exists but isn't running
-	runner.Run(ctx, "docker", "rm", "-f", WorkstationContainerName)
+	_, _ = runner.Run(ctx, "docker", "rm", "-f", WorkstationContainerName) // best-effort: container may not exist
 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {

@@ -317,7 +317,7 @@ func readPreviewHint(taskDir string, hint scenario.Hint) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open exercise directory: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	data, err := root.ReadFile(rel)
 	if err != nil {
 		return "", fmt.Errorf("hint file not found: %s", hint.File)

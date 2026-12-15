@@ -181,9 +181,10 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.showHelp()
 	case tea.MouseWheelMsg:
-		if msg.Button == tea.MouseWheelUp {
+		switch msg.Button {
+		case tea.MouseWheelUp:
 			m.deck.ScrollBy(3)
-		} else if msg.Button == tea.MouseWheelDown {
+		case tea.MouseWheelDown:
 			m.deck.ScrollBy(-3)
 		}
 		return m, nil

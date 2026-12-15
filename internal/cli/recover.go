@@ -238,9 +238,12 @@ func recoverExercise(cmd *cobra.Command, exerciseName, backupPath string, force 
 		if _, err := os.Stat(workDir); err == nil {
 			if force || confirmAction(cmd, fmt.Sprintf("Remove work directory %s?", workDir)) {
 				spinner.Start("Cleaning work directory")
-				os.RemoveAll(workDir)
-				os.MkdirAll(workDir, 0755)
-				spinner.Success("Work directory cleaned")
+				_ = os.RemoveAll(workDir) // MkdirAll below surfaces any real problem
+				if err := os.MkdirAll(workDir, 0755); err != nil {
+					spinner.Fail("Could not recreate work directory")
+				} else {
+					spinner.Success("Work directory cleaned")
+				}
 			}
 		}
 	}
@@ -252,7 +255,7 @@ func recoverExercise(cmd *cobra.Command, exerciseName, backupPath string, force 
 	return nil
 }
 
-func createBackup(exerciseName string) (string, error) {
+func createBackup(exerciseName string) (backupPath string, retErr error) {
 	backupDir, err := resolveBackupDir()
 	if err != nil {
 		return "", err
@@ -272,10 +275,16 @@ func createBackup(exerciseName string) (string, error) {
 	defer file.Close()
 
 	gw := gzip.NewWriter(file)
-	defer gw.Close()
-
 	tw := tar.NewWriter(gw)
-	defer tw.Close()
+	// Closing flushes the tar and gzip trailers; a failure means a truncated backup.
+	defer func() {
+		if err := tw.Close(); err != nil && retErr == nil {
+			backupPath, retErr = "", fmt.Errorf("finalize backup archive: %w", err)
+		}
+		if err := gw.Close(); err != nil && retErr == nil {
+			backupPath, retErr = "", fmt.Errorf("finalize backup compression: %w", err)
+		}
+	}()
 
 	// Backup work directory
 	workDir, err := resolveWorkDir(exerciseName)
@@ -353,7 +362,7 @@ func restoreFromBackup(cmd *cobra.Command, exerciseName, backupPath string) erro
 	if err != nil {
 		return fmt.Errorf("invalid backup file: %w", err)
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 
 	tr := tar.NewReader(gr)
 
@@ -375,15 +384,25 @@ func restoreFromBackup(cmd *cobra.Command, exerciseName, backupPath string) erro
 			targetPath := filepath.Join(workDir, strings.TrimPrefix(header.Name, "work/"))
 
 			if header.Typeflag == tar.TypeDir {
-				os.MkdirAll(targetPath, os.FileMode(header.Mode))
+				if err := os.MkdirAll(targetPath, os.FileMode(header.Mode)); err != nil {
+					return fmt.Errorf("restore directory %s: %w", targetPath, err)
+				}
 			} else {
-				os.MkdirAll(filepath.Dir(targetPath), 0755)
+				if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+					return fmt.Errorf("restore directory %s: %w", filepath.Dir(targetPath), err)
+				}
 				file, err := os.Create(targetPath)
 				if err != nil {
 					return err
 				}
-				io.Copy(file, tr)
-				file.Close()
+				_, copyErr := io.Copy(file, tr)
+				closeErr := file.Close()
+				if copyErr != nil {
+					return fmt.Errorf("restore file %s: %w", targetPath, copyErr)
+				}
+				if closeErr != nil {
+					return fmt.Errorf("restore file %s: %w", targetPath, closeErr)
+				}
 			}
 		}
 	}
@@ -532,7 +551,7 @@ func resolveBackupDir() (string, error) {
 func confirmAction(cmd *cobra.Command, prompt string) bool {
 	fmt.Fprintf(cmd.OutOrStdout(), "%s [y/N]: ", prompt)
 	var response string
-	fmt.Scanln(&response)
+	_, _ = fmt.Scanln(&response) // empty or unreadable input means "no"
 	return strings.ToLower(response) == "y" || strings.ToLower(response) == "yes"
 }
 
