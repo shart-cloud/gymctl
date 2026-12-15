@@ -34,7 +34,9 @@ type AttemptState struct {
 	AnswerKeyPath string `yaml:"answerKeyPath,omitempty"`
 	Generated     bool   `yaml:"generated"`
 	FallbackNote  string `yaml:"fallbackNote,omitempty"`
-	GeneratedAt   string `yaml:"generatedAt,omitempty"`
+	// A non-nil limit pins typed answers and the number of available hints.
+	TypedHintLimit *int   `json:"typedHintLimit,omitempty"`
+	GeneratedAt    string `yaml:"generatedAt,omitempty"`
 }
 
 func resolveAttemptStateDir(exerciseName string) (string, error) {
@@ -101,7 +103,7 @@ func hasConfiguredGenerator(gen *scenario.GeneratorSpec) bool {
 // variants or an external command) into a staging directory, stores the answer
 // key privately under ~/.gym/state/<exercise>/answer-key.json, and copies
 // non-key artifacts into dstArtifactsDir.
-func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64) (*AttemptState, error) {
+func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64, typedHintLimit *int) (*AttemptState, error) {
 	if exercise == nil {
 		return nil, fmt.Errorf("missing exercise")
 	}
@@ -118,7 +120,7 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 	}
 
 	if gen.IsDeclarative() {
-		return runDeclarativeExerciseGenerator(exercise, taskDir, dstArtifactsDir, seed)
+		return runDeclarativeExerciseGenerator(exercise, taskDir, dstArtifactsDir, seed, typedHintLimit)
 	}
 
 	timeout := 90 * time.Second
@@ -199,11 +201,12 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 	}
 
 	st := AttemptState{
-		Exercise:      exercise.Metadata.Name,
-		Seed:          seed,
-		AnswerKeyPath: privateKeyPath,
-		Generated:     true,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		Exercise:       exercise.Metadata.Name,
+		Seed:           seed,
+		AnswerKeyPath:  privateKeyPath,
+		Generated:      true,
+		TypedHintLimit: typedHintLimit,
+		GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := saveAttemptState(st); err != nil {
 		return nil, err
@@ -214,7 +217,7 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 // runDeclarativeExerciseGenerator renders offline seeded variants without
 // invoking any shell, stages learner artifacts before replacing dstArtifactsDir,
 // and stores any rendered answer key privately outside the learner workspace.
-func runDeclarativeExerciseGenerator(exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64) (*AttemptState, error) {
+func runDeclarativeExerciseGenerator(exercise *scenario.Exercise, taskDir, dstArtifactsDir string, seed int64, typedHintLimit *int) (*AttemptState, error) {
 	res, err := variants.Generate(exercise.Spec.Generator.Variants, variants.Options{
 		ExerciseName: exercise.Metadata.Name,
 		TaskDir:      taskDir,
@@ -265,11 +268,12 @@ func runDeclarativeExerciseGenerator(exercise *scenario.Exercise, taskDir, dstAr
 	}
 
 	st := AttemptState{
-		Exercise:      exercise.Metadata.Name,
-		Seed:          seed,
-		AnswerKeyPath: privateKeyPath,
-		Generated:     true,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		Exercise:       exercise.Metadata.Name,
+		Seed:           seed,
+		AnswerKeyPath:  privateKeyPath,
+		Generated:      true,
+		TypedHintLimit: typedHintLimit,
+		GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := saveAttemptState(st); err != nil {
 		return nil, err
@@ -395,7 +399,28 @@ func staticAnswerKey(exercise *scenario.Exercise, taskDir string) string {
 // the same between the form, the cockpit and grading. Without an answer key
 // (the exercise has not been started) those fields stay typed answers.
 func applyGeneratedChoices(exercise *scenario.Exercise, taskDir string) {
-	if exercise == nil || exercise.Spec.Answers == nil || !hasGeneratedChoices(exercise.Spec.Answers.Fields) {
+	if exercise == nil {
+		return
+	}
+	generated := exercise.Spec.Answers != nil && hasGeneratedChoices(exercise.Spec.Answers.Fields)
+	if !exercise.Spec.Adaptive && !generated {
+		return
+	}
+	st, _ := loadAttemptState(exercise.Metadata.Name)
+	if exercise.Spec.Adaptive && st != nil && st.TypedHintLimit != nil {
+		exercise.Spec.Hints = exercise.Spec.Hints[:min(len(exercise.Spec.Hints), max(0, *st.TypedHintLimit))]
+		if exercise.Spec.Answers != nil {
+			for i := range exercise.Spec.Answers.Fields {
+				f := &exercise.Spec.Answers.Fields[i]
+				if f.Distractors != nil {
+					f.Type, f.CaseInsensitive = "text", true
+					f.Choices, f.Distractors = nil, nil
+				}
+			}
+		}
+		return
+	}
+	if !generated {
 		return
 	}
 	keyPath := resolveExerciseAnswerKey(exercise, taskDir)
@@ -411,7 +436,7 @@ func applyGeneratedChoices(exercise *scenario.Exercise, taskDir string) {
 		return
 	}
 	var seed int64
-	if st, err := loadAttemptState(exercise.Metadata.Name); err == nil {
+	if st != nil {
 		seed = st.Seed
 	}
 	exercise.Spec.Answers.Fields = scenario.ResolveGeneratedChoices(exercise.Spec.Answers.Fields, keyData, seed)

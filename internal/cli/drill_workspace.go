@@ -33,6 +33,8 @@ const (
 var workspaceEnvKeys = []string{"GYM_EXERCISE", "GYM_WORKDIR", "GYM_SEED", "PCAP", "CAPTURE_FILE", "KEYLOG_FILE", "EVTX"}
 
 type localWorkspaceOptions struct {
+	Entries  []scenario.CatalogEntry
+	Exam     bool
 	Fresh    bool
 	Seed     int64
 	OnNotice func(string)
@@ -53,6 +55,17 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return "", fmt.Errorf("create workspace: %w", err)
 	}
+	existing, _ := loadAttemptState(exercise.Metadata.Name)
+	resume := !opts.Fresh && opts.Seed == 0 && existing != nil
+	var limit *int
+	if resume {
+		limit = existing.TypedHintLimit
+	} else if exercise.Spec.Adaptive {
+		limit, err = prepareAdaptiveAttempt(exercise, taskDir, opts)
+		if err != nil {
+			return "", err
+		}
+	}
 	if opts.Fresh || opts.Seed > 0 {
 		if err := archivePreviousAttempt(workDir); err != nil {
 			return "", err
@@ -63,8 +76,7 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 	var attempt *AttemptState
 
 	if hasConfiguredGenerator(exercise.Spec.Generator) {
-		existing, existingErr := loadAttemptState(exercise.Metadata.Name)
-		resumeGenerated := !opts.Fresh && opts.Seed == 0 && existingErr == nil && existing != nil && existing.Generated
+		resumeGenerated := resume && existing.Generated
 		if resumeGenerated && exercise.Spec.Generator.IsDeclarative() {
 			// Recover missing files from the original seed, not a different problem.
 			opts.Seed = existing.Seed
@@ -80,7 +92,7 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 		if resumeGenerated && hasWorkspaceArtifacts(workDir) {
 			attempt = existing
 		} else {
-			genState, genErr := runExerciseGenerator(ctx, exercise, taskDir, dst, opts.Seed)
+			genState, genErr := runExerciseGenerator(ctx, exercise, taskDir, dst, opts.Seed, limit)
 			if genErr == nil {
 				attempt = genState
 			} else if generatorFallbackStatic(exercise.Spec.Generator) && hasStaticArtifacts(taskDir) {
@@ -91,11 +103,14 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 					return "", err
 				}
 				fallback := AttemptState{
-					Exercise:     exercise.Metadata.Name,
-					Generated:    false,
-					FallbackNote: genErr.Error(),
+					Exercise:       exercise.Metadata.Name,
+					Generated:      false,
+					TypedHintLimit: limit,
+					FallbackNote:   genErr.Error(),
 				}
-				_ = saveAttemptState(fallback)
+				if err := saveAttemptState(fallback); err != nil {
+					return "", err
+				}
 				attempt = &fallback
 			} else {
 				return "", genErr
@@ -314,6 +329,9 @@ func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, atte
 
 	fmt.Fprintf(&b, "%s\n", strings.TrimRight(exercise.Spec.Description, "\n"))
 
+	if attempt != nil && attempt.TypedHintLimit != nil {
+		fmt.Fprintf(&b, "\nAdaptive practice · Type your answers · %s available\n", pluralCount(len(exercise.Spec.Hints), "hint"))
+	}
 	b.WriteString(answerInstructions(exercise))
 
 	files := listWorkspaceArtifacts(workDir)
@@ -331,7 +349,11 @@ func renderQuestionWithAttempt(exercise *scenario.Exercise, workDir string, atte
 	}
 
 	b.WriteString("\nWrite answer files (answer.txt, rules, extracted files) in this directory.\n")
-	b.WriteString("\n---\n`gymctl q` re-shows this · `gymctl answer` fills answers · `gymctl check` grades · `gymctl hint` costs points\n")
+	b.WriteString("\n---\n`gymctl q` re-shows this · `gymctl answer` fills answers · `gymctl check` grades")
+	if len(exercise.Spec.Hints) > 0 {
+		b.WriteString(" · `gymctl hint` costs points")
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 

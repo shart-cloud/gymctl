@@ -49,6 +49,9 @@ func ValidateExerciseYAML(data []byte) error {
 		if err := ValidateGeneratorSpec(exercise.Spec.Generator, exercise.Spec.Environment.Type); err != nil {
 			return fmt.Errorf("exercise generator validation failed: %w", err)
 		}
+		if exercise.Spec.Adaptive && (exercise.Spec.Environment.Type != "local" || !exercise.Spec.Generator.IsConfigured()) {
+			return fmt.Errorf("adaptive difficulty requires a local exercise with a generator")
+		}
 		if err := ValidateAnswerSpec(exercise.Spec.Answers); err != nil {
 			return fmt.Errorf("exercise answers validation failed: %w", err)
 		}

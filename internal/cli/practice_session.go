@@ -150,8 +150,10 @@ func openCurrentItem(cmd *cobra.Command, gymDir string, sess *practice.Session, 
 	}
 	// The cockpit bypasses start. Open a fresh attempt for a previously
 	// completed exercise only on first launch, never on resume.
+	fresh := false
 	if cockpit && item.LaunchedAt == "" {
-		if _, err := markStarted(entry.Exercise); err != nil {
+		fresh, err = markStarted(entry.Exercise)
+		if err != nil {
 			return fmt.Errorf("start cockpit practice: %w", err)
 		}
 	}
@@ -175,13 +177,13 @@ func openCurrentItem(cmd *cobra.Command, gymDir string, sess *practice.Session, 
 		ColorDim.Fprintln(out, "Try independently first. Use gymctl practice --skip to move on without credit.")
 	}
 	ColorDim.Fprintf(out, "After `gymctl check` passes, run `gymctl practice --next`. Come back later with `gymctl resume`.\n\n")
-	return practiceLauncher(cmd, entry, sess.Profile, cockpit)
+	return practiceLauncher(cmd, entry, sess.Profile, cockpit, localWorkspaceOptions{Entries: entries, Fresh: fresh && entry.Exercise.Spec.Adaptive})
 }
 
-func launchPracticeExercise(cmd *cobra.Command, entry *scenario.CatalogEntry, profile string, cockpit bool) error {
+func launchPracticeExercise(cmd *cobra.Command, entry *scenario.CatalogEntry, profile string, cockpit bool, opts localWorkspaceOptions) error {
 	ex := entry.Exercise
 	if cockpit {
-		cockpitCmd := newCockpitCmd()
+		cockpitCmd := cockpitCmdForAttempt(opts.Fresh)
 		cockpitCmd.SetOut(cmd.OutOrStdout())
 		cockpitCmd.SetErr(cmd.ErrOrStderr())
 		cockpitCmd.SetIn(cmd.InOrStdin())
@@ -209,12 +211,11 @@ func launchPracticeExercise(cmd *cobra.Command, entry *scenario.CatalogEntry, pr
 		if err := rememberCurrentTasksDirs(); err != nil {
 			return err
 		}
-		workDir, err := prepareLocalWorkspaceWithOptions(ctx, ex, entry.Dir, localWorkspaceOptions{
-			Fresh: fresh,
-			OnNotice: func(msg string) {
-				ColorWarning.Fprintf(out, "⚠ %s\n", msg)
-			},
-		})
+		opts.Fresh = fresh
+		opts.OnNotice = func(msg string) {
+			ColorWarning.Fprintf(out, "⚠ %s\n", msg)
+		}
+		workDir, err := prepareLocalWorkspaceWithOptions(ctx, ex, entry.Dir, opts)
 		if err != nil {
 			return err
 		}

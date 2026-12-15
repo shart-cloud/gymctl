@@ -149,6 +149,8 @@ templated CSV and brief artifacts, nested `answerKey` expressions, and full
 
 The `target_units` question uses [generated choices](AUTHORING.md#generated-choices).
 It draws distractors from the other regions’ totals. When totals tie, gymctl
-fills the remaining slots with nearby numbers. Enter the letter or the total.
+fills the remaining slots with nearby numbers. When the options are visible, enter the letter or the total.
+With [adaptive difficulty](PRACTICE.md#adaptive-difficulty), learners who
+have demonstrated data aggregation enter the total without seeing options.
 Resuming keeps the same options. Starting with a different seed rebuilds them
 from the new ledger.

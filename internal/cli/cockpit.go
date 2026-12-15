@@ -104,6 +104,10 @@ func computeCockpitTargetSec(ex *scenario.Exercise, sess *internalexam.Session) 
 }
 
 func newCockpitCmd() *cobra.Command {
+	return cockpitCmdForAttempt(false)
+}
+
+func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 	var seed int64
 	var sel config.Selection
 	var evidence bool
@@ -175,10 +179,12 @@ func newCockpitCmd() *cobra.Command {
 				return err
 			}
 			if ex.Spec.Environment.Type == "local" {
-				fresh := seed > 0 || !hasWorkspaceArtifacts(workDir)
+				fresh := freshAttempt || seed > 0 || !hasWorkspaceArtifacts(workDir)
 				workDir, err = prepareLocalWorkspaceWithOptions(ctx, ex, entry.Dir, localWorkspaceOptions{
-					Fresh: fresh,
-					Seed:  seed,
+					Entries: entries,
+					Fresh:   fresh,
+					Exam:    activeExam != nil,
+					Seed:    seed,
 				})
 				if err != nil {
 					return err

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Local generated exercises can opt into `spec.adaptive` to switch from
+  generated choices to typed answers and offer fewer hints as skills improve.
+  Quarterly Sales Aggregation uses this setting. Resuming keeps the same help.
+
 - `gymctl grade` answers an exercise from `ANSWER_<KEY>` variables
   (`ANSWER_C2_DOMAIN=…`), saves them to `answer.txt` and runs the checks.
   `--form` opens a terminal form instead; it also opens when nothing is set.

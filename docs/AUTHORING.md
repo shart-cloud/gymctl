@@ -157,6 +157,17 @@ validate` rejects two keys that map to the same variable, choices or
 distractors without `type: choice`, a field with both, and options that only
 apply to another type.
 
+### Adaptive difficulty
+
+Set `spec.adaptive: true` on a local exercise with a generator to enable
+[mastery-based practice](PRACTICE.md#adaptive-difficulty). Only fields with
+`distractors` switch to case-insensitive typed answers. Fixed choices stay
+visible. Write prompts that work with or without letters, and put the most
+explicit hint last. Unset or false preserves the authored settings.
+
+Use the same skill label on at least two distinct ready exercises so a
+learner can reach mastery. Multiple seeds of one exercise count only once.
+
 ## Group exercises by skill
 
 Use `spec.skills` to name the skills an exercise actually tests. For example,

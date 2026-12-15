@@ -86,7 +86,7 @@ spec:
 	progressFile = h.progress
 	outputFormat = "table"
 	practiceNow = func() time.Time { return h.now }
-	practiceLauncher = func(cmd *cobra.Command, entry *scenario.CatalogEntry, profile string, cockpit bool) error {
+	practiceLauncher = func(cmd *cobra.Command, entry *scenario.CatalogEntry, profile string, cockpit bool, _ localWorkspaceOptions) error {
 		h.launches = append(h.launches, launchCall{entry.Exercise.Metadata.Name, profile, cockpit, progressFile})
 		return nil
 	}
