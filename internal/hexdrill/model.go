@@ -339,13 +339,13 @@ func (m Model) View() tea.View {
 		bodyH = 12
 	}
 
-	leftW := 74
-	if w < 110 {
-		leftW = max(58, (w*60)/100)
+	leftW := 78
+	if w < 118 {
+		leftW = max(76, (w*62)/100)
 	}
 	rightW := w - leftW - 4
-	if rightW < 30 {
-		rightW = 30
+	if rightW < 28 {
+		rightW = 28
 	}
 
 	hexPane := lipgloss.NewStyle().
@@ -404,9 +404,9 @@ func (m Model) renderHeader(width int) string {
 
 func (m Model) renderHexDump(innerW int) string {
 	var b strings.Builder
-	hdr := lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render("Off   00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII")
+	hdr := lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render("Off   00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII")
 	b.WriteString(hdr + "\n")
-	b.WriteString(strings.Repeat("─", min(innerW, 69)) + "\n")
+	b.WriteString(strings.Repeat("─", min(innerW, 73)) + "\n")
 
 	// Sorted user-placed seams so we can color segments dynamically before grading.
 	userSeams := sortedMapKeys(m.placedSeams)
@@ -490,7 +490,7 @@ func (m Model) renderHexDump(innerW int) string {
 			}
 		}
 
-		b.WriteString("   " + ascii.String() + "\n")
+		b.WriteString("  " + ascii.String() + "\n")
 	}
 
 	b.WriteString("\n")

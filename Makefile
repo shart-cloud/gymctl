@@ -36,6 +36,11 @@ install-ghostty: build-ghostty
 	@install -m 0755 $(BUILD_DIR)/$(BINARY_NAME)-ghostty "$(HOME)/.local/bin/$(BINARY_NAME)"
 	@echo "Installed $(BINARY_NAME) (ghostty build) to $(HOME)/.local/bin/$(BINARY_NAME)"
 
+# Record animated GIFs and PNG screenshots of TUI screens via Charm VHS
+.PHONY: demo
+demo:
+	@./scripts/record-demos.sh
+
 # Run the application
 .PHONY: run
 run:
