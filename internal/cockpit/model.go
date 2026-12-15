@@ -165,7 +165,7 @@ func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.Exerci
 	var fields []scenario.AnswerField
 	if ex != nil && ex.Spec.Answers != nil {
 		for _, f := range ex.Spec.Answers.Fields {
-			if f.Type != "file_sha256" {
+			if f.TakesInput() {
 				fields = append(fields, f)
 			}
 		}
@@ -1131,7 +1131,17 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if len(m.answerFields) == 0 {
 			return m, nil
 		}
-		curKey := m.answerFields[m.answerCursor].Key
+		curField := m.answerFields[m.answerCursor]
+		curKey := curField.Key
+		if curField.FieldType() == "choice" && msg.Text != "" && key != "space" {
+			// A multiple-choice answer is one pick: a key replaces the value.
+			if c, ok := curField.MatchChoice(msg.Text); ok {
+				m.answerValues[curKey] = c.Key
+			} else {
+				m.statusNotice = "pick one of " + strings.Join(curField.ChoiceKeys(), ", ")
+			}
+			return m, nil
+		}
 		switch key {
 		case "up":
 			if m.answerCursor > 0 {
@@ -1779,6 +1789,13 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 				fmt.Fprintf(&b, "%s%s: %s\n", prefix, f.Key, val)
 				if f.Prompt != "" {
 					fmt.Fprintf(&b, "    %s\n", lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render(f.Prompt))
+				}
+				for _, c := range f.Choices {
+					box := "( )"
+					if strings.EqualFold(val, c.Key) {
+						box = "(•)"
+					}
+					fmt.Fprintf(&b, "      %s %s  %s\n", box, c.Key, c.Text)
 				}
 			}
 			body = b.String()

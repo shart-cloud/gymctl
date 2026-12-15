@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -318,7 +319,7 @@ func printWorkspaceFooter(cmd *cobra.Command, exercise *scenario.Exercise, workD
 			fmt.Fprintf(out, "$KEYLOG_FILE:          %s\n", keylog)
 		}
 		if exercise.Spec.Answers != nil && len(exercise.Spec.Answers.Fields) > 0 {
-			ColorDim.Fprintln(out, "Submit answers with `gymctl answer` or write answer.txt directly.")
+			ColorDim.Fprintln(out, "Answer with ANSWER_<KEY> variables and `gymctl grade`, or `gymctl grade --form` (see `gymctl q`).")
 		}
 		ColorDim.Fprintln(out, "Lost the question? `gymctl q` or `cat QUESTION.md`.")
 	}
@@ -345,5 +346,20 @@ func enterWorkspace(ctx context.Context, exercise *scenario.Exercise, workDir st
 	if err != nil {
 		env = map[string]string{"GYM_EXERCISE": exercise.Metadata.Name}
 	}
-	return shellDirectives{unset: workspaceEnvKeys, export: env, cd: workDir}.emit()
+	unset := append(append([]string(nil), workspaceEnvKeys...), leftoverAnswerEnv()...)
+	return shellDirectives{unset: unset, export: env, cd: workDir}.emit()
+}
+
+// leftoverAnswerEnv lists ANSWER_* variables set for an earlier exercise, so a
+// new exercise does not inherit answers to fields that share a key.
+func leftoverAnswerEnv() []string {
+	var keys []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, scenario.AnswerEnvPrefix) {
+			keys = append(keys, name)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }

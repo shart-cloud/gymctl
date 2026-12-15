@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `gymctl grade` answers an exercise from `ANSWER_<KEY>` variables
+  (`ANSWER_C2_DOMAIN=…`), saves them to `answer.txt` and runs the checks.
+  `--form` opens a terminal form instead; it also opens when nothing is set.
+  `gymctl answer` and the cockpit's Answers tab use the same choices.
+- Multiple-choice answer fields (`type: choice` with lettered `choices`), and
+  `text` as a name for `string`.
+- `contains: true` for text answers and `tolerancePercent` for number answers.
+- `QUESTION.md` and `gymctl q` list each answer's variable and its choices.
+
 ### Changed
 
 - Arcade runs follow your learner history. With SQLite (`gymctl setup --sqlite`)

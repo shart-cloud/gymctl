@@ -105,6 +105,7 @@ func init() {
 		newPackCmd(),
 		newCreateCmd(),
 		newAnswerCmd(),
+		newGradeCmd(),
 		newCoachCmd(),
 		newMCPCmd(),
 		newCockpitCmd(),

@@ -258,6 +258,21 @@ builds a workspace at `~/.gym/workdir/<exercise>`:
   stopped drill keeps them. A fresh attempt (`start` after completing, or
   `reset`) moves them into `previous-attempt/`, so stale answers can't pass.
 
+Exercises with typed answers list them in `QUESTION.md` and `gymctl q`. Answer
+each one with a variable and grade:
+
+```sh
+export ANSWER_C2_DOMAIN=update.example.net
+export ANSWER_SCAN_TYPE=B        # multiple choice takes the letter
+gymctl grade
+```
+
+`gymctl grade` records the variables in `answer.txt` and runs the checks. You
+can set one variable at a time; it lists what is still unanswered. Run
+`gymctl grade --form` (or `gymctl grade` with nothing set, in a terminal) to
+answer in a form instead. `start` and `stop` clear leftover `ANSWER_*`
+variables when the shell integration is loaded.
+
 Checks still run from the task directory, so they can read answer keys there.
 They find your files through `$GYM_WORKDIR`, which gymctl sets for check
 scripts. Use `"${GYM_WORKDIR:-$HOME}/answer.txt"` in `task.yaml`. `file`

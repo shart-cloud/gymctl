@@ -40,7 +40,7 @@ func RunAnswerChecks(exercise *scenario.Exercise, gymWorkDir, answerKeyPath stri
 	needsAnswerFile := false
 	needsKeyFile := false
 	for _, f := range spec.Fields {
-		if f.Type != "file_sha256" {
+		if f.TakesInput() {
 			needsAnswerFile = true
 		}
 		if f.Expect != nil && strings.TrimSpace(f.Expect.FromKey) != "" {
@@ -107,10 +107,7 @@ func evaluateAnswerField(
 		return res
 	}
 
-	fieldType := strings.ToLower(strings.TrimSpace(field.Type))
-	if fieldType == "" {
-		fieldType = "string"
-	}
+	fieldType := field.FieldType()
 
 	if fieldType == "file_sha256" {
 		targetPath := strings.TrimSpace(field.FilePath)
@@ -154,7 +151,7 @@ func evaluateAnswerField(
 
 	rawGot, ok := answers[field.Key]
 	if !ok || strings.TrimSpace(rawGot) == "" {
-		res.Message = fmt.Sprintf("missing key %q in %s", field.Key, ansFile)
+		res.Message = fmt.Sprintf("missing key %q in %s (or set %s and run gymctl grade)", field.Key, ansFile, field.EnvVar())
 		return res
 	}
 	got := strings.TrimSpace(rawGot)
@@ -162,6 +159,18 @@ func evaluateAnswerField(
 	switch fieldType {
 	case "string":
 		want := strings.TrimSpace(stringifyValue(expected))
+		if field.Contains {
+			hay, needle := got, want
+			if field.CaseInsensitive {
+				hay, needle = strings.ToLower(hay), strings.ToLower(needle)
+			}
+			if needle != "" && strings.Contains(hay, needle) {
+				res.Passed = true
+				return res
+			}
+			res.Message = fmt.Sprintf("incorrect value for %s", field.Key)
+			return res
+		}
 		if field.CaseInsensitive {
 			if strings.EqualFold(got, want) {
 				res.Passed = true
@@ -207,6 +216,9 @@ func evaluateAnswerField(
 		if field.Tolerance != nil {
 			tol = math.Abs(*field.Tolerance)
 		}
+		if field.TolerancePercent != nil {
+			tol = math.Max(tol, math.Abs(wantNum)*math.Abs(*field.TolerancePercent)/100)
+		}
 		if math.Abs(gotNum-wantNum) <= tol {
 			res.Passed = true
 			return res
@@ -216,6 +228,19 @@ func evaluateAnswerField(
 		} else {
 			res.Message = fmt.Sprintf("incorrect value for %s", field.Key)
 		}
+		return res
+
+	case "choice":
+		picked, ok := field.MatchChoice(got)
+		if !ok {
+			res.Message = fmt.Sprintf("%q is not one of the choices for %s (%s)", got, field.Key, strings.Join(field.ChoiceKeys(), ", "))
+			return res
+		}
+		if scenario.ChoiceMatchesExpected(picked, stringifyValue(expected)) {
+			res.Passed = true
+			return res
+		}
+		res.Message = fmt.Sprintf("incorrect choice for %s", field.Key)
 		return res
 
 	case "set":
