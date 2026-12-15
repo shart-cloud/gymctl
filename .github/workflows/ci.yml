@@ -32,6 +32,23 @@ jobs:
         if: github.event_name == 'pull_request'
         run: make lint-new LINT_BASE=origin/${{ github.base_ref }}
 
+      # antislop flags TODOs and stubbed code (rules in antislop.toml). The
+      # release binary is pinned by version and checksum.
+      - name: Install antislop
+        env:
+          ANTISLOP_VERSION: v0.3.0
+          ANTISLOP_SHA256: 3da0e84aec707b653be6f69355159467a3d815e833e1e0970f1a14d90f4e6e7c
+        run: |
+          dir="$RUNNER_TEMP/antislop"
+          mkdir -p "$dir"
+          curl -fsSLo "$dir/antislop.tar.gz" "https://github.com/skew202/antislop/releases/download/${ANTISLOP_VERSION}/antislop-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ANTISLOP_SHA256}  $dir/antislop.tar.gz" | sha256sum -c -
+          tar xzf "$dir/antislop.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Antislop
+        run: make antislop
+
       - name: Build (as released, without cgo)
         env:
           CGO_ENABLED: 0

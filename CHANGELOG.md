@@ -16,6 +16,8 @@
 
 - CI runs golangci-lint on pull requests and fails on issues the change
   introduces. `make lint` shows all issues; `make lint-new` shows only new ones.
+- CI runs [antislop](https://github.com/skew202/antislop) (`make antislop`) and
+  fails on `TODO`/`FIXME` markers and stubbed code. Rules are in `antislop.toml`.
 
 ## 2.0.0 (2026-12-15)
 

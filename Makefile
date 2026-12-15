@@ -12,6 +12,9 @@ INSTALL_SHARE_DIR ?= /usr/share/gymctl
 # module's Go toolchain; a binary built with an older Go cannot load the module.
 GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 LINT_BASE ?= origin/main
+# antislop (https://github.com/skew202/antislop) flags TODOs and stubbed code;
+# rules live in antislop.toml. CI pins v0.3.0.
+ANTISLOP ?= antislop
 
 # Version info
 VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -94,6 +97,13 @@ lint:
 lint-new:
 	@echo "Running linter on changes since $(LINT_BASE)..."
 	$(GOLANGCI_LINT) run --new-from-rev=$(LINT_BASE) ./...
+
+# Check for placeholders and stubbed code (requires antislop v0.3.0)
+.PHONY: antislop
+antislop:
+	@echo "Checking for placeholders and stubs..."
+	@command -v $(ANTISLOP) > /dev/null || (echo "antislop not installed. See https://github.com/skew202/antislop#installation" && exit 1)
+	$(ANTISLOP) .
 
 # Vet code
 .PHONY: vet
@@ -234,6 +244,7 @@ help:
 	@echo "  fmt           - Format code"
 	@echo "  lint          - Run golangci-lint over the whole module"
 	@echo "  lint-new      - Run golangci-lint on changes since LINT_BASE (as CI does)"
+	@echo "  antislop      - Check for TODOs and stubbed code (requires antislop)"
 	@echo "  vet           - Vet code"
 	@echo "  deps          - Download dependencies"
 	@echo "  deps-update   - Update dependencies"
