@@ -1,0 +1,52 @@
+# Changelog
+
+## 2.0.0 (unreleased)
+
+gymctl 2.0 makes practice personal: one dashboard, saved sessions, your own
+profiles, coaches and exercises, and a learner history that remembers how you
+solved things. 1.x data and commands keep working; see
+[migrating to 2.0](docs/MIGRATING.md).
+
+### Added
+
+- `gymctl setup`: finds or adds exercises (`--pack`), creates and selects a
+  daily profile, reports where history is kept and which coaches are
+  installed. Safe to run again.
+- Home dashboard: `gymctl` in a terminal, or `gymctl home --plain|--json`.
+- Profiles (`~/.gym/profiles`) and named coaches (`~/.gym/agents`) with
+  `gymctl profile` and `gymctl agent`. Coach, cockpit, quiz grading and
+  cheatsheets all use the selected coach.
+- Live coach reloading: `coach` and the cockpit re-read settings before each
+  question and keep the last valid coach when an edit is broken.
+- Opt-in `--evidence` for coach and cockpit: summaries of your recent attempts
+  on the current exercise, with no answers or seeds.
+- Saved practice sessions: `gymctl practice`, `resume`, `practice --next`,
+  `--summary`, `--end`.
+- `gymctl review`: independent versus assisted solves, solve time and next
+  steps, with `--history` and `--json`.
+- Shared adaptive recommendations for `next`, `practice` and `readiness`,
+  with prerequisites, skill decay, weak domains and time budgets.
+- Optional SQLite learner history (`gymctl setup --sqlite`,
+  `learnerState` in `config.yaml`, `progress import` and `progress export`).
+- Authoring: `gymctl create pack`, `gymctl create exercise`,
+  `gymctl author preview`.
+- Declarative seeded exercise variants in YAML, with reproducible seeds and
+  private answer keys.
+- `gymctl arcade`: SEAMSWEEP and Field Quiz with saved runs, personal bests,
+  accuracy and a trend line. Arcade results never count toward exercise passes
+  or readiness.
+
+### Changed
+
+- With no target, `practice` and the dashboard use your current exercise's
+  track before falling back to the first catalog track.
+- A missing catalog now gives a single clear message pointing to
+  `gymctl setup`, replacing a placeholder download prompt.
+- CI runs `go vet`, `go test` and a `CGO_ENABLED=0` build.
+
+### Fixed
+
+- A pass recorded in the same second a new practice exercise started no longer
+  counts for the new exercise.
+- Viewing learner history (home, review, coach evidence) never upgrades an
+  older SQLite schema.
