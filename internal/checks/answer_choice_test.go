@@ -87,3 +87,30 @@ func TestRunAnswerChecksContainsAndTolerancePercent(t *testing.T) {
 		})
 	}
 }
+
+func TestRunAnswerChecksChoiceWithoutOptions(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "key.json")
+	if err := os.WriteFile(keyPath, []byte(`{"c2_ip":"198.51.100.7"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ex := &scenario.Exercise{Spec: scenario.ExerciseSpec{Answers: &scenario.AnswerSpec{Fields: []scenario.AnswerField{
+		{Key: "c2_ip", Type: "choice", Distractors: &scenario.AnswerDistractors{}, Expect: &scenario.AnswerExpect{FromKey: ".c2_ip"}},
+	}}}}
+	tests := []struct {
+		answer string
+		want   bool
+	}{
+		{answer: "198.51.100.7", want: true},
+		{answer: "198.51.100.8", want: false},
+	}
+	for _, tt := range tests {
+		if err := os.WriteFile(filepath.Join(dir, "answer.txt"), []byte("c2_ip="+tt.answer+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		results, _ := RunAnswerChecks(ex, dir, keyPath)
+		if results[0].Passed != tt.want {
+			t.Errorf("answer %s passed = %v, want %v (%s)", tt.answer, results[0].Passed, tt.want, results[0].Message)
+		}
+	}
+}

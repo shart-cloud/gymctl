@@ -10,6 +10,13 @@
   `gymctl answer` and the cockpit's Answers tab use the same choices.
 - Multiple-choice answer fields (`type: choice` with lettered `choices`), and
   `text` as a name for `string`.
+- Generated multiple choice: a `choice` field with `distractors` instead of
+  `choices` builds its options from each attempt's answer key, mixing the
+  right value with decoys the generator names, other addresses in the
+  scenario, and near misses. Options are seeded per attempt, and a value
+  typed instead of a letter still counts.
+- `gym_context` lists the options of multiple-choice fields, without saying
+  which is right.
 - `contains: true` for text answers and `tolerancePercent` for number answers.
 - `QUESTION.md` and `gymctl q` list each answer's variable and its choices.
 

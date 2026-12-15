@@ -121,10 +121,41 @@ answers:
         fromKey: ".scan_type"
 ```
 
+### Generated choices
+
+For an exercise with a generator, the right option changes with every seed,
+so the options cannot be written in the task. Give the field `distractors`
+instead of `choices`, and gymctl builds the options from the attempt's answer
+key when the exercise starts:
+
+```yaml
+    - key: beacon_c2_ip
+      prompt: "External C2 IP receiving periodic beacons"
+      type: choice
+      distractors:
+        fromKey: ".decoys.beacon_c2_ip"   # optional: wrong values the generator wrote
+        count: 3                          # wrong options to show, 3 by default
+      expect:
+        fromKey: ".beacon_c2_ip"
+```
+
+The options are the expected value and `count` wrong values, lettered from A.
+Wrong values come from `distractors.fromKey` first (a list or a single value),
+then, for addresses, other addresses of the same family in the answer key (the
+other hosts in the scenario), then near misses: an address in the same /24 or
+/64, or a count off by one, two, ten or a factor of two. A text answer only
+gets the wrong values `fromKey` names. The order is seeded by the attempt, so
+the form, the cockpit, `QUESTION.md` and grading show the same letters.
+Learners can pick a letter or type the value itself.
+
+Before the exercise starts, and when no wrong values are found, the field
+takes a typed answer graded like `text` without case.
+
 The variable name is the key in capitals, with anything that is not a letter or
 digit turned into `_`: `c2_domain` becomes `ANSWER_C2_DOMAIN`. `gymctl
-validate` rejects two keys that map to the same variable, choices without
-`type: choice`, and options that only apply to another type.
+validate` rejects two keys that map to the same variable, choices or
+distractors without `type: choice`, a field with both, and options that only
+apply to another type.
 
 ## Group exercises by skill
 

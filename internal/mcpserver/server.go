@@ -41,6 +41,9 @@ type SafeAnswerField struct {
 	Prompt   string `json:"prompt,omitempty"`
 	Type     string `json:"type,omitempty"`
 	FilePath string `json:"filePath,omitempty"`
+	// Choices are the options the learner sees for a multiple-choice field,
+	// as "A: text". They do not say which one is right.
+	Choices []string `json:"choices,omitempty"`
 }
 
 type CheckSummary struct {

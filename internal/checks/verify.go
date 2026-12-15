@@ -219,6 +219,9 @@ func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) e
 		}
 		input = strings.Join(expectedSetItems(expected, sep, f.CaseInsensitive), sep)
 	case "choice":
+		if len(f.Choices) == 0 && f.Distractors != nil {
+			break
+		}
 		if len(f.Choices) < 2 {
 			return fmt.Errorf("need at least two choices")
 		}
@@ -238,7 +241,7 @@ func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) e
 	if accepts("") {
 		return fmt.Errorf("blank answer passes")
 	}
-	if f.FieldType() == "choice" {
+	if f.IsMultipleChoice() {
 		for _, c := range f.Choices {
 			if accepts(c.Key) != scenario.ChoiceMatchesExpected(c, input) {
 				return fmt.Errorf("choice keys do not grade consistently")

@@ -179,7 +179,7 @@ func answersFromEnv(fields []scenario.AnswerField) (map[string]string, error) {
 		if v == "" {
 			continue
 		}
-		if f.FieldType() == "choice" {
+		if f.IsMultipleChoice() {
 			c, ok := f.MatchChoice(v)
 			if !ok {
 				return nil, fmt.Errorf("%s=%q is not one of the choices for %s: %s", f.EnvVar(), v, f.Key, strings.Join(f.ChoiceKeys(), ", "))

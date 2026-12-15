@@ -1155,7 +1155,7 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		curField := m.answerFields[m.answerCursor]
 		curKey := curField.Key
-		if curField.FieldType() == "choice" && msg.Text != "" && key != "space" {
+		if curField.IsMultipleChoice() && msg.Text != "" && key != "space" {
 			// A multiple-choice answer is one pick: a key replaces the value.
 			if c, ok := curField.MatchChoice(msg.Text); ok {
 				m.answerValues[curKey] = c.Key

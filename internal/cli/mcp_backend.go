@@ -71,11 +71,16 @@ func (b liveMCPBackend) ExerciseContext(_ context.Context, exerciseName string) 
 	var safeFields []mcpserver.SafeAnswerField
 	if ex.Spec.Answers != nil {
 		for _, f := range ex.Spec.Answers.Fields {
+			var choices []string
+			for _, c := range f.Choices {
+				choices = append(choices, c.Key+": "+c.Text)
+			}
 			safeFields = append(safeFields, mcpserver.SafeAnswerField{
 				Key:      f.Key,
 				Prompt:   f.Prompt,
 				Type:     f.Type,
 				FilePath: f.FilePath,
+				Choices:  choices,
 			})
 		}
 	}

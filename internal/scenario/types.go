@@ -288,7 +288,21 @@ type AnswerField struct {
 	// Choices makes a "choice" field multiple choice. The learner answers with
 	// a choice's key (A, B, ...), its value or its text.
 	Choices []AnswerChoice `yaml:"choices,omitempty"`
-	Expect  *AnswerExpect  `yaml:"expect,omitempty"`
+	// Distractors builds a "choice" field's options at start time from the
+	// generated answer key instead of a fixed Choices list.
+	Distractors *AnswerDistractors `yaml:"distractors,omitempty"`
+	Expect      *AnswerExpect      `yaml:"expect,omitempty"`
+}
+
+// AnswerDistractors makes the wrong options of a generated multiple-choice
+// field. FromKey is a jq expression over the answer key that yields wrong
+// values (a list or one value); when it is empty or yields too few, gymctl
+// adds values of the same kind found elsewhere in the key (other IPs) and
+// near misses (an int off by a little, an address in the same /24).
+type AnswerDistractors struct {
+	FromKey string `yaml:"fromKey,omitempty"`
+	// Count is how many wrong options to show, 3 when unset.
+	Count int `yaml:"count,omitempty"`
 }
 
 // AnswerChoice is one option of a multiple-choice answer field. Value is what

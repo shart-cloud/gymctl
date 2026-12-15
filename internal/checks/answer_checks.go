@@ -231,6 +231,15 @@ func evaluateAnswerField(
 		return res
 
 	case "choice":
+		if len(field.Choices) == 0 {
+			// Generated options that could not be built: grade the typed value.
+			if strings.EqualFold(got, strings.TrimSpace(stringifyValue(expected))) {
+				res.Passed = true
+				return res
+			}
+			res.Message = fmt.Sprintf("incorrect value for %s", field.Key)
+			return res
+		}
 		picked, ok := field.MatchChoice(got)
 		if !ok {
 			res.Message = fmt.Sprintf("%q is not one of the choices for %s (%s)", got, field.Key, strings.Join(field.ChoiceKeys(), ", "))

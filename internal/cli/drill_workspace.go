@@ -109,6 +109,8 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 		}
 	}
 
+	// A new attempt has a new answer key, so its generated options change too.
+	applyGeneratedChoices(exercise, taskDir)
 	question := renderQuestionWithAttempt(exercise, workDir, attempt)
 	if err := os.WriteFile(filepath.Join(workDir, workspaceQuestionFile), []byte(question), 0o644); err != nil {
 		return "", fmt.Errorf("write %s: %w", workspaceQuestionFile, err)
@@ -267,7 +269,7 @@ func answerInstructions(exercise *scenario.Exercise) string {
 	b.WriteString("\n## Answers\n\n")
 	hasChoice := false
 	for _, field := range exercise.Spec.Answers.Fields {
-		hasChoice = hasChoice || field.FieldType() == "choice"
+		hasChoice = hasChoice || field.IsMultipleChoice()
 		if !field.TakesInput() {
 			fmt.Fprintf(&b, "- File `%s`: %s\n", field.FilePath, field.Prompt)
 			continue

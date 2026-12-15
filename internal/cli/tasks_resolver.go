@@ -190,6 +190,7 @@ func loadCatalogEntries() ([]scenario.CatalogEntry, error) {
 				return nil, fmt.Errorf("duplicate exercise name %q found in %s and %s", name, prior, entry.Path)
 			}
 			seen[name] = entry.Path
+			applyGeneratedChoices(entry.Exercise, entry.Dir)
 			entries = append(entries, entry)
 		}
 	}

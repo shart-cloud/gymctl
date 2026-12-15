@@ -42,7 +42,7 @@ func New(title string, fields []scenario.AnswerField, values map[string]string) 
 		}
 		m.fields = append(m.fields, f)
 		v := strings.TrimSpace(values[f.Key])
-		if f.FieldType() == "choice" {
+		if f.IsMultipleChoice() {
 			if c, ok := f.MatchChoice(v); ok {
 				v = c.Key
 			} else {
@@ -92,14 +92,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.submitted = true
 		return m, tea.Quit
 	case "tab", "down":
-		if field.FieldType() == "choice" && msg.String() == "down" {
+		if field.IsMultipleChoice() && msg.String() == "down" {
 			m.moveChoice(field, 1)
 			return m, nil
 		}
 		m.focus = (m.focus + 1) % len(m.fields)
 		return m, nil
 	case "shift+tab", "up":
-		if field.FieldType() == "choice" && msg.String() == "up" {
+		if field.IsMultipleChoice() && msg.String() == "up" {
 			m.moveChoice(field, -1)
 			return m, nil
 		}
@@ -114,7 +114,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if field.FieldType() == "choice" {
+	if field.IsMultipleChoice() {
 		if c, ok := field.MatchChoice(msg.Text); ok && msg.Text != "" {
 			m.values[field.Key] = c.Key
 		} else if msg.Text != "" {
@@ -175,7 +175,7 @@ func (m Model) View() tea.View {
 			line += dimStyle.Render("  " + p)
 		}
 		b.WriteString(line + "\n")
-		if f.FieldType() == "choice" {
+		if f.IsMultipleChoice() {
 			for _, c := range f.Choices {
 				box := "( )"
 				text := c.Key + "  " + c.Text
