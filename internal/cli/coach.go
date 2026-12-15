@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"gymctl/internal/agent"
 	"gymctl/internal/config"
@@ -24,6 +25,8 @@ type coachOptions struct {
 	model    string
 	deeper   bool
 	noCheck  bool
+	tui      bool
+	plain    bool
 }
 
 func newCoachCmd() *cobra.Command {
@@ -51,6 +54,8 @@ Examples:
 	cmd.Flags().StringVar(&opts.model, "model", "", "Override model passed to the agent backend")
 	cmd.Flags().BoolVarP(&opts.deeper, "deeper", "d", false, "Escalate one Socratic tier (L1 -> L2 -> L3 -> L4)")
 	cmd.Flags().BoolVar(&opts.noCheck, "no-check", false, "Skip running checks before coaching")
+	cmd.Flags().BoolVar(&opts.tui, "tui", false, "Open the interactive Bubble Tea coach deck (default on a TTY)")
+	cmd.Flags().BoolVar(&opts.plain, "plain", false, "Use the plain line-oriented coaching loop instead of the TUI")
 
 	cmd.AddCommand(newCoachUseCmd(), newCoachStatusCmd())
 	return cmd
@@ -199,7 +204,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	exePath, _ := os.Executable()
 	out := cmd.OutOrStdout()
 
-	askOnce := func(question string) error {
+	runAgentTurn := func(question string, onEvent func(agent.Event), onChunk func(string)) (string, int, error) {
 		if !ec.Solved {
 			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
 			if entry, err := backend.resolveExercise(ec.Name); err == nil {
@@ -212,14 +217,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		}
 		sysPrompt := agent.BuildSocraticSystemPrompt(ec, tier)
 		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, termSnap, question)
-
-		modeLabel := fmt.Sprintf("Socratic L%d", tier)
-		if ec.Solved {
-			modeLabel = "Post-Solve Debrief"
-		}
-		ColorDim.Fprintf(out, "[%s · %s · %s]\n", ec.Name, modeLabel, resolvedBackend.ID)
-
-		_, err := agent.Run(ctx, agent.RunRequest{
+		req := agent.RunRequest{
 			Backend:       resolvedBackend.ID,
 			Model:         modelPref,
 			CustomCommand: cfg.Agent.CustomCommand,
@@ -227,12 +225,55 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 			TasksDir:      tasksDir,
 			SystemPrompt:  sysPrompt,
 			UserPrompt:    userPrompt,
-			OnChunk: func(chunk string) {
-				fmt.Fprint(out, chunk)
-			},
-		})
+			OnChunk:       onChunk,
+			OnEvent:       onEvent,
+		}
+		// CLI backends that cannot emit structured events stream via OnChunk;
+		// synthesize message events so the TUI deck still streams live.
+		if resolvedBackend.Kind == "cli" && onEvent != nil && onChunk == nil {
+			req.OnChunk = func(chunk string) {
+				onEvent(agent.Event{Kind: agent.EventMessage, Text: chunk})
+			}
+		}
+		reply, err := agent.Run(ctx, req)
+		return reply, tier, err
+	}
+
+	askOnce := func(question string) error {
+		modeLabel := fmt.Sprintf("Socratic L%d", tier)
+		if ec.Solved {
+			modeLabel = "Post-Solve Debrief"
+		}
+		ColorDim.Fprintf(out, "[%s · %s · %s]\n", ec.Name, modeLabel, resolvedBackend.ID)
+		_, _, err := runAgentTurn(question, nil, func(chunk string) { fmt.Fprint(out, chunk) })
 		fmt.Fprintln(out)
 		return err
+	}
+
+	escalateTier := func() int {
+		if !ec.Solved && tier < 4 {
+			tier++
+			ec.CoachTier = tier
+			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
+		}
+		return tier
+	}
+	resetTier := func() int {
+		tier = 1
+		ec.CoachTier = 1
+		if st, err := questions.LoadTutorState(gymDir); err == nil {
+			st.CoachTiers[ec.Name] = 1
+			_ = questions.SaveTutorState(gymDir, st)
+		}
+		return tier
+	}
+	checkNow := func() (int, int, error) {
+		sum, err := backend.RunCheck(ctx, ec.Name)
+		if err != nil {
+			return 0, 0, err
+		}
+		checkSummary = sum
+		return sum.PassedCount, sum.TotalCount, nil
 	}
 
 	// Single-turn mode when a question (or --deeper) is provided on the command line.
@@ -248,7 +289,12 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		return askOnce(q)
 	}
 
-	// Interactive coaching loop.
+	// Interactive TUI deck (default on a real terminal) or plain REPL.
+	useTUI := opts.tui || (!opts.plain && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())))
+	if useTUI {
+		return runCoachTUI(cmd, ec, resolvedBackend, tier, runAgentTurn, escalateTier, resetTier, checkNow)
+	}
+
 	ColorHeader.Fprintf(out, "Coach — %s (%s)\n", ec.Title, ec.Name)
 	if ec.Solved {
 		ColorSuccess.Fprintln(out, "Mode: Post-Solve Debrief (exercise already passed)")
@@ -272,30 +318,25 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		case "/quit", "/exit", "quit", "exit":
 			return nil
 		case "/deeper", "/d":
-			if !ec.Solved && tier < 4 {
-				tier++
-				ec.CoachTier = tier
-				_ = backend.RecordCoachTier(ctx, ec.Name, tier)
-				ColorInfo.Fprintf(out, "Escalated to Socratic L%d.\n", tier)
+			before := tier
+			got := escalateTier()
+			if got != before {
+				ColorInfo.Fprintf(out, "Escalated to Socratic L%d.\n", got)
 			} else {
 				ColorDim.Fprintln(out, "Already at maximum coaching tier (L4).")
 			}
 			continue
 		case "/reset":
-			tier = 1
-			ec.CoachTier = 1
-			if st, err := questions.LoadTutorState(gymDir); err == nil {
-				st.CoachTiers[ec.Name] = 1
-				_ = questions.SaveTutorState(gymDir, st)
-			}
+			resetTier()
 			ColorInfo.Fprintln(out, "Reset coaching tier to L1.")
 			continue
 		case "/check":
-			if sum, err := backend.RunCheck(ctx, ec.Name); err == nil {
-				checkSummary = sum
-				fmt.Fprintf(out, "Checks: %d/%d passing\n", sum.PassedCount, sum.TotalCount)
-				for _, c := range sum.Checks {
-					fmt.Fprintln(out, FormatCheckResult(c.Name, c.Passed, c.Message))
+			if passed, total, err := checkNow(); err == nil {
+				fmt.Fprintf(out, "Checks: %d/%d passing\n", passed, total)
+				if checkSummary != nil {
+					for _, c := range checkSummary.Checks {
+						fmt.Fprintln(out, FormatCheckResult(c.Name, c.Passed, c.Message))
+					}
 				}
 			}
 			continue

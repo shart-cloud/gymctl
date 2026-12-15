@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Deterministic fake Claude Code stream-json backend for VHS demos.
+
+Emits the same stream-json shapes that agent/cli_runner.go parses: thinking,
+text chunks, MCP tool_use calls, and tool_results. It makes no network or API
+calls — used only for recording reproducible gymctl coach deck animations.
+"""
+import json
+import sys
+import time
+
+
+def emit(obj, delay=0.0):
+    if delay:
+        time.sleep(delay)
+    print(json.dumps(obj), flush=True)
+
+
+def assistant(*blocks, delay=0.35):
+    emit({"type": "assistant", "message": {"content": list(blocks)}}, delay)
+
+
+def tool_result(tool_id, content, delay=0.30, is_error=False):
+    emit({
+        "type": "user",
+        "message": {
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": tool_id,
+                "content": content,
+                "is_error": is_error,
+            }]
+        },
+    }, delay)
+
+
+assistant({
+    "type": "thinking",
+    "thinking": "I should inspect the current checks and the live terminal first. They ran tshark -Y http and got zero packets — maybe the traffic is TLS or on a non-standard port. I will not spoil anything; guide them to verify what the capture actually contains.",
+}, delay=0.35)
+
+assistant({
+    "type": "text",
+    "text": "Let's check where you are before adding another command.",
+}, delay=0.30)
+
+assistant({
+    "type": "tool_use",
+    "id": "toolu_check_1",
+    "name": "gym_check",
+    "input": {},
+}, delay=0.25)
+tool_result("toolu_check_1", '{"passedCount": 2, "totalCount": 6, "checks": [{"name": "pcaps", "passed": true}]}')
+
+assistant({
+    "type": "tool_use",
+    "id": "toolu_term_1",
+    "name": "gym_terminal_snapshot",
+    "input": {"lines": 40},
+}, delay=0.25)
+tool_result("toolu_term_1", "$ tshark -r $PCAP -Y http\n(0 packets)\n$ tshark -r $PCAP -T fields -e frame.protocols | head\neth:ethertype:ip:tcp:tls")
+
+assistant({
+    "type": "tool_use",
+    "id": "toolu_ui_1",
+    "name": "mcp__gymctl__gym_ui",
+    "input": {
+        "kind": "ladder",
+        "title": "Triage ladder",
+        "tone": "hint",
+        "body": "Walk from the wire up before trusting a display filter.",
+        "items": [
+            {"label": "Link layer", "value": "EtherType", "state": "done", "detail": "IPv4 or IPv6?"},
+            {"label": "Network", "value": "ip.proto", "state": "done", "detail": "TCP = 6, UDP = 17"},
+            {"label": "Transport", "value": "tcp.port", "state": "doing", "detail": "non-standard ports hide services"},
+            {"label": "Application", "value": "TLS / HTTP / DNS", "state": "todo", "detail": "try frame.protocols first"},
+        ],
+        "footer": "Read the bytes; confirm with the dissector.",
+    },
+}, delay=0.25)
+tool_result("toolu_ui_1", '{"rendered": true}')
+
+assistant({
+    "type": "tool_use",
+    "id": "toolu_ui_2",
+    "name": "mcp__gymctl__gym_ui",
+    "input": {
+        "kind": "meter",
+        "title": "Check progress",
+        "tone": "info",
+        "body": "2 of 6 checks passing",
+        "percent": 33,
+    },
+}, delay=0.25)
+tool_result("toolu_ui_2", '{"rendered": true}')
+
+final = (
+    "Good start — but **zero HTTP packets** means we should verify what the capture actually contains before trusting the filter.\n\n"
+    "- Check the protocol hierarchy first\n"
+    "- Look at `frame.protocols` on the first few frames\n"
+    "- Try the display filter on the port or protocol you actually see\n\n"
+    "```bash\n"
+    "tshark -r \"$PCAP\" -Y \"frame.number <= 5\" -T fields -e frame.protocols\n"
+    "```\n\n"
+    "What protocol does the first packet actually carry?"
+)
+assistant({"type": "text", "text": final}, delay=0.25)
+emit({"type": "result", "result": final}, 0.05)

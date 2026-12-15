@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"gymctl/internal/coachui"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
@@ -119,6 +120,7 @@ type Model struct {
 	coachInput   string
 	coachHistory []string
 	coachRunning bool
+	coachUI      coachui.Model
 
 	// Exam hot-swap & submission state
 	examSwitching  bool
@@ -172,6 +174,7 @@ func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.Exerci
 	m.coachInput = ""
 	m.coachHistory = nil
 	m.coachRunning = false
+	m.coachUI = coachui.NewModel()
 	m.questionStartTime = time.Now()
 }
 
@@ -200,7 +203,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tickMsg:
+		m.coachUI.Step()
 		return m, tickCmd()
+
+	case coachui.EventMsg:
+		m.coachUI.ApplyEvent(msg.Event)
+		return m, nil
 
 	case tea.MouseWheelMsg:
 		mouse := msg.Mouse()
@@ -218,6 +226,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.examScroll > 0 {
 					m.examScroll = max(0, m.examScroll-3)
 				}
+			} else if overPanel && m.activeTab == TabCoach {
+				m.coachUI.ScrollBy(3)
 			} else if m.cfg.Terminal != nil {
 				_ = m.cfg.Terminal.ScrollDelta(-3)
 			}
@@ -226,6 +236,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.briefScroll += 3
 			} else if overPanel && m.activeTab == TabExam {
 				m.examScroll += 3
+			} else if overPanel && m.activeTab == TabCoach {
+				m.coachUI.ScrollBy(-3)
 			} else if m.cfg.Terminal != nil {
 				_ = m.cfg.Terminal.ScrollDelta(3)
 			}
@@ -247,6 +259,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case coachReplyMsg:
 		m.coachRunning = false
+		m.coachUI.FinishTurn(msg.reply, msg.tier, msg.err)
 		if msg.err != nil {
 			m.coachHistory = append(m.coachHistory, "error: "+msg.err.Error())
 		} else {
@@ -860,8 +873,11 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 func (m Model) yankContext() (tea.Model, tea.Cmd) {
 	var text, label string
 	switch {
-	case m.activeTab == TabCoach && len(m.coachHistory) > 0:
-		text = m.coachHistory[len(m.coachHistory)-1]
+	case m.activeTab == TabCoach && (m.coachUI.LatestText() != "" || len(m.coachHistory) > 0):
+		text = m.coachUI.LatestText()
+		if text == "" {
+			text = m.coachHistory[len(m.coachHistory)-1]
+		}
 		label = "latest coach message"
 	case m.activeTab == TabChecks && m.checkSummary != nil:
 		var lines []string
@@ -1028,6 +1044,7 @@ func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
 		q = "I need the next coaching level based on my current terminal output and checks."
 	}
 	m.coachHistory = append(m.coachHistory, "you: "+q)
+	m.coachUI.StartTurn(q)
 	m.coachInput = ""
 	m.coachRunning = true
 	askFn := m.cfg.AskCoach
@@ -1116,6 +1133,24 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch key {
+		case "ctrl+o":
+			m.coachUI.ToggleThoughts()
+			return m, nil
+		case "up":
+			m.coachUI.ScrollBy(3)
+			return m, nil
+		case "down":
+			m.coachUI.ScrollBy(-3)
+			return m, nil
+		case "pgup":
+			m.coachUI.PageBy(1)
+			return m, nil
+		case "pgdown":
+			m.coachUI.PageBy(-1)
+			return m, nil
+		case "end":
+			m.coachUI.Scroll = 0
+			return m, nil
 		case "backspace":
 			if len(m.coachInput) > 0 {
 				m.coachInput = m.coachInput[:len(m.coachInput)-1]
@@ -1590,20 +1625,9 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 			body = "Strict exam mode is active.\nCoaching is locked until `gymctl exam submit`."
 		} else {
 			var b strings.Builder
-			fmt.Fprintf(&b, "Socratic Coach (L%d) · sees live terminal · /deeper escalates · Esc -> Normal\n\n", m.coachTier)
-			if len(m.coachHistory) == 0 {
-				b.WriteString("Ask a question below and press Enter.\n")
-			} else {
-				wrapped := wrapLines(strings.Join(m.coachHistory, "\n\n"), innerW)
-				maxHist := max(4, innerH-7)
-				if len(wrapped) > maxHist {
-					wrapped = wrapped[len(wrapped)-maxHist:]
-				}
-				b.WriteString(strings.Join(wrapped, "\n") + "\n")
-			}
-			if m.coachRunning {
-				b.WriteString("\n[thinking...]\n")
-			}
+			fmt.Fprintf(&b, "Socratic Coach (L%d) · ACP live stage · Ctrl+O thoughts · ↑↓/Pg scroll · Esc Normal\n", m.coachTier)
+			avail := max(4, innerH-5)
+			b.WriteString(m.coachUI.ViewSize(innerW, avail))
 			fmt.Fprintf(&b, "\nyou> %s█", m.coachInput)
 			body = b.String()
 		}

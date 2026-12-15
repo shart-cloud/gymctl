@@ -106,8 +106,8 @@ func TestMCPServerToolRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 9 {
-		t.Fatalf("expected 9 MCP tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 10 {
+		t.Fatalf("expected 10 MCP tools, got %d", len(tools.Tools))
 	}
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "gym_context"})
@@ -117,6 +117,24 @@ func TestMCPServerToolRoundTrip(t *testing.T) {
 	text := res.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, "gx-ia-tls-decrypt-001") || strings.Contains(text, "answer-key") {
 		t.Fatalf("unexpected gym_context output: %s", text)
+	}
+
+	uiRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "gym_ui",
+		Arguments: map[string]any{
+			"kind":  "checklist",
+			"title": "Triage ladder",
+			"items": []map[string]any{
+				{"label": "Identify protocol", "state": "done"},
+				{"label": "Locate field offset", "state": "doing"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(gym_ui): %v", err)
+	}
+	if uiText := uiRes.Content[0].(*mcp.TextContent).Text; !strings.Contains(uiText, "rendered") {
+		t.Fatalf("unexpected gym_ui output: %s", uiText)
 	}
 
 	if _, err := session.CallTool(ctx, &mcp.CallToolParams{

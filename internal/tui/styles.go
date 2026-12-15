@@ -19,11 +19,15 @@ const (
 )
 
 var (
-	ColorAccent  = lipgloss.Color(defaultAccentDark)
-	ColorError   = lipgloss.Color("#E26D5C")
-	ColorText    = lipgloss.Color("#D7D5D1")
-	ColorTextDim = lipgloss.Color("#8A8782")
-	ColorFaint   = lipgloss.Color("#565450")
+	ColorAccent    = lipgloss.Color(defaultAccentDark)
+	ColorSecondary = lipgloss.Color("#7DCFFF")
+	ColorSuccess   = lipgloss.Color("#9ECE6A")
+	ColorError     = lipgloss.Color("#F7768E")
+	ColorText      = lipgloss.Color("#D7D5D1")
+	ColorTextDim   = lipgloss.Color("#8A8782")
+	ColorFaint     = lipgloss.Color("#565450")
+	ColorPanelBg   = lipgloss.Color("#20232B")
+	ColorKeyBg     = lipgloss.Color("#2D3341")
 )
 
 // accentHex resolves the accent hex: GYMCTL_ACCENT env override wins, else the
@@ -43,11 +47,14 @@ var (
 	StyleHeader lipgloss.Style
 	StyleTrack  lipgloss.Style
 
-	// State styles. Success folds into the accent; only error keeps its own hue.
-	StyleSuccess lipgloss.Style
-	StyleWarning lipgloss.Style
-	StyleError   lipgloss.Style
-	StyleDim     lipgloss.Style
+	// State styles. Success gets a calm green; accent stays amber.
+	StyleSuccess   lipgloss.Style
+	StyleSecondary lipgloss.Style
+	StyleKeyCap    lipgloss.Style
+	StyleRule      lipgloss.Style
+	StyleWarning   lipgloss.Style
+	StyleError     lipgloss.Style
+	StyleDim       lipgloss.Style
 
 	// Selected list row.
 	StyleSelected lipgloss.Style
@@ -75,6 +82,19 @@ var (
 	StyleCardTitle lipgloss.Style
 	StyleCardBody  lipgloss.Style
 	StyleHighlight lipgloss.Style
+
+	// Bloom card/layout styles.
+	StylePanel       lipgloss.Style
+	StylePanelHot    lipgloss.Style
+	StylePanelTitle  lipgloss.Style
+	StyleChip        lipgloss.Style
+	StyleToast       lipgloss.Style
+	StyleHelp        lipgloss.Style
+	StyleRowSelected lipgloss.Style
+	StyleRowHover    lipgloss.Style
+	StyleStatusGood  lipgloss.Style
+	StyleStatusBad   lipgloss.Style
+	StylePulse       lipgloss.Style
 )
 
 func init() {
@@ -91,12 +111,15 @@ func buildStyles() {
 	StyleHeader = dim
 	StyleTrack = accent.Bold(true)
 
-	StyleSuccess = accent
+	StyleSuccess = lipgloss.NewStyle().Foreground(ColorSuccess).Bold(true)
 	StyleWarning = accent
-	StyleError = lipgloss.NewStyle().Foreground(ColorError)
+	StyleError = lipgloss.NewStyle().Foreground(ColorError).Bold(true)
 	StyleDim = faint
+	StyleSecondary = lipgloss.NewStyle().Foreground(ColorSecondary)
+	StyleKeyCap = lipgloss.NewStyle().Bold(true).Foreground(ColorAccent).Background(ColorKeyBg).Padding(0, 1)
+	StyleRule = lipgloss.NewStyle().Foreground(ColorFaint)
 
-	StyleSelected = accent.Bold(true)
+	StyleSelected = lipgloss.NewStyle().Bold(true).Foreground(ColorAccent).Background(ColorPanelBg)
 
 	StyleTicketBorder = faint
 
@@ -118,6 +141,34 @@ func buildStyles() {
 	StyleCardTitle = dim
 	StyleCardBody = text
 	StyleHighlight = accent
+
+	StylePanel = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorFaint).
+		Background(ColorPanelBg).
+		Padding(0, 1)
+	StylePanelHot = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorAccent).
+		Background(ColorPanelBg).
+		Padding(0, 1)
+	StylePanelTitle = lipgloss.NewStyle().Bold(true).Foreground(ColorSecondary)
+	StyleChip = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
+	StyleToast = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorAccent).
+		Background(ColorPanelBg).
+		Padding(0, 1)
+	StyleHelp = lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(ColorSecondary).
+		Background(ColorPanelBg).
+		Padding(1, 2)
+	StyleRowSelected = lipgloss.NewStyle().Background(ColorPanelBg)
+	StyleRowHover = lipgloss.NewStyle().Foreground(ColorSecondary)
+	StyleStatusGood = lipgloss.NewStyle().Foreground(ColorSuccess).Bold(true)
+	StyleStatusBad = lipgloss.NewStyle().Foreground(ColorError).Bold(true)
+	StylePulse = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
 }
 
 func DifficultyStyle(difficulty string) lipgloss.Style {
@@ -163,13 +214,23 @@ func renderHomeHeader() string {
 func applyTheme(isDark bool) {
 	ColorAccent = lipgloss.Color(accentHex(isDark))
 	if isDark {
+		ColorSecondary = lipgloss.Color("#7DCFFF")
+		ColorSuccess = lipgloss.Color("#9ECE6A")
+		ColorError = lipgloss.Color("#F7768E")
 		ColorText = lipgloss.Color("#D7D5D1")
 		ColorTextDim = lipgloss.Color("#8A8782")
 		ColorFaint = lipgloss.Color("#565450")
+		ColorPanelBg = lipgloss.Color("#20232B")
+		ColorKeyBg = lipgloss.Color("#2D3341")
 	} else {
+		ColorSecondary = lipgloss.Color("#1F6F8B")
+		ColorSuccess = lipgloss.Color("#3F7D20")
+		ColorError = lipgloss.Color("#B83A4B")
 		ColorText = lipgloss.Color("#20242B")
 		ColorTextDim = lipgloss.Color("#6F7480")
 		ColorFaint = lipgloss.Color("#A9AEB6")
+		ColorPanelBg = lipgloss.Color("#ECEFF4")
+		ColorKeyBg = lipgloss.Color("#DDE2EC")
 	}
 	buildStyles()
 }

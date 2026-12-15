@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"gymctl/internal/agent"
+	"gymctl/internal/coachui"
 	"gymctl/internal/cockpit"
 	"gymctl/internal/config"
 	internalexam "gymctl/internal/exam"
@@ -204,6 +205,7 @@ func newCockpitCmd() *cobra.Command {
 			cfgFile, _ := config.Load(gymDir)
 			exePath, _ := os.Executable()
 
+			var program *tea.Program
 			m := cockpit.NewModel(cockpit.Config{
 				Exercise:      ex,
 				Context:       exCtx,
@@ -322,6 +324,11 @@ func newCockpitCmd() *cobra.Command {
 						TasksDir:      tasksDir,
 						SystemPrompt:  sysPrompt,
 						UserPrompt:    userPrompt,
+						OnEvent: func(ev agent.Event) {
+							if program != nil {
+								program.Send(coachui.EventMsg{Event: ev})
+							}
+						},
 					})
 					return reply, tier, err
 				},
@@ -397,8 +404,8 @@ func newCockpitCmd() *cobra.Command {
 				},
 			})
 
-			p := tea.NewProgram(m)
-			_, err = p.Run()
+			program = tea.NewProgram(m)
+			_, err = program.Run()
 			// Accrue final active time if user quits cockpit mid-exam.
 			if sess, sErr := internalexam.LoadActiveSession(gymDir); sErr == nil && sess != nil {
 				sess.AccrueCurrentTime(nowUTC())

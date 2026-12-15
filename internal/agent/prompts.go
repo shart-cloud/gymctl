@@ -21,7 +21,8 @@ Rules:
 - Keep responses concise, technical, and high-signal (no filler or roleplay).
 - Focus on exam-speed workflow improvements, edge cases, and deeper mental models.
 - When helpful, end with one sharp "what-if" counterfactual question to stress-test retention.
-- You may call gymctl MCP tools (gym_context, gym_check, gym_objectives) if needed.`)
+- You may call gymctl MCP tools (gym_context, gym_check, gym_objectives) if needed.
+- You may call gym_ui to draw a compact visual component in the learner's coaching deck (card, callout, checklist, kv, code, meter, or ladder) for protocol ladders, command cards, comparisons, or progress. Never put literal answer keys or exact expected answers in gym_ui.`)
 	}
 
 	tierRule := map[int]string{
@@ -43,7 +44,13 @@ Active coaching level:
 Hard rules:
 - Use only the provided context and gymctl MCP tools (gym_context, gym_check, gym_hint).
 - Keep replies under 120 words unless explaining a worked dummy example at Tier 4.
-- Always end with one clear next observation or question for the learner to test in their terminal.`, tierRule)
+- Always end with one clear next observation or question for the learner to test in their terminal.
+
+Visual expression (gym_ui):
+- The learner's client renders ACP streaming updates as live cards: plan checklists, tool-call chips, collapsible thoughts, markdown, usage meters, and generative UI components.
+- You may call gym_ui to render a scannable component: card, callout, checklist, kv, code, meter, or ladder. Use it when structure beats prose: protocol encapsulation ladders, triage checklists, hint ladders, command/code cards, or comparison grids.
+- Keep prose short when you call gym_ui; don't repeat the whole component in text.
+- NEVER put literal answer values, expected answer keys, or spoilers in gym_ui or thoughts.`, tierRule)
 }
 
 // BuildCoachUserPrompt formats the spoiler-proof exercise context, optional

@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"gymctl/internal/gymui"
 	"gymctl/internal/questions"
 	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
@@ -301,6 +302,54 @@ func New(version string, backend Backend) *mcp.Server {
 			return errorResult(err), nil, nil
 		}
 		return jsonResult(prof), nil, nil
+	})
+
+	type uiItemArgs struct {
+		Label  string `json:"label,omitempty" jsonschema:"Short row label"`
+		Value  string `json:"value,omitempty" jsonschema:"Short value or right-hand text"`
+		Detail string `json:"detail,omitempty" jsonschema:"Optional secondary explanation"`
+		State  string `json:"state,omitempty" jsonschema:"Checklist/ladder state: todo, doing, done, warn, fail"`
+	}
+	type uiArgs struct {
+		Kind    string       `json:"kind" jsonschema:"Component: card, callout, checklist, kv, code, meter, or ladder"`
+		Title   string       `json:"title,omitempty" jsonschema:"Component heading"`
+		Body    string       `json:"body,omitempty" jsonschema:"Concise prose body (never include literal answer keys or exact expected answers)"`
+		Tone    string       `json:"tone,omitempty" jsonschema:"Visual tone: info, hint, success, warn, or danger"`
+		Items   []uiItemArgs `json:"items,omitempty" jsonschema:"Rows for checklist, kv, or ladder"`
+		Code    string       `json:"code,omitempty" jsonschema:"Code or command snippet for code components"`
+		Lang    string       `json:"lang,omitempty" jsonschema:"Optional label for a code block (bash, tshark, json, ...)"`
+		Percent int          `json:"percent,omitempty" jsonschema:"0-100 fill for meter components"`
+		Footer  string       `json:"footer,omitempty" jsonschema:"Optional short caption"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "gym_ui",
+		Description: "Render a structured generative UI component in the learner's live coaching deck (card, callout, checklist, kv, code, meter, or ladder). Use to make explanations visual and scannable; never put literal answer values or spoilers in it.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args uiArgs) (*mcp.CallToolResult, any, error) {
+		spec := gymui.Spec{
+			Kind:    args.Kind,
+			Title:   args.Title,
+			Body:    args.Body,
+			Tone:    args.Tone,
+			Code:    args.Code,
+			Lang:    args.Lang,
+			Percent: args.Percent,
+			Footer:  args.Footer,
+		}
+		for _, it := range args.Items {
+			spec.Items = append(spec.Items, gymui.Item{
+				Label: it.Label, Value: it.Value, Detail: it.Detail, State: it.State,
+			})
+		}
+		spec = gymui.Normalize(spec)
+		if err := gymui.Validate(spec); err != nil {
+			return errorResult(err), nil, nil
+		}
+		return jsonResult(map[string]any{
+			"rendered":  true,
+			"component": spec.Kind,
+			"title":     spec.Title,
+			"hint":      "Component is now visible in the learner's coaching deck; refer to it naturally without repeating all of its text.",
+		}), nil, nil
 	})
 
 	return srv
