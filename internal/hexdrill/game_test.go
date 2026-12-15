@@ -195,37 +195,38 @@ func TestWrongSeamPenaltyAndGameOverRestart(t *testing.T) {
 			summary = &copy
 		},
 	})
-	// Find three non-seam offsets.
-	var wrongOffsets []int
-	for off := 1; off < len(m.challenge.Raw) && len(wrongOffsets) < 3; off++ {
-		if !containsInt(m.challenge.TrueSeams, off) {
-			wrongOffsets = append(wrongOffsets, off)
+	// Keep flagging non-seam offsets until the packet's counterattack kills
+	// the run (wrong seams are the primary damage source).
+	for off := 1; off < len(m.challenge.Raw) && m.screen == ScreenPlay; off++ {
+		if containsInt(m.challenge.TrueSeams, off) {
+			continue
 		}
-	}
-	for _, off := range wrongOffsets {
 		m.cursor = off
 		next, _ := m.Update(keyStr("s"))
 		m = next.(Model)
 	}
-	if m.wrongFlags != 3 {
-		t.Fatalf("expected 3 wrong flags, got %d", m.wrongFlags)
+	if m.wrongFlags < 3 {
+		t.Fatalf("expected multiple wrong flags, got %d", m.wrongFlags)
 	}
-	if m.integrity > 0 {
-		t.Fatalf("expected integrity depleted, got %d", m.integrity)
+	if m.hull != 0 {
+		t.Fatalf("expected hull depleted, got %d", m.hull)
+	}
+	if m.damageTaken < m.maxHull {
+		t.Fatalf("expected damage taken >= max hull, got %d", m.damageTaken)
 	}
 	if m.screen != ScreenGameOver {
 		t.Fatalf("expected game over screen, got %v", m.screen)
 	}
-	if summary == nil || summary.Reason != "INTEGRITY ZERO" {
-		t.Fatalf("expected run summary with INTEGRITY ZERO, got %+v", summary)
+	if summary == nil || summary.Reason != "HULL BREACH" || summary.Hull != 0 {
+		t.Fatalf("expected run summary with HULL BREACH and 0 hull, got %+v", summary)
 	}
 	if !strings.Contains(m.View().Content, "PACKET LOST") {
 		t.Fatalf("expected game over art in View")
 	}
 	next, _ := m.Update(keyStr("r"))
 	m = next.(Model)
-	if m.screen != ScreenPlay || m.integrity != 3 || m.score != 0 {
-		t.Fatalf("expected fresh run after restart, screen=%v integrity=%d score=%d", m.screen, m.integrity, m.score)
+	if m.screen != ScreenPlay || m.hull != m.maxHull || m.score != 0 || m.damageTaken != 0 {
+		t.Fatalf("expected fresh run after restart, screen=%v hull=%d/%d damage=%d score=%d", m.screen, m.hull, m.maxHull, m.damageTaken, m.score)
 	}
 }
 
@@ -441,5 +442,77 @@ func TestHintRadarAndLineClearScoring(t *testing.T) {
 	}
 	if m.combo != beforeCombo+2 || m.stackFlashTick == 0 {
 		t.Fatalf("expected combo +2 and stack flash, combo=%d flash=%d", m.combo, m.stackFlashTick)
+	}
+}
+
+func TestPacketBreachTimerDamagesUncarvedPacket(t *testing.T) {
+	var summary *RunSummary
+	m := NewModel(Config{
+		Topic:       "ipv4",
+		InitialSeed: 7,
+		OnRunEnd: func(s RunSummary) {
+			copy := s
+			summary = &copy
+		},
+	})
+	startHull := m.hull
+	if m.breachTicks <= 0 || m.breachTotal <= 0 {
+		t.Fatalf("expected a breach timer on a fresh packet, ticks=%d total=%d", m.breachTicks, m.breachTotal)
+	}
+	// Force the timer to fire exactly once.
+	m.breachTicks = 1
+	m.decayTicks = 0
+	m.advanceFrame()
+	want := startHull - damageForBreach(m.level)
+	if m.hull != want {
+		t.Fatalf("expected breach to deal %d damage, hull=%d want=%d", damageForBreach(m.level), m.hull, want)
+	}
+	if m.breaches != 1 {
+		t.Fatalf("expected 1 breach recorded, got %d", m.breaches)
+	}
+	if m.screen != ScreenPlay {
+		t.Fatalf("expected run to survive one breach, screen=%v", m.screen)
+	}
+	if summary != nil {
+		t.Fatalf("unexpected run summary after a survivable breach: %+v", summary)
+	}
+}
+
+func TestCleanCarveTakesNoDamage(t *testing.T) {
+	m := NewModel(Config{Topic: "ipv6", InitialSeed: 3})
+	for _, seam := range m.challenge.TrueSeams {
+		m.cursor = seam
+		next, _ := m.Update(keyStr("s"))
+		m = next.(Model)
+	}
+	if !m.cleared {
+		t.Fatal("expected packet to be carved clean")
+	}
+	startHull := m.hull
+	for i := 0; i < 200; i++ {
+		m.advanceFrame()
+	}
+	if m.hull != startHull || m.damageTaken != 0 {
+		t.Fatalf("expected a clean carve to take no damage, hull=%d damage=%d", m.hull, m.damageTaken)
+	}
+}
+
+func TestWrongFieldAnswerDamagesHull(t *testing.T) {
+	m := NewModel(Config{Topic: "ipv6", InitialSeed: 5})
+	if len(m.challenge.Fields) == 0 {
+		t.Skip("generated packet has no field questions")
+	}
+	next, _ := m.Update(keyStr("v"))
+	m = next.(Model)
+	if m.mode != ModeFields {
+		t.Fatalf("expected field quiz mode")
+	}
+	startHull := m.hull
+	m.fieldInput = "definitely-not-the-answer"
+	next, _ = m.Update(keyStr("enter"))
+	m = next.(Model)
+	want := startHull - damageForWrongField(m.level)
+	if m.hull != want {
+		t.Fatalf("expected wrong field to deal %d damage, hull=%d want=%d", damageForWrongField(m.level), m.hull, want)
 	}
 }
