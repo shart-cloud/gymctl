@@ -135,9 +135,7 @@ func runSetup(cmd *cobra.Command, opts *setupOptions) error {
 	}
 	report.Steps = append(report.Steps, historyStep)
 	report.Steps = append(report.Steps, setupCoach(gymDir))
-	report.Steps = append(report.Steps, setupStep{Name: "shell", Status: "info",
-		Detail: "optional: workspace jumps and $PCAP in your shell",
-		Hint:   `add eval "$(gymctl shell-init)" to ~/.bashrc or ~/.zshrc`})
+	report.Steps = append(report.Steps, setupShell())
 
 	report.Next = "gymctl"
 	if len(entries) == 0 {
@@ -334,6 +332,19 @@ func setupHistory(gymDir string, toSQLite bool) (setupStep, error) {
 	}
 	return setupStep{Name: "history", Status: "ok", Detail: detail,
 		Hint: "undo: remove learnerState from " + filepath.Join(gymDir, config.Filename)}, nil
+}
+
+// setupShell reports whether shell integration is active. The shell-init
+// function sets GYMCTL_SHELL_DIRECTIVES for every gymctl it runs, so its
+// presence means this setup was started through the hook.
+func setupShell() setupStep {
+	if os.Getenv(shellDirectivesEnv) != "" {
+		return setupStep{Name: "shell", Status: "ok",
+			Detail: "shell integration is active: workspace jumps and $PCAP work"}
+	}
+	return setupStep{Name: "shell", Status: "info",
+		Detail: "optional: workspace jumps and $PCAP in your shell",
+		Hint:   `add eval "$(gymctl shell-init)" to ~/.bashrc or ~/.zshrc, then open a new shell`}
 }
 
 // setupCoach reports the coach that would be used, without requiring one.
