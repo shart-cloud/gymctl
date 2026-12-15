@@ -68,7 +68,6 @@ func wrapPlain(s string, width int) []string {
 		if len([]rune(w)) > width {
 			if cur != "" {
 				lines = append(lines, cur)
-				cur = ""
 			}
 			r := []rune(w)
 			for len(r) > width {
@@ -102,16 +101,6 @@ func clipLines(s string, maxLines int) string {
 		return s
 	}
 	return strings.Join(lines[:maxLines], "\n")
-}
-
-func padBlockLines(s string, width int) string {
-	lines := strings.Split(s, "\n")
-	for i, ln := range lines {
-		if w := lipgloss.Width(ln); w < width {
-			lines[i] = ln + strings.Repeat(" ", width-w)
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 // View renders the whole arcade screen.
@@ -324,10 +313,6 @@ func (m Model) renderHeader(width int) string {
 	hullBar := lipgloss.NewStyle().Foreground(lipgloss.Color(hullColor)).Background(lipgloss.Color("235")).Render(strings.Repeat("█", hullFilled) + strings.Repeat("░", hullCells-hullFilled))
 
 	breachSecs := (m.breachTicks*40 + 999) / 1000
-	breachTotalSecs := m.breachTotal * 40 / 1000
-	if breachTotalSecs < 1 {
-		breachTotalSecs = 1
-	}
 	breachFill := 8 - (m.breachTicks*8)/max(1, m.breachTotal)
 	if breachFill < 0 {
 		breachFill = 0

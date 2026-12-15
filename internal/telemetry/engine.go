@@ -49,7 +49,7 @@ func Save(gymDir string, f *File) error {
 	if err != nil {
 		return fmt.Errorf("write telemetry: %w", err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }() // best-effort; gone after a successful rename
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err

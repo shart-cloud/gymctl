@@ -21,7 +21,7 @@ func (k KindManager) Create(ctx context.Context, kindConfig string) error {
 		if err != nil {
 			return fmt.Errorf("create kind config temp file: %w", err)
 		}
-		defer os.Remove(file.Name())
+		defer func() { _ = os.Remove(file.Name()) }()
 		if _, err := file.WriteString(kindConfig); err != nil {
 			return fmt.Errorf("write kind config: %w", err)
 		}

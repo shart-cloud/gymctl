@@ -568,7 +568,7 @@ func buildIPv4(ihl int, dscp uint8, id uint16, df, mf bool, fragOffUnits uint16,
 	hdr[1] = dscp << 2
 	binary.BigEndian.PutUint16(hdr[2:4], uint16(hdrLen+payloadLen))
 	binary.BigEndian.PutUint16(hdr[4:6], id)
-	var ff uint16 = fragOffUnits & 0x1FFF
+	ff := fragOffUnits & 0x1FFF
 	if df {
 		ff |= 0x4000
 	}
@@ -582,13 +582,14 @@ func buildIPv4(ihl int, dscp uint8, id uint16, df, mf bool, fragOffUnits uint16,
 	copy(hdr[16:20], dst[:])
 	// Fill IPv4 options (e.g. Record Route / NOP padding) if IHL > 5.
 	for i := 20; i < hdrLen; i++ {
-		if i == 20 {
+		switch i {
+		case 20:
 			hdr[i] = 0x07 // Record Route option type
-		} else if i == 21 {
+		case 21:
 			hdr[i] = byte(hdrLen - 20)
-		} else if i == 22 {
+		case 22:
 			hdr[i] = 0x04
-		} else {
+		default:
 			hdr[i] = byte(rng.Intn(256))
 		}
 	}

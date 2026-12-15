@@ -1335,7 +1335,10 @@ func pieceForLayer(l *Layer) PieceSpec {
 	if l == nil {
 		return PieceSpec{Kind: "O", Color: 8, Label: "DATA"}
 	}
-	kind, color := "O", 8
+	var (
+		kind  string
+		color int
+	)
 	switch l.Short {
 	case "ETH":
 		kind, color = "I", 1

@@ -109,7 +109,6 @@ func ExtractFields(raw []byte) []FieldInfo {
 
 	var l4Proto uint8
 	hasL4 := false
-	payloadStart := len(raw)
 
 	switch etherType {
 	case 0x0800:
@@ -311,7 +310,6 @@ func ExtractFields(raw []byte) []FieldInfo {
 	}
 
 	if off < len(raw) {
-		payloadStart = off
 		layer := "DATA"
 		if etherType == 0x86DD && l4Proto == 58 {
 			layer = "DATA"
@@ -320,9 +318,6 @@ func ExtractFields(raw []byte) []FieldInfo {
 			add("Payload", "DATA", off, len(raw)-off, "data.data", fmt.Sprintf("%d bytes: %s", len(raw)-off, previewASCII(raw[off:])), "Remaining bytes after the parsed headers.")
 		}
 		_ = layer
-	}
-	if payloadStart > len(raw) {
-		payloadStart = len(raw)
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {

@@ -312,7 +312,7 @@ func TestRunFileCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	// Create test files
 	testFile := filepath.Join(tmpDir, "test.txt")
@@ -393,7 +393,7 @@ func TestRunDockerfileCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	// Simple single-stage Dockerfile
 	singleStage := `FROM alpine:3.18
@@ -691,22 +691,22 @@ func TestRunHTTPCheck(t *testing.T) {
 		switch r.URL.Path {
 		case "/health":
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"status":"healthy"}`))
+			_, _ = w.Write([]byte(`{"status":"healthy"}`))
 		case "/error":
 			w.WriteHeader(http.StatusInternalServerError)
-			w.Write([]byte(`{"error":"internal error"}`))
+			_, _ = w.Write([]byte(`{"error":"internal error"}`))
 		case "/headers":
 			if r.Header.Get("X-Custom") == "test" {
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte("ok"))
+				_, _ = w.Write([]byte("ok"))
 			} else {
 				w.WriteHeader(http.StatusBadRequest)
-				w.Write([]byte("missing header"))
+				_, _ = w.Write([]byte("missing header"))
 			}
 		case "/post":
 			if r.Method == "POST" {
 				w.WriteHeader(http.StatusCreated)
-				w.Write([]byte("created"))
+				_, _ = w.Write([]byte("created"))
 			} else {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 			}
@@ -804,7 +804,7 @@ func TestRunScriptCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	exitCode0 := 0
 	exitCode1 := 1
