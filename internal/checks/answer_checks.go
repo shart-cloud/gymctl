@@ -82,6 +82,11 @@ func RunAnswerChecks(exercise *scenario.Exercise, gymWorkDir, answerKeyPath stri
 	return results, allPassed
 }
 
+// CheckTypedAnswer grades a single typed repetition without reading the primary workspace.
+func CheckTypedAnswer(field scenario.AnswerField, value string, key any) bool {
+	return evaluateAnswerField(field, "", "answer.txt", map[string]string{field.Key: value}, nil, key, nil).Passed
+}
+
 func evaluateAnswerField(
 	field scenario.AnswerField,
 	gymWorkDir, ansFile string,
@@ -154,6 +159,7 @@ func evaluateAnswerField(
 		res.Message = fmt.Sprintf("missing key %q in %s (or set %s and run gymctl grade)", field.Key, ansFile, field.EnvVar())
 		return res
 	}
+	res.SubmittedField = field.Key
 	got := strings.TrimSpace(rawGot)
 
 	switch fieldType {

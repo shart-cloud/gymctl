@@ -4,6 +4,7 @@ package termemu
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,7 +35,8 @@ type ghosttyTerm struct {
 	onEvent     func(Event)
 	pending     []Event
 	lastPWD     string
-	lastCommand string
+	group       string
+	rcPath      string
 	promptCount int
 }
 
@@ -94,16 +96,17 @@ func Start(opts Options) (Terminal, error) {
 			gt.promptCount++
 			switch p.Kind {
 			case lg.SemanticPromptOutputStart:
-				if p.Command != "" {
-					gt.lastCommand = p.Command
+				if opts.Observe {
+					gt.group = observedGroup(p.Command)
 				}
 			case lg.SemanticPromptCommandEnd:
 				gt.queueEventLocked(Event{
 					Kind:        EventCommandEnd,
-					Command:     gt.lastCommand,
+					Group:       gt.group,
 					HasExitCode: p.HasExitCode,
 					ExitCode:    p.ExitCode,
 				})
+				gt.group = ""
 			}
 		}),
 	)
@@ -124,9 +127,33 @@ func Start(opts Options) (Terminal, error) {
 		return nil, fmt.Errorf("create row cells: %w", err)
 	}
 
+	if opts.Observe {
+		rc, err := os.CreateTemp("", "gymctl-observe-*.bash")
+		if err != nil {
+			gt.Close()
+			return nil, fmt.Errorf("create observation hook: %w", err)
+		}
+		gt.rcPath = rc.Name()
+		script := observedBashRC
+		if opts.Hooks != nil {
+			script = suggestionRC + script
+			opts.Env = append(opts.Env, "GYMCTL_PROPOSAL="+opts.Hooks.Path())
+		}
+		_, writeErr := rc.WriteString(script)
+		if err := errors.Join(writeErr, rc.Close()); err != nil {
+			gt.Close()
+			return nil, fmt.Errorf("write observation hook: %w", err)
+		}
+		shell = "bash"
+		opts.Args = []string{"--noprofile", "--rcfile", gt.rcPath, "-i"}
+		opts.Env = append(opts.Env, "HISTFILE=/dev/null", "PROMPT_COMMAND=")
+	}
 	cmd := exec.Command(shell, opts.Args...)
 	cmd.Dir = opts.Dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	if !opts.CleanEnv {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color", "COLORTERM=truecolor")
 	cmd.Env = append(cmd.Env, opts.Env...)
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
@@ -475,6 +502,9 @@ func (gt *ghosttyTerm) Close() {
 		return
 	}
 	gt.closed = true
+	if gt.rcPath != "" {
+		_ = os.Remove(gt.rcPath)
+	}
 	if gt.ptmx != nil {
 		_ = gt.ptmx.Close()
 	}

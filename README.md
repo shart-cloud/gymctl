@@ -1,8 +1,18 @@
 # gymctl
 
-**Jerry's Gym** — a hands-on training platform for Docker and Kubernetes skills.
+**Jerry’s Gym** brings hands-on exercises to your terminal. Fix a Kubernetes
+Service with no endpoints, debug a Docker build, or work through a local data set.
+`gymctl` prepares each exercise, checks your work, and uses your results to
+plan what to practice next.
 
-Each exercise drops you into a broken environment. Jerry made a mess. You fix it. `gymctl` sets up the environment, validates your solution, and tracks your progress. Run `gymctl list` to see the ready exercises in your installed packs.
+![The cockpit shows an SSH log exercise beside a terminal. The learner previews hint costs, asks the coach for guidance and passes both checks.](docs/media/cockpit.webp)
+
+The recording uses a scripted coach reply. Press **F2** to search commands,
+`Ctrl+G` to preview hint costs,
+`Ctrl+T` to ask your coach, and `Ctrl+K` to check your work.
+
+[Install gymctl](#installation) · [Try the cockpit](docs/COCKPIT.md) ·
+[Play SEAMSWEEP](#seamsweep-gymctl-hex) · [Build a pack](docs/AUTHORING.md)
 
 ---
 
@@ -41,12 +51,14 @@ cd gymctl
 go build -o gymctl ./cmd/gymctl
 ```
 
-Requires Go 1.27+.
+Requires Go 1.27+. The standard build runs shell exercises and the arcade.
+For the split-pane terminal shown above, follow the [cockpit build instructions](docs/COCKPIT.md#build-and-launch).
 
 ---
 
 ## Prerequisites
 
+- **Local exercises and arcade:** No container runtime required. Run `gymctl hex` to play without installing a pack.
 - **Docker track:** Docker Engine running locally
 - **Kubernetes track:** Docker + [kind](https://kind.sigs.k8s.io/) (gymctl creates the cluster automatically)
 - `kubectl` in your PATH for Kubernetes exercises
@@ -54,6 +66,56 @@ Requires Go 1.27+.
 ---
 
 ## Quick Start
+
+### Try an exercise offline
+
+From a writable directory, create a small training pack and open its first
+exercise. The sample log contains both successful and failed sign-ins.
+
+```bash
+gymctl create pack log-basics
+gymctl --tasks-dir ./log-basics start log-basics-first-steps
+cat ~/.gym/workdir/log-basics-first-steps/artifacts/auth.log
+gymctl --tasks-dir ./log-basics grade --form
+```
+
+Count the failed attempts and find the account that appears most often among
+them. Enter both answers in the form. Run `gymctl --tasks-dir ./log-basics q` to
+reread the question, or [solve it in the cockpit](docs/COCKPIT.md#follow-the-recording).
+
+### Learn a terminal skill with Jerry
+
+```sh
+gymctl learn "calculate weighted totals from CSV files" --live
+```
+
+Press Enter to practice in Bash, or type `d` to work through an example.
+Jerry checks your answer when you exit Bash and chooses the next activity.
+Resume with `gymctl learn --live`. The first two skills are filtering rows
+and calculating weighted totals. Both work offline.
+See [guided practice](docs/LESSONS.md#start-with-a-goal) for checkpoints,
+optional coach assistance and delayed reviews.
+
+### Try an adaptive lesson
+
+Run `gymctl lesson --plan` to preview the next step, then `gymctl lesson` to
+start. Work in the printed directory and run `gymctl lesson --check` to see
+how the next activity changes. The bundled exercises use shipping manifests
+and box office receipts to practice the same skills in two settings.
+
+Use `gymctl learner` to inspect your evidence. To save session counts across
+cockpit launches, opt in with `gymctl cockpit shipping-audit --remember`.
+See [adaptive lessons and learner memory](docs/LESSONS.md).
+
+### Practice one technique
+
+Run `gymctl focus shipping-audit --field weight_kg` with the bundled pack.
+Use the printed workspace to calculate the shipped weight, put the number
+alone in its `answer.txt`, then run `gymctl focus shipping-audit --check`.
+A first-try pass schedules a [delayed review](docs/FOCUS.md) with a different
+manifest layout. No container runtime or AI subscription is required.
+
+### Set up daily practice
 
 Run `gymctl setup` in a terminal. If no exercises are installed, it offers
 to download Jerry's Gym from GitHub using Git. Choose a daily practice track
@@ -78,11 +140,17 @@ and changes over the last week. Esc returns to the dashboard.
 Use `j`/`k` or the arrow keys to select an action, Enter to start, and `q` to quit.
 For a text preview run `gymctl home --plain`; scripts can use `gymctl home --json`.
 
+![Home shows practice readiness and a weekly activity chart, then searches for skill mastery.](docs/media/home.webp)
+
+With room for two columns, **←** and **→** cycle through previews while
+**↑** and **↓** select an action. Press **F2** or **/** to search. The recording
+uses a sample week of practice history.
+
 Unsure where to start? Preview a [placement assessment](docs/PRACTICE.md#placement-and-skill-mastery)
 with `gymctl placement 45m --plan`. Drop `--plan` to start. Run `gymctl skills`
 to see what you have demonstrated and which exercise to try next.
 
-![gymctl demo](demo-simple.gif)
+### Run a Kubernetes exercise
 
 ```bash
 # See all available exercises
@@ -190,6 +258,9 @@ Upgrading from 1.x? See [migrating to 2.0](docs/MIGRATING.md).
 | `gymctl watch [name]` | Auto-run checks on file save (Docker) or on interval (Kubernetes) |
 | `gymctl info [name]` | Show exercise details: description, checks, references |
 | `gymctl next` | Show your next recommended exercise |
+| `gymctl home` | Open the [daily dashboard](docs/HOME.md) |
+| `gymctl cockpit <name>` | Open the brief and terminal side by side in a [Ghostty build](docs/COCKPIT.md) |
+| `gymctl grade --form` | Fill in and grade a local exercise’s typed answers |
 | `gymctl shell` | Open the interactive exercise browser TUI |
 | `gymctl diagnose` | Check Docker/Kubernetes/network prerequisites |
 | `gymctl recover [name]` | Recover from corrupted state |
@@ -202,10 +273,13 @@ Upgrading from 1.x? See [migrating to 2.0](docs/MIGRATING.md).
 
 ### SEAMSWEEP (`gymctl hex`)
 
-SEAMSWEEP is a Tetris × Minesweeper × byte-level protocol dissection arcade game.
-A generated (or `.pcap`) Ethernet frame is rendered as a raw hex grid; each
-protocol header boundary is a seam you must prove from the bytes and lock before
-packet decay floods the LAYER STACK:
+Run `gymctl hex` to play offline. Find where one protocol header ends and
+the next begins. Each correct boundary unlocks a falling piece. Fit the pieces
+into the stack while you work through the packet.
+
+![SEAMSWEEP moves across an IPv6 frame, locks the Ethernet boundary, drops a piece and opens the Field Atlas.](docs/media/seamsweep.webp)
+
+[Play the first packet step by step](docs/ARCADE.md#your-first-packet).
 
 - **Hunt** with arrows/`hjkl`; `Space`/`s` locks a seam (wrong seam = checksum
   failure: −1 integrity, garbage row, combo reset). `⚑N` row clues show how many
@@ -232,6 +306,23 @@ gymctl hex --topic ipv6 --no-intro --seed 1 # deterministic drill
 gymctl hex --pcap "$CAPTURE_FILE"           # dissect a real capture
 gymctl telemetry gx-ia                      # see weak topics after the run
 ```
+
+### Practice beside Jerry
+
+```sh
+make build-ghostty
+./build/gymctl-ghostty --tasks-dir tasks cockpit shipping-audit --teach
+```
+
+Press **F8** to open [Jerry’s terminal](docs/COCKPIT.md#jerrys-terminal).
+Predict each command’s output, press Enter to run it, then take over the
+practice shell. **F2** lists the worked examples. Local demos also work
+without `--teach`. That flag lets your coach use agent hooks, read learner
+evidence and manage [guided activities](docs/LESSONS.md#managing-guided-practice).
+
+Add `--auto-coach --remember` to adapt prompts from earlier sessions on
+the same exercise. Inspect [teaching memory](docs/LESSONS.md#teaching-memory)
+with `gymctl learner shipping-audit` or clear it with `--forget`.
 
 ### Coach deck: ACP generative UI
 
@@ -508,11 +599,23 @@ Edit the generated YAML, Markdown hints and sample data, or add an exercise
 with `gymctl create exercise second-pass --pack ./log-basics`.
 See the [authoring guide](docs/AUTHORING.md) for validation and grading.
 
-Try a [seeded exercise](docs/VARIANTS.md) with no external generator:
+### Try a seeded exercise
+
+In the [quarterly sales exercise](docs/VARIANTS.md#worked-example), the seed
+determines the ledger and the questions. The recording shows how to find the
+target region in the brief, sum its two quarters and submit all five answers.
+
+![A terminal displays the sales brief and CSV, totals the east region with awk and opens the grading form.](docs/media/sales.webp)
+
+Run these commands from the repository root.
 
 ```bash
 gymctl author preview examples/variants/quarterly-sales-summary
-gymctl --tasks-dir examples/variants start quarterly-sales-summary --seed 4242
+variants="$PWD/examples/variants"
+gymctl --tasks-dir "$variants" start quarterly-sales-summary --seed 4242
+cd ~/.gym/workdir/quarterly-sales-summary
+cat artifacts/brief.txt artifacts/sales.csv
+gymctl --tasks-dir "$variants" grade --form
 ```
 
 Reuse the seed to reproduce the same dataset or change it to practice a new one.
@@ -552,16 +655,12 @@ Includes: kubectl, helm, kind, kubectx/kubens, docker CLI, jq, yq, vim, zsh with
 
 ## Demo Recordings
 
-This repository includes VHS tape files for creating terminal demonstrations:
+Run `./scripts/record-readme.sh` from the repository root to rebuild the four
+animated WebPs in [docs/media](docs/media). The [VHS tapes](demos/readme) use
+a temporary learner home, a generated starter pack and the bundled sales example.
+Intermediate GIFs go to `demos/out/`. To update just one clip, pass its tape
+path, for example `./scripts/record-readme.sh demos/readme/sales.tape`.
 
-- `demo-simple.tape` - Basic help and list commands demo
-- `demo-quickstart.tape` - Full quick start workflow
-- `demo-tui.tape` - Interactive TUI demonstration
-- `demo-workflow.tape` - Complete exercise workflow
-- `demo-list.tape` - Exercise browsing and filtering
-
-To regenerate the recordings (requires [VHS](https://github.com/charmbracelet/vhs)):
-
-```bash
-vhs demo-simple.tape
-```
+Recording requires the [cockpit build dependencies](docs/COCKPIT.md#build-and-launch),
+Bash, Python 3 for the offline demo fixtures, [VHS and its dependencies](https://github.com/charmbracelet/vhs#installation)
+(including ttyd, Chromium and FFmpeg), and `gif2webp` from the WebP tools.

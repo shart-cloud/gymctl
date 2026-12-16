@@ -168,7 +168,14 @@ func newStartCmd() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout())
 			pet.RenderCLI(cmd.OutOrStdout(), exercise.Spec.JerryDialog, "onStart", exercise.Metadata.Name)
 			fmt.Fprintln(cmd.OutOrStdout())
-			printExerciseIntro(cmd, exercise)
+			description := exercise.Spec.Description
+			if brief := exercise.Spec.Brief; brief == nil || brief.Description == "" || brief.Description == description {
+				// The interactive brief already includes the full description.
+				if ui.MarkdownWidth(cmd.OutOrStdout(), 88) > 0 {
+					description = ""
+				}
+			}
+			printExerciseIntro(cmd, exercise, description)
 
 			fresh, err := markStarted(exercise)
 			if err != nil {
@@ -237,7 +244,7 @@ func newStartCmd() *cobra.Command {
 	return cmd
 }
 
-func printExerciseIntro(cmd *cobra.Command, exercise *scenario.Exercise) {
+func printExerciseIntro(cmd *cobra.Command, exercise *scenario.Exercise, description string) {
 	out := cmd.OutOrStdout()
 
 	// Print title with color
@@ -253,9 +260,9 @@ func printExerciseIntro(cmd *cobra.Command, exercise *scenario.Exercise) {
 		ColorTime.Fprintln(out, exercise.Spec.EstimatedTime)
 	}
 
-	if exercise.Spec.Description != "" {
+	if description != "" {
 		fmt.Fprintln(out, "")
-		fmt.Fprintln(out, exercise.Spec.Description)
+		ui.PrintMarkdown(out, description)
 	}
 
 	if len(exercise.Spec.LearningOutcomes) > 0 {

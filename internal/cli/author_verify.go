@@ -181,6 +181,20 @@ func verifyExercise(ctx context.Context, path string) verification {
 				continue
 			}
 			v.verifyFields(ex, result.AnswerKeyJSON, seed)
+			keys, fields := focusFields(ex)
+			if len(keys) == 0 {
+				continue
+			}
+			review, err := variants.Generate(gen.Variants, variants.Options{ExerciseName: v.Name, TaskDir: dir, Seed: seed, Review: true})
+			if err != nil {
+				v.Issues = append(v.Issues, fmt.Sprintf("review seed %d: %v", seed, err))
+				continue
+			}
+			for _, key := range keys {
+				if err := checks.VerifyAnswerField(fields[key], review.AnswerKey, false); err != nil {
+					v.Issues = append(v.Issues, fmt.Sprintf("review seed %d field %s: %v", seed, key, err))
+				}
+			}
 		}
 	} else if gen.IsCommand() {
 		v.verifyFields(ex, nil, 0)

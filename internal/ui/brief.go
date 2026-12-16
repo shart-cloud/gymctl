@@ -68,6 +68,10 @@ func RenderBrief(w io.Writer, brief *scenario.Brief, exerciseName, exerciseDesc 
 
 	fmt.Fprintln(w, "  "+titleColor.Sprint(strings.ToLower(title)))
 	fmt.Fprintln(w, "  "+ruleColor.Sprint(strings.Repeat("─", ruleWidth)))
+	if width := MarkdownWidth(w, ruleWidth); width > 0 {
+		fmt.Fprintln(w, "  "+strings.ReplaceAll(Markdown(description, width), "\n", "\n  "))
+		return
+	}
 	for _, line := range wrapText(description, ruleWidth) {
 		if line == "" {
 			fmt.Fprintln(w)

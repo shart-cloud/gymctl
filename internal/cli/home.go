@@ -14,6 +14,7 @@ import (
 	"gymctl/internal/arcade"
 	"gymctl/internal/config"
 	internalexam "gymctl/internal/exam"
+	"gymctl/internal/focus"
 	"gymctl/internal/home"
 	"gymctl/internal/learning"
 	"gymctl/internal/practice"
@@ -50,6 +51,9 @@ var homeCommands = map[string]func() *cobra.Command{
 	"practice":  newDrillCmd,
 	"resume":    newResumeCmd,
 	"review":    newReviewCmd,
+	"focus":     newFocusCmd,
+	"lesson":    newLessonCmd,
+	"learn":     newLearnCmd,
 	"progress":  newStatusCmd,
 	"readiness": newReadinessCmd,
 	"check":     newCheckCmd,
@@ -238,8 +242,55 @@ func gatherHome(opts *homeOptions) *home.Snapshot {
 	} else if _, err := practice.LatestHistory(gymDir); err == nil {
 		snap.AddReview("Review last session")
 	}
+	if ok && progressPath != "" {
+		if _, err := internalexam.LoadActiveSession(gymDir); errors.Is(err, os.ErrNotExist) {
+			if book, err := focus.Load(progressPath); err != nil {
+				note("focus history: %v", err)
+			} else {
+				addHomeFocus(snap, book, entries, now)
+				if book.Goal != nil && book.Goal.Validate() == nil {
+					snap.AddLearn(book.Goal.Skill)
+				}
+				for _, entry := range entries {
+					if keys, _ := focusFields(entry.Exercise); len(keys) > 0 {
+						if locked, _ := learning.IsLocked(entry.Exercise, pf); !locked {
+							snap.AddLesson()
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	snap.AddArcade(homeArcadeWhy(gymDir))
 	return snap
+}
+
+func addHomeFocus(snap *home.Snapshot, book *focus.Book, entries []scenario.CatalogEntry, now time.Time) {
+	var name, key, why string
+	priority := 0
+	for _, entry := range entries {
+		ex := entry.Exercise
+		h := book.Exercises[ex.Metadata.Name]
+		if h == nil {
+			continue
+		}
+		keys, fields := focusFields(ex)
+		candidate := h.Next(keys, now)
+		rank, reason := 1, "Repeat a missed field on new data."
+		if h.Active != nil {
+			candidate = h.Active.Field
+			rank, reason = 3, "Resume your unfinished repetition."
+		} else if h.Fields[candidate].Ready(now) {
+			rank, reason = 2, "Your delayed review is due. Try it without help."
+		}
+		if _, ok := fields[candidate]; ok && rank > priority {
+			name, key, why, priority = ex.Metadata.Name, candidate, reason, rank
+		}
+	}
+	if priority > 0 {
+		snap.AddFocus(name, key, why)
+	}
 }
 
 func homeProfile(gymDir, name string, note func(string, ...any)) home.Profile {

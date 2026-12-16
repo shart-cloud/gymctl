@@ -273,6 +273,9 @@ type AnswerSpec struct {
 }
 
 type AnswerField struct {
+	Skill           string   `yaml:"skill,omitempty" json:"skill,omitempty"`
+	BuildsOn        string   `yaml:"buildsOn,omitempty" json:"buildsOn,omitempty"`
+	FocusCue        string   `yaml:"focusCue,omitempty" json:"focusCue,omitempty"`
 	Key             string   `yaml:"key"`
 	Prompt          string   `yaml:"prompt,omitempty"`
 	Type            string   `yaml:"type,omitempty"`

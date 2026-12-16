@@ -2,7 +2,24 @@
 
 ## Unreleased
 
+## 2.1.0 (2026-12-16)
+
 ### Added
+
+- Start a guided terminal lesson with `gymctl learn`. Practice filtering rows
+  and calculating weighted totals on generated data, check intermediate
+  results and return for delayed reviews.
+- Use `focus`, `lesson` and `learner` to practice a single skill, choose the
+  next activity and inspect your evidence.
+- In the Ghostty build, press F8 for a separate demonstration terminal.
+  Opt into live coaching with `--auto-coach` and save teaching outcomes with
+  `--remember`. The latest ten sessions guide prompt selection per exercise.
+- Connect agents with `cockpit --agent-hooks` for editable Bash suggestions
+  and live outcomes. The optional `--teach` and `--learner` MCP tools manage
+  guided practice and expose learner reports.
+- New shipping and venue exercises, a searchable cockpit command palette,
+  and an updated home dashboard.
+
 
 - Local generated exercises can opt into `spec.adaptive` to switch from
   generated choices to typed answers and offer fewer hints as skills improve.

@@ -111,6 +111,7 @@ func newCheckCmd() *cobra.Command {
 					Message string `json:"message,omitempty"`
 				}
 				type checkResponseJSON struct {
+					FocusNote       string            `json:"focusNote,omitempty"`
 					Exercise        string            `json:"exercise"`
 					AllPassed       bool              `json:"allPassed"`
 					PassedCount     int               `json:"passedCount"`
@@ -141,6 +142,7 @@ func newCheckCmd() *cobra.Command {
 				}
 
 				response := checkResponseJSON{
+					FocusNote:       completion.focusNote,
 					Exercise:        exercise.Metadata.Name,
 					AllPassed:       allPassed,
 					PassedCount:     passedCount,
@@ -231,6 +233,9 @@ func newCheckCmd() *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
+			if completion.focusNote != "" {
+				fmt.Fprintln(out, completion.focusNote)
+			}
 			detail := "use gymctl check --verbose for details"
 			if len(failedNames) > 0 {
 				detail = "next: " + strings.Join(failedNames, ", ")

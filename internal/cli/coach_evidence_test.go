@@ -60,7 +60,7 @@ func TestLoadCoachEvidenceReadsLearnerFileOnly(t *testing.T) {
 	t.Cleanup(func() { progressFile = prev })
 	progressFile = filepath.Join(dir, "progress.yaml")
 
-	ev, err := loadCoachEvidence("ex")
+	ev, err := loadCoachEvidence(t.Context(), "ex")
 	if err != nil || ev.Attempts != 0 {
 		t.Fatalf("missing learner file: ev=%+v err=%v", ev, err)
 	}
@@ -99,7 +99,7 @@ func TestLoadCoachEvidenceLeavesSQLiteUntouched(t *testing.T) {
 		}
 	}
 
-	ev, err := loadCoachEvidence("ex")
+	ev, err := loadCoachEvidence(t.Context(), "ex")
 	if err != nil || ev.Attempts != 1 || ev.Passes != 1 {
 		t.Fatalf("sqlite evidence: ev=%+v err=%v", ev, err)
 	}

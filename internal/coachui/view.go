@@ -7,9 +7,11 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"gymctl/internal/agent"
 	"gymctl/internal/gymui"
+	"gymctl/internal/ui"
 )
 
 type boxBorder struct {
@@ -293,13 +295,13 @@ func (m Model) ViewSize(width, height int) string {
 }
 
 func (m Model) renderEmpty(width int) []string {
-	contentW := max(8, width-4)
-	lines := []string{
-		styleFg(colDim).Render("Ask a question below. ACP streaming updates appear here:"),
-		styleFg(colDim).Render("plans · thoughts · tool cards · markdown · generative components."),
+	var lines []string
+	for _, prompt := range []string{"What should I look at first?", "Explain the last check.", "Give me a smaller next step."} {
+		for _, line := range wrapPlain(prompt, width-6) {
+			lines = append(lines, styleFg(colDim).Render(line))
+		}
 	}
-	_ = contentW
-	return renderBox(width, borderRounded, colViolet, colViolet, "COACH STAGE", lines)
+	return renderBox(width, borderRounded, colViolet, colViolet, "ASK THE COACH", lines)
 }
 
 func (m Model) renderTurn(t *Turn, width int) []string {
@@ -342,7 +344,7 @@ func (m Model) renderTurn(t *Turn, width int) []string {
 		}
 		status = styleBold(liveCol).Render("  "+sp+" ACP LIVE") + styleFg(colDim).Render(" · "+detail+" "+dots)
 	}
-	out = append(out, headerStyled+status)
+	out = append(out, ansi.Truncate(headerStyled+status, width, "…"))
 
 	if len(t.Plan) > 0 {
 		out = append(out, m.renderPlan(t, width)...)
@@ -357,7 +359,7 @@ func (m Model) renderTurn(t *Turn, width int) []string {
 		out = append(out, m.renderUIBlock(&t.UI[i], width)...)
 	}
 	if msg := t.Message.String(); strings.TrimSpace(msg) != "" {
-		out = append(out, m.renderMarkdown(msg, width, !t.Done && t.Err == "")...)
+		out = append(out, m.renderMarkdown(t, width)...)
 	} else if !t.Done && t.Err == "" && len(t.Plan) == 0 && len(t.Tools) == 0 && len(t.UI) == 0 && strings.TrimSpace(t.Thought.String()) == "" {
 		// Immediate feedback before first token.
 		out = append(out, styleFg(colDim).Render("  "+spinnerFrames[(m.Frame/2)%len(spinnerFrames)]+" waiting for first ACP update…"))
@@ -654,149 +656,22 @@ func shortTokens(n int64) string {
 	return fmt.Sprintf("%d", n)
 }
 
-func (m Model) renderMarkdown(text string, width int, active bool) []string {
-	contentW := max(8, width-4)
-	src := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var out []string
-	inCode := false
-	codeLang := ""
-	var codeLines []string
-	flushCode := func() {
-		if !inCode && len(codeLines) == 0 {
-			return
-		}
-		title := "code"
-		if codeLang != "" {
-			title = "code · " + codeLang
-		}
-		inner := make([]string, 0, len(codeLines))
-		codeStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(colText)).Background(lipgloss.Color("236"))
-		for _, cl := range codeLines {
-			plain := plainPadRight(plainTruncate(cl, contentW-2), contentW-2)
-			inner = append(inner, codeStyle.Render(" "+plain+" "))
-		}
-		out = append(out, renderBox(width, borderRounded, colFaint, colCyan, title, inner)...)
-		codeLines = nil
-		codeLang = ""
+func (m Model) renderMarkdown(t *Turn, width int) []string {
+	source := t.Message.String()
+	if t.renderedWidth != width || t.renderedSource != source {
+		// Keep the original Markdown for copying and reflow on resize.
+		block := ui.Markdown(ansi.Strip(source), width-2)
+		t.renderedLines = strings.Split(block, "\n")
+		t.renderedWidth, t.renderedSource = width, source
 	}
-
-	accent := styleBold(colCyan)
-	for _, raw := range src {
-		trim := strings.TrimSpace(raw)
-		if strings.HasPrefix(trim, "```") {
-			if !inCode {
-				inCode = true
-				codeLang = strings.TrimSpace(strings.TrimPrefix(trim, "```"))
-				codeLines = nil
-			} else {
-				inCode = false
-				flushCode()
-			}
-			continue
-		}
-		if inCode {
-			codeLines = append(codeLines, raw)
-			continue
-		}
-		if trim == "" {
-			if len(out) > 0 && out[len(out)-1] != "" {
-				out = append(out, "")
-			}
-			continue
-		}
-		// Heading.
-		if strings.HasPrefix(trim, "#") {
-			level := 0
-			for level < len(trim) && trim[level] == '#' {
-				level++
-			}
-			if level > 0 && (level == len(trim) || trim[level] == ' ') {
-				content := stripInline(strings.TrimSpace(trim[level:]))
-				for i, ln := range wrapPlain(content, max(8, contentW-2)) {
-					if i == 0 {
-						out = append(out, accent.Render("▍ ")+styleBold(colText).Render(ln))
-					} else {
-						out = append(out, "  "+styleBold(colText).Render(ln))
-					}
-				}
-				continue
-			}
-		}
-		// Blockquote.
-		if strings.HasPrefix(trim, "> ") {
-			content := stripInline(strings.TrimSpace(strings.TrimPrefix(trim, ">")))
-			for i, ln := range wrapPlain(content, max(8, contentW-2)) {
-				if i == 0 {
-					out = append(out, styleFg(colDim).Render("▕ "+ln))
-				} else {
-					out = append(out, styleFg(colDim).Render("  "+ln))
-				}
-			}
-			continue
-		}
-		// Bullet.
-		if strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "* ") {
-			content := stripInline(strings.TrimSpace(trim[2:]))
-			for i, ln := range wrapPlain(content, max(8, contentW-2)) {
-				if i == 0 {
-					out = append(out, styleBold(colAmber).Render("• ")+styleFg(colText).Render(ln))
-				} else {
-					out = append(out, "  "+styleFg(colText).Render(ln))
-				}
-			}
-			continue
-		}
-		// Numbered list.
-		if idx := numberedPrefix(trim); idx > 0 {
-			prefix := trim[:idx]
-			content := stripInline(strings.TrimSpace(trim[idx:]))
-			wrapW := max(8, contentW-len([]rune(prefix)))
-			for i, ln := range wrapPlain(content, wrapW) {
-				if i == 0 {
-					out = append(out, styleBold(colAmber).Render(prefix)+styleFg(colText).Render(ln))
-				} else {
-					out = append(out, strings.Repeat(" ", len([]rune(prefix)))+styleFg(colText).Render(ln))
-				}
-			}
-			continue
-		}
-		// Normal paragraph line.
-		for _, ln := range wrapPlain(stripInline(raw), contentW) {
-			out = append(out, styleFg(colText).Render(ln))
-		}
+	lines := make([]string, len(t.renderedLines))
+	for i, line := range t.renderedLines {
+		lines[i] = "  " + line
 	}
-	if inCode || len(codeLines) > 0 {
-		inCode = false
-		flushCode()
+	if !t.Done && t.Err == "" && (m.Frame/4)%2 != 0 {
+		lines[len(lines)-1] = styleBold(colGreen).Render("▌ ") + t.renderedLines[len(lines)-1]
 	}
-	if active && len(out) > 0 {
-		cursor := "▌"
-		if (m.Frame/4)%2 == 0 {
-			cursor = " "
-		}
-		// Append the cursor to the final line. Only safe for plain lines; for
-		// styled lines we add a fresh indicator line if width permits.
-		if lipgloss.Width(out[len(out)-1])+1 < contentW {
-			out[len(out)-1] += styleBold(colGreen).Render(cursor)
-		} else {
-			out = append(out, styleBold(colGreen).Render(cursor))
-		}
-	}
-	return out
-}
-
-func numberedPrefix(s string) int {
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i == 0 || i >= len(s) || s[i] != '.' {
-		return 0
-	}
-	if i+1 < len(s) && s[i+1] == ' ' {
-		return i + 2
-	}
-	return 0
+	return lines
 }
 
 func (m Model) renderUIBlock(block *UIBlock, width int) []string {

@@ -30,6 +30,9 @@ var rootCmd = &cobra.Command{
 			return nil
 		}
 
+		if cmd.Name() == "learner" && cmd.Flags().Changed("forget") {
+			return nil
+		}
 		if cmd.Name() == "setup" || cmd.Name() == "shell-init" || cmd.Name() == "validate" || cmd.Name() == "hex" || cmd.Name() == "seed" || cmd.Name() == "clear-baseline" {
 			return nil
 		}
@@ -113,6 +116,8 @@ func init() {
 		newPlacementCmd(), newSkillsCmd(),
 		newResumeCmd(),
 		newReviewCmd(),
+		newFocusCmd(),
+		newLearnerCmd(), newLessonCmd(), newLearnCmd(),
 		newReadinessCmd(),
 		newTelemetryCmd(),
 		newCheatsheetCmd(),

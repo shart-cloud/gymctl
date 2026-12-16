@@ -173,10 +173,7 @@ func runACP(ctx context.Context, backend BackendInfo, req RunRequest) (string, e
 
 	var mcpServers []acp.McpServer
 	if req.GymctlBin != "" {
-		mcpArgs := []string{"mcp"}
-		if strings.TrimSpace(req.TasksDir) != "" {
-			mcpArgs = []string{"--tasks-dir", req.TasksDir, "mcp"}
-		}
+		mcpArgs := req.mcpArgs()
 		mcpServers = append(mcpServers, acp.McpServer{
 			Stdio: &acp.McpServerStdio{
 				Name:    "gymctl",

@@ -117,6 +117,9 @@ func ValidateAnswerSpec(spec *AnswerSpec) error {
 		if seenKeys[key] {
 			return fmt.Errorf("answers.fields[%d]: duplicate key %q", i, key)
 		}
+		if f.BuildsOn != "" && !seenKeys[f.BuildsOn] {
+			return fmt.Errorf("field %s must build on an earlier field, got %q", key, f.BuildsOn)
+		}
 		seenKeys[key] = true
 		if other, ok := seenEnv[f.EnvVar()]; ok {
 			return fmt.Errorf("answers.fields[%d]: keys %q and %q both map to %s", i, other, key, f.EnvVar())

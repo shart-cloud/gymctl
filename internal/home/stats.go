@@ -26,7 +26,7 @@ func (m Model) delta(pct int, prev *int) string {
 	return color.Render(fmt.Sprintf("≈ %+d pts / 7d", pct-*prev))
 }
 
-func (m Model) stats(w, space int) []string {
+func (m Model) stats(w, space int, preview bool) []string {
 	r, a, t := m.snap.Readiness, m.snap.Activity, m.theme
 	if space < 1 || r == nil {
 		return nil
@@ -58,7 +58,7 @@ func (m Model) stats(w, space int) []string {
 	if height > 6 {
 		l = append(l, "")
 	}
-	if a.Passes == 0 && len(m.snap.Plan) > 0 && len(m.snap.Plan[0].Outcomes) > 0 {
+	if (a.Passes == 0 || preview) && len(m.snap.Plan) > 0 && len(m.snap.Plan[0].Outcomes) > 0 {
 		l = append(l, t.Label.Render("What you’ll practice"))
 		for _, outcome := range m.snap.Plan[0].Outcomes {
 			l = append(l, strings.Split("• "+styledIndent(t.Text, outcome, left-2, 2), "\n")...)
@@ -85,7 +85,7 @@ func (m Model) stats(w, space int) []string {
 		}
 	} else {
 		l = append(l, t.Dim.Render(fmt.Sprintf("%d unseen · %d exercises", r.Unseen, r.Total)))
-		if len(m.snap.Plan) > 0 {
+		if !preview && len(m.snap.Plan) > 0 {
 			l = append(l, "", t.Label.Render("Practice plan"))
 			for _, item := range m.snap.Plan {
 				l = append(l, pair(item.Title, minutesArg(item.Minutes), left))

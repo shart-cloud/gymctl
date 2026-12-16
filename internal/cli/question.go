@@ -11,6 +11,7 @@ import (
 
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/ui"
 )
 
 func newQuestionCmd() *cobra.Command {
@@ -62,9 +63,9 @@ func printQuestion(cmd *cobra.Command, exercise *scenario.Exercise) {
 	}
 	ColorDim.Fprintln(out, meta)
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, exercise.Spec.Description)
+	ui.PrintMarkdown(out, exercise.Spec.Description)
 	if help := answerInstructions(exercise); help != "" {
-		fmt.Fprintln(out, strings.TrimSpace(help))
+		ui.PrintMarkdown(out, strings.TrimSpace(help))
 		fmt.Fprintln(out)
 	}
 

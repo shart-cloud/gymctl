@@ -1,0 +1,82 @@
+apiVersion: gym.jerry.io/v1
+kind: Exercise
+metadata:
+  name: venue-settlement
+  title: Settle a box office shift
+  track: data-ops
+  order: 2
+spec:
+  implementationStatus: ready
+  difficulty: beginner
+  estimatedTime: 5m
+  points: 50
+  skills: [data-aggregation, row-filtering]
+  description: |
+    The box office is closing. Read artifacts/shift.txt and artifacts/tickets.txt.
+    Include only paid batches for the requested show. Prices are per ticket
+    in whole dollars. Exclude void batches entirely.
+
+    Write tickets=<count> and receipts=<whole dollars> on separate lines
+    in answer.txt.
+  learningOutcomes:
+    - Identify paid batches belonging to a single show
+    - Reconcile ticket receipts across price tiers
+  environment:
+    type: local
+  generator:
+    variants:
+      choices:
+        - name: show
+          values: ["Glass", "Ember", "Orbit"]
+        - name: floor
+          range: {min: 14, max: 65}
+        - name: circle
+          range: {min: 6, max: 27}
+        - name: standard
+          range: {min: 15, max: 28}
+        - name: premium
+          range: {min: 35, max: 56}
+      artifacts:
+        - path: shift.txt
+          template: |
+            Show: {{ .choices.show }}
+            Count only paid batches. Prices are in whole dollars per ticket.
+        - path: tickets.txt
+          template: |
+            {{ if .review -}}
+            show,tier,quantity,state,price
+            {{ .choices.show }},floor,17,void,18
+            Dusk,circle,20,paid,35
+            {{ .choices.show }},circle,{{ .choices.circle }},paid,{{ .choices.premium }}
+            {{ .choices.show }},floor,{{ .choices.floor }},paid,{{ .choices.standard }}
+            {{ else -}}
+            tier price show state quantity
+            circle {{ .choices.premium }} {{ .choices.show }} paid {{ .choices.circle }}
+            floor 16 Dusk paid 8
+            floor {{ .choices.standard }} {{ .choices.show }} paid {{ .choices.floor }}
+            circle 39 {{ .choices.show }} void 3
+            {{ end -}}
+      answerKey:
+        tickets: "{{ add .choices.floor .choices.circle }}"
+        receipts: "{{ add (mul .choices.floor .choices.standard) (mul .choices.circle .choices.premium) }}"
+  answers:
+    file: answer.txt
+    format: kv
+    fields:
+      - key: tickets
+        skill: row-filtering
+        prompt: "How many paid tickets belong to the show in artifacts/shift.txt? Use artifacts/tickets.txt."
+        focusCue: "Which two columns decide whether a batch counts?"
+        type: int
+        expect: {fromKey: ".tickets"}
+      - key: receipts
+        skill: weighted-totals
+        buildsOn: tickets
+        prompt: "How many whole dollars did the paid batches for the show in artifacts/shift.txt earn? Read artifacts/tickets.txt."
+        focusCue: "Would a single price work for every ticket tier?"
+        type: int
+        expect: {fromKey: ".receipts"}
+  hints:
+    - cost: 5
+      content: Inspect the header and check which rows belong to this shift.
+  successMessage: The box office is reconciled.

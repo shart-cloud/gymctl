@@ -64,6 +64,12 @@ answers to `answer.txt`. Grading compares them with `answer-key.json` via
 
 ## Edit it
 
+The cockpit and interactive CLI render exercise descriptions with Charm’s
+Glamour. Use a blank line before lists, backticks around paths and commands,
+and fenced code blocks for examples. Keep lines of code short enough for a
+split terminal. Hints support the same formatting. Redirected CLI output and
+the generated `QUESTION.md` keep their text format.
+
 - **Learner text** lives in `task.yaml` (`metadata.title`, `spec.brief`,
   `spec.description`, `spec.learningOutcomes`, answer `prompt`s) and in the
   Markdown hint files.

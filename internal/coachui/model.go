@@ -49,6 +49,11 @@ type Turn struct {
 	Message             strings.Builder
 	MessageUpdatedFrame int
 
+	// Reuse the rendered reply while the animation clock advances.
+	renderedSource string
+	renderedWidth  int
+	renderedLines  []string
+
 	Plan      []agent.PlanItem
 	PlanFrame int
 

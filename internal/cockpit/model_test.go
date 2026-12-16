@@ -159,7 +159,7 @@ func TestCoachStreamingEventsRenderGenerativeUI(t *testing.T) {
 	m := NewModel(Config{
 		Exercise: &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: "gx-ia-test", Title: "Test"}},
 		Context:  &mcpserver.ExerciseContext{Name: "gx-ia-test", Title: "Test"},
-		AskCoach: func(_ context.Context, _ string, _ *termemu.Snapshot, _ bool) (string, int, error) {
+		AskCoach: func(_ context.Context, _ string, _ *termemu.Snapshot, _ bool, _ string) (string, int, error) {
 			return "Start with `frame.protocols`.", 2, nil
 		},
 	})
@@ -286,5 +286,98 @@ func TestCheckDebriefPanel(t *testing.T) {
 	next, _ = m.Update(checkResultMsg{summary: &mcpserver.CheckSummary{AllPassed: false}})
 	if panel := next.(Model).renderLeftPanel(80, 20); strings.Contains(panel, "Score") {
 		t.Fatalf("stale feedback: %s", panel)
+	}
+}
+
+func TestBriefMarkdownChangesWithExercise(t *testing.T) {
+	m := NewModel(Config{Context: &mcpserver.ExerciseContext{
+		Title: "First", Description: "Inspect **both** rows in `sales.csv`.",
+	}})
+	first := m.renderLeftPanel(44, 24)
+	if !strings.Contains(first, "sales.csv") || strings.Contains(first, "**both**") || strings.Contains(first, "`sales.csv`") {
+		t.Fatalf("brief contains unrendered Markdown or missing path: %q", first)
+	}
+	next, _ := m.Update(examSwitchMsg{payload: &QuestionPayload{
+		Exercise: &scenario.Exercise{},
+		Context:  &mcpserver.ExerciseContext{Title: "Second", Description: "Read `brief.txt`."},
+	}})
+	second := next.(Model).renderLeftPanel(44, 24)
+	if !strings.Contains(second, "brief.txt") || strings.Contains(second, "sales.csv") {
+		t.Fatalf("stale brief: %q", second)
+	}
+}
+
+func TestHintsPreviewConfirmAndSwitch(t *testing.T) {
+	charges := 0
+	m := NewModel(Config{
+		Context: &mcpserver.ExerciseContext{Name: "ledger"},
+		Hints: func(name string, preview *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error) {
+			if preview != nil {
+				charges++
+				return &mcpserver.HintSnapshot{Exercise: name, HintsUsed: 1, UnlockedHints: []string{"Inspect **units**."}}, nil
+			}
+			return &mcpserver.HintSnapshot{Exercise: name, HintsRemaining: 1, NextHintCost: 12}, nil
+		},
+	})
+	key := tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}
+	next, load := m.Update(key)
+	next, _ = next.Update(load())
+	if panel := next.(Model).renderLeftPanel(36, 18); !strings.Contains(panel, "12 pts") || charges != 0 {
+		t.Fatal(panel)
+	}
+	next, _ = next.Update(nilKey("enter"))
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	next, cmd := next.Update(nilKey("y"))
+	if cmd != nil || charges != 0 {
+		t.Fatal("cancelled hint charged")
+	}
+	next, _ = next.Update(nilKey("enter"))
+	next, unlock := next.Update(nilKey("y"))
+	next, cmd = next.Update(nilKey("y"))
+	if cmd != nil {
+		t.Fatal("second unlock during request")
+	}
+	result := unlock()
+	next, _ = next.Update(result)
+	if panel := next.(Model).renderLeftPanel(36, 18); !strings.Contains(panel, "units") || charges != 1 {
+		t.Fatal(panel)
+	}
+	next, _ = next.Update(examSwitchMsg{payload: &QuestionPayload{Context: &mcpserver.ExerciseContext{Name: "other"}}})
+	next, _ = next.Update(result)
+	if next.(Model).hints.snapshot != nil {
+		t.Fatal("late hint leaked across exercises")
+	}
+	m.cfg.StrictLocked = true
+	next, cmd = m.Update(key)
+	if cmd != nil || !strings.Contains(next.(Model).renderLeftPanel(36, 18), "locked") {
+		t.Fatal("strict exam requested hints")
+	}
+}
+
+func TestPaletteFocusAndStrictExam(t *testing.T) {
+	m := NewModel(Config{StrictLocked: true})
+	m.activeTab, m.mode, m.coachInput = TabAnswers, ModePanel, "preserve"
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	for _, r := range "coach" {
+		next, _ = next.Update(nilKey(string(r)))
+	}
+	if !strings.Contains(next.View().Content, "No matches") {
+		t.Fatal("locked coach shown")
+	}
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(Model)
+	if m.palette != nil || m.mode != ModePanel || m.activeTab != TabAnswers || m.coachInput != "preserve" {
+		t.Fatal("lost original focus")
+	}
+	m.mode = ModeNormal
+	m.cfg.StrictLocked = false
+	next, _ = m.Update(nilKey("/"))
+	for _, r := range "coach" {
+		next, _ = next.Update(nilKey(string(r)))
+	}
+	next, _ = next.Update(nilKey("enter"))
+	m = next.(Model)
+	if m.palette != nil || m.activeTab != TabCoach || m.mode != ModePanel || m.coachInput != "preserve" {
+		t.Fatal("coach focus or input incorrect")
 	}
 }

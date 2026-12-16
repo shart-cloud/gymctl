@@ -15,6 +15,25 @@ gymctl arcade progress --json
 
 `gymctl hex` still works and records the same way.
 
+## Your first packet
+
+```bash
+gymctl hex --topic ipv6 --seed 1
+```
+
+![Locking the first boundary in SEAMSWEEP and inspecting the packet in the Field Atlas.](media/seamsweep.webp)
+
+1. Press Space at the title screen. Read the offsets along the hex grid.
+2. In this frame the two six-byte Ethernet addresses and two-byte EtherType
+   occupy the first 14 bytes. Move right with `l` or the arrow key to offset
+   `0x0e`, the first byte of the IPv6 header. Press `s` to lock the seam.
+3. Move the falling piece with `a` or `d`, rotate with `w` and drop with `e`.
+4. Press `f` for the Field Atlas. Move down with `j` to compare decoded fields
+   with their bytes. Press Esc to return to the grid or try `v` for a quiz.
+
+Watch the breach timer and hull meter. A wrong lock costs hull, so use `H`
+for a hint if you lose track of the next boundary. Press `q` to leave the game.
+
 ## What is recorded
 
 Each finished run is saved with your learner history: score, packets cleared,

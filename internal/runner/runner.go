@@ -39,8 +39,21 @@ func RunInteractive(ctx context.Context, name string, args ...string) error {
 }
 
 func RunInteractiveInDir(ctx context.Context, dir string, name string, args ...string) error {
+	return interactiveInDir(ctx, dir, nil, name, args...)
+}
+
+// PracticeShell keeps work in the given directory and avoids appending
+// exercise commands to the learner's usual Bash history.
+func PracticeShell(ctx context.Context, dir string) error {
+	return interactiveInDir(ctx, dir, []string{"HISTFILE=/dev/null", "PROMPT_COMMAND=", "PS1=[learn] $ "}, "bash", "--noprofile", "--norc", "-i")
+}
+
+func interactiveInDir(ctx context.Context, dir string, env []string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(cmd.Environ(), env...)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

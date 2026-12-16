@@ -1,0 +1,83 @@
+apiVersion: gym.jerry.io/v1
+kind: Exercise
+metadata:
+  name: shipping-audit
+  title: Reconcile a shipping manifest
+  track: data-ops
+  order: 1
+spec:
+  implementationStatus: ready
+  difficulty: beginner
+  estimatedTime: 5m
+  points: 50
+  skills: [data-aggregation, row-filtering]
+  description: |
+    The dispatch team needs totals for one depot. Read artifacts/dispatch.txt
+    and inspect the header in artifacts/manifest.txt. Include only shipped
+    rows for the requested depot. Each row lists a carton count and the weight
+    in kilograms of one carton on that row.
+
+    Write two lines to answer.txt, cartons=<total> and weight_kg=<total>.
+  learningOutcomes:
+    - Select rows by depot and shipment status
+    - Multiply quantities by per-item weights before summing
+  environment:
+    type: local
+  generator:
+    variants:
+      choices:
+        - name: depot
+          values: ["Oslo", "Lima", "Kyoto", "Dakar"]
+        - name: a
+          range: {min: 7, max: 41}
+        - name: b
+          range: {min: 3, max: 22}
+        - name: heavy
+          range: {min: 8, max: 15}
+        - name: light
+          range: {min: 2, max: 6}
+      artifacts:
+        - path: dispatch.txt
+          template: |
+            Depot: {{ .choices.depot }}
+            Include shipped rows only. Weights are per carton.
+        - path: manifest.txt
+          template: |
+            {{ if .review -}}
+            status|kg_each|depot|cartons
+            shipped|3|Bergen|15
+            shipped|{{ .choices.light }}|{{ .choices.depot }}|{{ .choices.b }}
+            held|7|{{ .choices.depot }}|6
+            shipped|{{ .choices.heavy }}|{{ .choices.depot }}|{{ .choices.a }}
+            held|5|Bergen|12
+            {{ else -}}
+            depot,status,cartons,kg_each
+            {{ .choices.depot }},shipped,{{ .choices.a }},{{ .choices.heavy }}
+            Bergen,shipped,8,4
+            {{ .choices.depot }},held,14,3
+            {{ .choices.depot }},shipped,{{ .choices.b }},{{ .choices.light }}
+            {{ end -}}
+      answerKey:
+        cartons: "{{ add .choices.a .choices.b }}"
+        weight_kg: "{{ add (mul .choices.a .choices.heavy) (mul .choices.b .choices.light) }}"
+  answers:
+    file: answer.txt
+    format: kv
+    fields:
+      - key: cartons
+        skill: row-filtering
+        prompt: "How many cartons shipped from the depot in artifacts/dispatch.txt?"
+        focusCue: "Inspect the rows left after filtering. Does each match both the depot and the status?"
+        type: int
+        expect: {fromKey: ".cartons"}
+      - key: weight_kg
+        skill: weighted-totals
+        buildsOn: cartons
+        prompt: "What was the total shipped weight in kg for the depot in artifacts/dispatch.txt?"
+        focusCue: "Compare kg_each across the matching rows. What does one row weigh?"
+        type: int
+        expect: {fromKey: ".weight_kg"}
+  hints:
+    - cost: 5
+      content: Check the header and filter on both depot and status before calculating totals.
+  successMessage: Dispatch totals reconciled.

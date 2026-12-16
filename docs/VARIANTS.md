@@ -141,11 +141,28 @@ Each choice derives its own deterministic ChaCha8 PRNG stream from
 
 ## Worked example
 
+![Reading a seeded quarterly ledger and calculating the requested region’s total before grading.](media/sales.webp)
+
+From the repository root, reproduce the recording with the same seed.
+
+```bash
+variants="$PWD/examples/variants"
+gymctl --tasks-dir "$variants" start quarterly-sales-summary --seed 4242
+cd ~/.gym/workdir/quarterly-sales-summary
+cat artifacts/brief.txt artifacts/sales.csv
+awk -F, '/^east,/ {n += $3} END {print n}' artifacts/sales.csv
+gymctl --tasks-dir "$variants" grade --form
+```
+
+For this seed, the brief asks for east. The two rows contribute 230 and 150
+units, so the regional total is 380. Revenue uses **all** rows. Multiply units
+by unit price on each row before adding them. With another seed, read the
+brief again before choosing which region to total.
+
 See `examples/variants/quarterly-sales-summary/task.yaml` for a standalone data
 aggregation exercise using `values`, `count`, stepped `range` choices,
 templated CSV and brief artifacts, nested `answerKey` expressions, and full
 `spec.answers` grading (`string`, `choice`, `int`, `number` with tolerance, and `set`).
-
 
 The `target_units` question uses [generated choices](AUTHORING.md#generated-choices).
 It draws distractors from the other regions’ totals. When totals tie, gymctl

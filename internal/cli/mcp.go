@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,10 +9,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
+	"gymctl/internal/learner"
 	"gymctl/internal/mcpserver"
 )
 
 func newMCPCmd() *cobra.Command {
+	var share, teach bool
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run the local spoiler-proof MCP server for AI agents",
@@ -32,10 +35,25 @@ without ever exposing raw answer keys.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			srv := mcpserver.New(Version, liveMCPBackend{})
+			mcpserver.AddTerminalHooks(srv, resolveGymDir)
+			if teach {
+				mcpserver.AddTeachingTools(srv, teachActivity)
+			}
+			if share {
+				mcpserver.AddLearnerTools(srv, func(ctx context.Context, name string) (learner.Report, error) {
+					path, err := lessonPath()
+					if err != nil {
+						return learner.Report{}, err
+					}
+					return learnerReport(ctx, path, name)
+				})
+			}
 			return srv.Run(cmd.Context(), &mcp.StdioTransport{})
 		},
 	}
 
+	cmd.Flags().BoolVar(&teach, "teach", false, "Allow guided activity planning, creation, grading and reset in new practice directories")
+	cmd.Flags().BoolVar(&share, "learner", false, "Expose read-only learner evidence, session counts and lesson recommendations")
 	cmd.AddCommand(newMCPSetupCmd())
 	return cmd
 }

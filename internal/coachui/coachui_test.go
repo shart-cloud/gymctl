@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"gymctl/internal/agent"
 )
@@ -49,7 +50,7 @@ func TestCoachUIRendersACPStreamAndGenerativeComponents(t *testing.T) {
 	m.Step()
 	view := m.ViewSize(72, 40)
 	for _, want := range []string{"YOU", "COACH", "PLAN 1/3", "THINKING", "gym_check", "Protocol ladder", "Ethernet II", "watch the low nibble", "Check the display filter first", "tshark -r $PCAP -Y http", "ctx"} {
-		if !strings.Contains(view, want) {
+		if !strings.Contains(ansi.Strip(view), want) {
 			t.Fatalf("expected view to contain %q\n%s", want, view)
 		}
 	}
@@ -101,13 +102,33 @@ func TestCoachUIMetersChecklistKVMeterCodeCard(t *testing.T) {
 	}
 	view := m.ViewSize(80, 80)
 	for _, want := range []string{"Heads up", "This is a callout", "Steps", "Fields", "tshark -r x.pcap", "Readiness", "73%", "Summary", "note"} {
-		if !strings.Contains(view, want) {
+		if !strings.Contains(ansi.Strip(view), want) {
 			t.Fatalf("expected %q in view\n%s", want, view)
 		}
 	}
 	for i, line := range strings.Split(view, "\n") {
 		if w := lipgloss.Width(line); w > 80 {
 			t.Fatalf("line %d exceeds width 80 (%d): %q", i, w, line)
+		}
+	}
+}
+
+func TestStreamingMarkdownReflow(t *testing.T) {
+	m := NewModel()
+	m.StartTurn("Which rows?")
+	m.ApplyEvent(agent.Event{Kind: agent.EventMessage, Text: "**Units**\n\n```sh\ncat artifacts/"})
+	m.ViewSize(64, 20)
+	m.ApplyEvent(agent.Event{Kind: agent.EventMessage, Text: "quarterly-sales-summary.csv\n```"})
+	for _, width := range []int{32, 80, 32} {
+		view := m.ViewSize(width, 20)
+		plain := ansi.Strip(view)
+		if strings.Contains(plain, "**") || !strings.Contains(plain, "Units") || !strings.Contains(plain, ".csv") {
+			t.Fatal(plain)
+		}
+		for line := range strings.SplitSeq(view, "\n") {
+			if lipgloss.Width(line) > width {
+				t.Fatalf("width %d overflow: %q", width, line)
+			}
 		}
 	}
 }

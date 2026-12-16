@@ -7,10 +7,16 @@ import (
 )
 
 // AttemptEvidence is a derived summary of a learner's recent attempts on one
-// exercise. It holds counts, durations and assistance levels only: never
+// exercise. It holds counts, field identifiers and timing only: never
 // answers, answer keys, seeds, or earlier coach transcripts.
 type AttemptEvidence struct {
-	Exercise string
+	Teaching                                     string
+	Reflection                                   string
+	FocusField                                   string
+	FocusStage                                   string
+	FocusMisses, FocusCorrections, FocusFirstTry int
+	FocusDue                                     bool
+	Exercise                                     string
 	// Window is the most attempts considered; Attempts is how many were found.
 	Window     int
 	Attempts   int
@@ -45,7 +51,27 @@ func FormatAttemptEvidence(ev *AttemptEvidence) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Learner's recent attempt evidence for this exercise (derived counts only; use it to calibrate pacing and how much scaffolding to give, never to reveal answers):\n")
+	b.WriteString("Learner's recent attempt evidence for this exercise (derived practice evidence; use it to calibrate pacing and how much scaffolding to give, never to reveal answers):\n")
+	if ev.Reflection != "" {
+		fmt.Fprintln(&b, ev.Reflection)
+	}
+	if ev.Teaching != "" {
+		fmt.Fprintln(&b, "Recent coaching outcomes on this exercise. These are associations only. Avoid inferring mastery or causation.")
+		fmt.Fprintln(&b, ev.Teaching)
+	}
+	if ev.FocusField != "" {
+		fmt.Fprintf(&b, "- Focus field %q: %d missed exercise checks, %d corrected repetitions, %d first-try passes. ", ev.FocusField, ev.FocusMisses, ev.FocusCorrections, ev.FocusFirstTry)
+		switch {
+		case ev.FocusDue:
+			b.WriteString("Delayed review due. Suggest gymctl focus and let the learner try without help.\n")
+		case ev.FocusStage == "reviewed":
+			b.WriteString("Delayed review passed. Ask how the technique applies to the full task.\n")
+		case ev.FocusStage == "scheduled":
+			b.WriteString("A later review is scheduled. Let the learner return to the full task.\n")
+		default:
+			b.WriteString("Ask how the learner approached this field before inferring a cause. Offer gymctl focus for an unscored repetition.\n")
+		}
+	}
 	if ev.Attempts == 0 {
 		b.WriteString("- No recorded attempts yet.")
 		return b.String()

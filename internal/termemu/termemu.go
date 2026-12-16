@@ -2,14 +2,17 @@ package termemu
 
 // Options configures an embedded PTY + virtual terminal instance.
 type Options struct {
-	Cols    uint16
-	Rows    uint16
-	Command string
-	Args    []string
-	Env     []string
-	Dir     string
-	OnDirty func()
-	OnEvent func(Event)
+	Cols     uint16
+	Rows     uint16
+	Command  string
+	Args     []string
+	Env      []string
+	Dir      string
+	CleanEnv bool
+	Observe  bool
+	Hooks    *Hooks
+	OnDirty  func()
+	OnEvent  func(Event)
 }
 
 // EventKind identifies a terminal effect reported by the running program.
@@ -31,7 +34,7 @@ type Event struct {
 	Body          string    `json:"body,omitempty"`
 	ProgressState string    `json:"progressState,omitempty"` // remove, set, error, indeterminate, pause
 	Progress      int       `json:"progress,omitempty"`      // -1..100
-	Command       string    `json:"command,omitempty"`
+	Group         string    `json:"group,omitempty"`
 	ExitCode      int       `json:"exitCode,omitempty"`
 	HasExitCode   bool      `json:"hasExitCode,omitempty"`
 }
@@ -39,12 +42,13 @@ type Event struct {
 // Snapshot is the ANSI-stripped screen/scrollback payload exposed over the
 // cockpit Unix socket to `gymctl mcp` and the Socratic Coach.
 type Snapshot struct {
-	Active      bool   `json:"active"`
-	Text        string `json:"text"`
-	PWD         string `json:"pwd,omitempty"`
-	PromptCount int    `json:"promptCount,omitempty"`
-	Cols        uint16 `json:"cols,omitempty"`
-	Rows        uint16 `json:"rows,omitempty"`
+	Hooks       *HookState `json:"hooks,omitempty"`
+	Active      bool       `json:"active"`
+	Text        string     `json:"text"`
+	PWD         string     `json:"pwd,omitempty"`
+	PromptCount int        `json:"promptCount,omitempty"`
+	Cols        uint16     `json:"cols,omitempty"`
+	Rows        uint16     `json:"rows,omitempty"`
 }
 
 // Terminal abstracts an embedded PTY-backed terminal emulator.

@@ -132,7 +132,12 @@ func (b liveMCPBackend) RunCheck(ctx context.Context, exerciseName string) (*mcp
 	return checkSummary(entry.Exercise.Metadata.Name, report), nil
 }
 
-func (b liveMCPBackend) HintLadder(_ context.Context, exerciseName string, unlockNext bool) (*mcpserver.HintSnapshot, error) {
+func (b liveMCPBackend) HintLadder(ctx context.Context, exerciseName string, unlockNext bool) (*mcpserver.HintSnapshot, error) {
+	return b.hintLadder(ctx, exerciseName, unlockNext, nil)
+}
+
+// A cockpit confirmation applies only to the tier and cost the learner saw.
+func (b liveMCPBackend) hintLadder(_ context.Context, exerciseName string, unlockNext bool, preview *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error) {
 	if gymDir, err := resolveGymDir(); err == nil {
 		if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
 			return nil, fmt.Errorf("strict exam %s is in progress — hints are locked until `gymctl exam submit`", active.ID)
@@ -156,6 +161,12 @@ func (b liveMCPBackend) HintLadder(_ context.Context, exerciseName string, unloc
 	used := st.HintsUsed
 
 	if unlockNext && used < len(ex.Spec.Hints) {
+		if preview != nil && (preview.Exercise != exerciseName || preview.HintsUsed != used || preview.NextHintCost != ex.Spec.Hints[used].Cost) {
+			return nil, fmt.Errorf("hints changed, reopen the hints panel")
+		}
+		if _, err := resolveHintText(entry.Dir, ex.Spec.Hints[used]); err != nil {
+			return nil, fmt.Errorf("load hint: %w", err)
+		}
 		used++
 		st.HintsUsed = used
 		if st.Status == "" || st.Status == "not_started" {

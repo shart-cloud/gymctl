@@ -66,6 +66,20 @@ Readiness and recommendations come from the same engine as `gymctl next`,
 config's `practice.minutes`, 20 by default. The plan uses the same greedy fit as
 `gymctl practice`.
 
+## Search and preview
+
+![Home shows a week of activity, switches from the plan to skills and filters the command palette.](media/home.webp)
+
+On wide screens, use **←** and **→** to cycle through available previews while
+keeping your action highlighted. Press **p**, **s** or **d** to inspect a full
+report. Esc returns to the action you selected. On smaller screens the same
+reports are available through those keys.
+
+Press **F2** or **/** on the dashboard to search available commands and reports.
+Type part of a name, use the arrows to select a result and press Enter. Choosing
+a report opens it in Home. Choosing an action runs it. Esc cancels the search.
+Set `GYMCTL_REDUCED_MOTION=1` to skip palette and preview transitions.
+
 ## Keys
 
 | Key | Action |

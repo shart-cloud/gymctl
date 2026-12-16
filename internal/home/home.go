@@ -21,6 +21,9 @@ const (
 	ActionCheck    = "check"
 	ActionSummary  = "summary"
 	ActionReview   = "review"
+	ActionFocus    = "focus"
+	ActionLesson   = "lesson"
+	ActionLearn    = "learn"
 	ActionProgress = "progress"
 	ActionReady    = "readiness"
 	ActionSetup    = "setup"
@@ -271,6 +274,21 @@ func (s *Snapshot) Decide(profileFlag string) {
 		secondary = append(secondary, newAction(ActionReady, "Readiness for "+target, "Domain heatmap and decaying skills.", withOptions("readiness", target)...))
 	}
 	s.Actions = secondary
+}
+
+func (s *Snapshot) AddLearn(skill string) {
+	a := newAction(ActionLearn, "Continue "+skill, "Open your guided practice shell with optional demonstrations.", "learn", "--live")
+	s.Actions = append([]Action{a}, s.Actions...)
+}
+
+func (s *Snapshot) AddLesson() {
+	s.Actions = append(s.Actions, newAction(ActionLesson, "Adaptive lesson", "Choose one unscored step using your field evidence and remembered sessions.", "lesson"))
+}
+
+// AddFocus keeps the saved session or plan primary.
+func (s *Snapshot) AddFocus(name, field, reason string) {
+	a := newAction(ActionFocus, "Focus on "+field, reason, "focus", name)
+	s.Actions = append([]Action{a}, s.Actions...)
 }
 
 // AddReview is available even when the exercise catalog is offline.

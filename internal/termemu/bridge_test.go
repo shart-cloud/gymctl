@@ -3,6 +3,7 @@ package termemu
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestBridgeSnapshotRoundTrip(t *testing.T) {
@@ -35,5 +36,28 @@ func TestBridgeSnapshotRoundTrip(t *testing.T) {
 	}
 	if !snap.Active || snap.PWD != "/tmp/drill" || snap.PromptCount != 2 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+}
+
+func TestHookWait(t *testing.T) {
+	h, err := NewHooks("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	id := h.State().Session
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	go func() {
+		h.Record(Event{Kind: EventCommandEnd, HasExitCode: true, Group: "filter", ExitCode: 1})
+	}()
+	got, err := h.wait(ctx, id, 0)
+	if err != nil || len(got) != 1 || got[0].ExitCode != 1 {
+		t.Fatal(got, err)
+	}
+	cancel()
+	got, err = h.wait(ctx, id, 1)
+	if err != nil || len(got) != 0 {
+		t.Fatal(got, err)
 	}
 }

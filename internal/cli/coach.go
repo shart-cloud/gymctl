@@ -79,7 +79,7 @@ Examples:
 	cmd.Flags().BoolVar(&opts.plain, "plain", false, "Use the plain line-oriented coaching loop instead of the TUI")
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Use this practice profile for one run")
 	cmd.Flags().StringVar(&opts.as, "as", "", "Use this named coach definition for one run (see `gymctl agent list`)")
-	cmd.Flags().BoolVar(&opts.evidence, "evidence", false, "Share derived counts from your recent attempts on this exercise with the coach")
+	cmd.Flags().BoolVar(&opts.evidence, "evidence", false, "Share remembered patterns, focus field and practice counts on this exercise with the coach")
 
 	cmd.AddCommand(newCoachUseCmd(), newCoachStatusCmd())
 	return cmd
@@ -256,7 +256,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		sysPrompt := agent.WithCoachInstructions(agent.BuildSocraticSystemPrompt(ec, tier), res.Coach.Instructions)
 		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, termSnap, question)
 		if opts.evidence {
-			if ev, err := loadCoachEvidence(ec.Name); err == nil {
+			if ev, err := loadCoachEvidence(ctx, ec.Name); err == nil {
 				userPrompt = agent.WithAttemptEvidence(userPrompt, ev)
 			}
 		}

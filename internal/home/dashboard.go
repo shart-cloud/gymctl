@@ -69,6 +69,9 @@ func (m Model) dashboard(w, h int) []string {
 		account = at.Format("Mon 02 Jan") + "   ·   " + account
 	}
 	lines := []string{pair(header, t.Dim.Render(account), w)}
+	if m.wide(w, h) {
+		return m.console(w, h, lines[0])
+	}
 	menu := m.actionRows(w)
 	footer := m.footer(w)
 	if len(menu) > h-3 {
@@ -87,7 +90,7 @@ func (m Model) dashboard(w, h int) []string {
 			hero = []string{t.Dim.Render("$ " + selected.Command)}
 		}
 		space -= len(hero)
-		stats := m.stats(w, space)
+		stats := m.stats(w, space, false)
 		space -= len(stats)
 		if space >= 5 {
 			lines = append(lines, "")
@@ -244,6 +247,9 @@ func (m Model) footer(w int) string {
 		return t.Dim.Render("↑↓  ↵ run  ?  q quit")
 	}
 	keys := []string{"↑↓ move", "enter run"}
+	if w >= 86 {
+		keys = append(keys, "F2 commands")
+	}
 	if w >= 58 && len(m.snap.Plan) > 0 {
 		keys = append(keys, "p plan")
 	}

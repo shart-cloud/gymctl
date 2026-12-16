@@ -18,6 +18,7 @@ import (
 
 // Options configures a deterministic offline declarative variant run.
 type Options struct {
+	Review       bool
 	ExerciseName string
 	TaskDir      string
 	Seed         int64
@@ -63,6 +64,7 @@ func Generate(spec *scenario.VariantSpec, opts Options) (*Result, error) {
 
 	// Learner artifact templates intentionally do NOT receive answerKey data.
 	artifactData := map[string]any{
+		"review":   opts.Review,
 		"seed":     opts.Seed,
 		"choices":  cloneValue(selected),
 		"exercise": opts.ExerciseName,
@@ -115,6 +117,7 @@ func Generate(spec *scenario.VariantSpec, opts Options) (*Result, error) {
 
 	if len(spec.AnswerKey) > 0 {
 		answerKeyData := map[string]any{
+			"review":    opts.Review,
 			"seed":      opts.Seed,
 			"choices":   cloneValue(selected),
 			"exercise":  opts.ExerciseName,

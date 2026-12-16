@@ -6,15 +6,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"gymctl/internal/coachui"
 	internalexam "gymctl/internal/exam"
+	"gymctl/internal/instruction"
+	"gymctl/internal/learner"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
 	"gymctl/internal/termemu"
+	"gymctl/internal/ui"
 )
 
 type Tab int
@@ -24,7 +29,10 @@ const (
 	TabAnswers
 	TabChecks
 	TabCoach
+	TabHints
 	TabExam
+	TabTimeline
+	TabDemo
 )
 
 type InputMode int
@@ -49,6 +57,13 @@ type QuestionPayload struct {
 }
 
 type Config struct {
+	Teaching           learner.Patterns
+	AutoCoach          bool
+	SelectMove         SelectMove
+	Hooks              *termemu.Hooks
+	Observe            bool
+	ShareObservations  bool
+	Hints              func(string, *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error)
 	Exercise           *scenario.Exercise
 	Context            *mcpserver.ExerciseContext
 	WorkDir            string
@@ -59,7 +74,7 @@ type Config struct {
 	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
 	SaveAnswers        func(values map[string]string) error
 	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, string, error)
-	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool) (string, int, error)
+	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool, observations string) (string, int, error)
 	SwitchExamQuestion func(ctx context.Context, targetIndex int, cols, rows uint16) (*QuestionPayload, error)
 	ToggleExamFlag     func(targetIndex int) (*internalexam.Session, string, error)
 	SubmitExam         func(ctx context.Context) (*internalexam.Session, string, error)
@@ -93,6 +108,12 @@ type examSubmitMsg struct {
 }
 
 type Model struct {
+	demo              *instruction.DemoTerminal
+	coaching          coaching
+	observation       observation
+	palette           *ui.Palette
+	hints             hintPanel
+	generation        uint64
 	cfg               Config
 	width             int
 	height            int
@@ -106,6 +127,7 @@ type Model struct {
 
 	// Brief / Exam panel scrolling
 	briefScroll int
+	briefLines  map[int][]string // docked and floating widths for the current exercise
 	examScroll  int
 
 	// Floating modal overlay (Lip Gloss v2 Compositor over Zen terminal)
@@ -147,6 +169,14 @@ type Model struct {
 }
 
 func NewModel(cfg Config) Model {
+	if cfg.ExamSession != nil || cfg.StrictLocked {
+		cfg.Hooks = nil
+		cfg.Observe = false
+		cfg.AutoCoach = false
+		cfg.Teaching = nil
+	} else if cfg.AutoCoach {
+		cfg.Observe = true
+	}
 	now := time.Now()
 	initialMode := ModeNormal
 	if cfg.Terminal != nil {
@@ -165,6 +195,10 @@ func NewModel(cfg Config) Model {
 }
 
 func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.ExerciseContext, initialKV map[string]string) {
+	m.palette = nil
+	m.generation++
+	m.hints = hintPanel{}
+	m.briefLines = make(map[int][]string)
 	var fields []scenario.AnswerField
 	if ex != nil && ex.Spec.Answers != nil {
 		for _, f := range ex.Spec.Answers.Fields {
@@ -216,13 +250,42 @@ func (m *Model) syncTermSize() {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case ui.EntranceFrame:
+		if m.palette != nil {
+			return m, m.palette.Advance(msg)
+		}
+		return m, nil
+	case hintResult:
+		if msg.generation == m.generation {
+			if m.cfg.Observe && msg.unlocked {
+				m.observation.hints++
+				m.observation.add(m.currentQuestionElapsedSec(), "hint unlocked")
+			}
+			m.hints.snapshot, m.hints.err, m.hints.loading = msg.snapshot, msg.err, false
+			m.hints.scroll, m.hints.lines = 0, make(map[int][]string)
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
+		if m.width != msg.Width {
+			clear(m.hints.lines)
+			m.briefLines = make(map[int][]string)
+		}
 		m.width = msg.Width
 		m.height = msg.Height
+		if m.demo != nil {
+			_ = m.demo.Resize(m.demoSize())
+		}
 		m.syncTermSize()
 		return m, nil
 
 	case tickMsg:
+		if m.cfg.Hooks != nil && m.demo == nil && m.canDemo() {
+			if skill := m.cfg.Hooks.Demo(); skill != "" {
+				if err := m.startDemo(skill); err != nil {
+					m.statusNotice = err.Error()
+				}
+			}
+		}
 		m.coachUI.Step()
 		m.vtPhase++
 		if m.vtFlashTicks > 0 {
@@ -244,15 +307,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.coachUI.ApplyEvent(msg.Event)
 		return m, nil
 
+	case moveMsg:
+		if m.coaching.cancel != nil && msg.request == m.coaching.requests {
+			m.showMove(msg.move)
+		}
+		return m, nil
 	case VTEventMsg:
+		previous := m.observation.commands
 		m.applyVTEvent(msg.Event)
+		if previous != m.observation.commands {
+			cmd := m.coachCommand()
+			return m, cmd
+		}
 		return m, nil
 
 	case tea.MouseWheelMsg:
+		if m.palette != nil {
+			return m, nil
+		}
 		mouse := msg.Mouse()
 		overPanel := m.modalOpen && !m.modalHelp
 		if !overPanel && m.drawerOpen {
 			overPanel = mouse.X < m.leftPaneWidth()+2
+		}
+		if overPanel && m.activeTab == TabHints {
+			switch mouse.Button {
+			case tea.MouseWheelUp:
+				m.hints.scroll = max(0, m.hints.scroll-3)
+			case tea.MouseWheelDown:
+				m.hints.scroll += 3
+			}
+			return m, nil
 		}
 		switch mouse.Button {
 		case tea.MouseWheelUp:
@@ -287,12 +372,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case checkResultMsg:
+		var auto tea.Cmd
 		m.checkRunning = false
 		m.checkErr = msg.err
 		m.checkDebrief = msg.debrief
 		m.checkScroll = 0
 		if msg.summary != nil {
+			if msg.err == nil {
+				auto = m.coachCheck(msg.summary.PassedCount, msg.summary.TotalCount, msg.summary.AllPassed)
+			}
 			m.checkSummary = msg.summary
+			if m.cfg.Observe && msg.err == nil {
+				m.observation.checks++
+				m.observation.add(m.currentQuestionElapsedSec(), fmt.Sprintf("check · %d/%d", msg.summary.PassedCount, msg.summary.TotalCount))
+				m.checkDebrief = strings.TrimSpace(m.checkDebrief + "\n" + m.ObservationSummary())
+			}
 			if msg.summary.AllPassed {
 				m.statusNotice = fmt.Sprintf("All %d/%d checks passed!", msg.summary.PassedCount, msg.summary.TotalCount)
 				m.triggerVTDrama("pass", fmt.Sprintf("✓ %d/%d checks passed", msg.summary.PassedCount, msg.summary.TotalCount))
@@ -301,7 +395,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.triggerVTDrama("fail", fmt.Sprintf("✗ %d/%d checks passing", msg.summary.PassedCount, msg.summary.TotalCount))
 			}
 		}
-		return m, nil
+		return m, auto
 
 	case coachReplyMsg:
 		m.coachRunning = false
@@ -382,6 +476,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
+	if m.palette != nil && key != "ctrl+q" {
+		id, closed := m.palette.Key(msg)
+		if closed {
+			m.palette = nil
+		}
+		switch id {
+		case "":
+			return m, nil
+		case "brief":
+			return m.openTab(TabBrief, ModePanel)
+		default:
+			return m.executeCommand(id)
+		}
+	}
+	if (key == "f2" || (key == "/" && m.mode == ModeNormal)) && !m.modalHelp && m.mode != ModeCommand && m.activeTab != TabHints {
+		return m.openPalette()
+	}
+	if m.activeTab == TabBrief && m.mode == ModeNormal && m.drawerOpen && !m.modalHelp {
+		switch key {
+		case "up":
+			m.briefScroll = max(0, m.briefScroll-1)
+			return m, nil
+		case "down":
+			m.briefScroll++
+			return m, nil
+		}
+	}
 	if m.activeTab == TabChecks && (m.mode == ModePanel || m.mode == ModeNormal) && (m.drawerOpen || m.modalOpen) && !m.modalHelp {
 		switch key {
 		case "up", "k":
@@ -393,6 +514,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if m.activeTab == TabHints && m.mode == ModePanel && (key == "ctrl+g" || !strings.HasPrefix(key, "ctrl+")) {
+		return m.hintKey(key)
+	}
+	if m.cfg.Hooks != nil && key == "f7" {
+		m.cfg.Hooks.Dismiss()
+		m.statusNotice = "Suggestion dismissed"
+		return m, nil
+	}
+	if key == "f8" && m.canDemo() && !m.modalHelp && m.mode != ModeCommand {
+		if m.activeTab == TabDemo && m.mode == ModePanel && m.demo != nil {
+			return m.demoKey(msg)
+		}
+		return m.openDemo("")
+	}
 	// Always-available global shortcuts.
 	switch key {
 	case "ctrl+q":
@@ -407,6 +542,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cmdInput = ""
 		}
 		return m, nil
+	case "ctrl+g":
+		return m.openHints()
 	case "ctrl+b":
 		return m.toggleBriefView()
 	case "ctrl+a":
@@ -447,6 +584,7 @@ func (m Model) openTab(tab Tab, targetMode InputMode) (tea.Model, tea.Cmd) {
 		m.modalOpen = false
 	}
 	m.activeTab = tab
+	m.statusNotice = ""
 	m.mode = targetMode
 	m.syncTermSize()
 	return m, nil
@@ -500,6 +638,12 @@ func (m Model) handleTerminalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Allow Shift+PgUp / Shift+PgDn scrolling right inside Terminal mode.
 	switch key {
+	case "f6":
+		if m.cfg.Hooks != nil && m.cfg.Hooks.State().Pending != "" {
+			_ = m.cfg.Terminal.ScrollBottom()
+			_, _ = m.cfg.Terminal.WriteInput([]byte("\x1b[17~"))
+		}
+		return m, nil
 	case "shift+pgup":
 		_ = m.cfg.Terminal.ScrollDelta(-half)
 		return m, nil
@@ -732,7 +876,7 @@ func (m Model) handleCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "backspace":
 		if len(m.cmdInput) > 0 {
-			m.cmdInput = m.cmdInput[:len(m.cmdInput)-1]
+			m.cmdInput = dropLastRune(m.cmdInput)
 		} else {
 			m.mode = ModeNormal
 		}
@@ -766,6 +910,8 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 	case "q", "quit", "wq", "exit":
 		return m, tea.Quit
 
+	case "hints", "hint":
+		return m.openHints()
 	case "brief", "b":
 		return m.toggleBriefView()
 
@@ -892,6 +1038,29 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 			idx = n - 1
 		}
 		return m.toggleExamFlag(idx)
+
+	case "demo":
+		m.mode = ModeNormal
+		return m.openDemo(rest)
+	case "timeline", "quiet":
+		if !m.cfg.Observe {
+			m.mode = ModeNormal
+			m.statusNotice = "Start cockpit with --observe outside an exam"
+			return m, nil
+		}
+		if verb == "quiet" {
+			m.observation.quiet = !m.observation.quiet
+			m.coaching.clear()
+			if m.mode == ModeCommand {
+				m.mode = ModeNormal
+			}
+			m.statusNotice = "Observation nudges enabled"
+			if m.observation.quiet {
+				m.statusNotice = "Observation nudges muted"
+			}
+			return m, nil
+		}
+		return m.openTab(TabTimeline, ModeNormal)
 
 	case "status", "exam", "e":
 		if m.cfg.ExamSession == nil && m.examScorecard == "" {
@@ -1106,7 +1275,16 @@ func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
 	m.coachHistory = append(m.coachHistory, "you: "+q)
 	m.coachUI.StartTurn(q)
 	m.coachInput = ""
+	m.coaching.clear()
 	m.coachRunning = true
+	var observations string
+	if m.cfg.Observe {
+		if m.cfg.ShareObservations {
+			observations = m.observation.evidence()
+		}
+		m.observation.questions++
+		m.observation.add(m.currentQuestionElapsedSec(), "coach requested")
+	}
 	askFn := m.cfg.AskCoach
 	term := m.cfg.Terminal
 	return m, func() tea.Msg {
@@ -1116,12 +1294,15 @@ func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
 				snap = &s
 			}
 		}
-		reply, tier, err := askFn(context.Background(), q, snap, escalate)
+		reply, tier, err := askFn(context.Background(), q, snap, escalate, observations)
 		return coachReplyMsg{reply: reply, tier: tier, err: err}
 	}
 }
 
 func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.activeTab == TabDemo && m.demo != nil {
+		return m.demoKey(msg)
+	}
 	key := msg.String()
 	if key == "esc" {
 		m.mode = ModeNormal
@@ -1174,7 +1355,7 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "backspace":
 			val := m.answerValues[curKey]
 			if len(val) > 0 {
-				m.answerValues[curKey] = val[:len(val)-1]
+				m.answerValues[curKey] = dropLastRune(val)
 			}
 		case "enter":
 			if m.cfg.SaveAnswers != nil {
@@ -1223,7 +1404,7 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "backspace":
 			if len(m.coachInput) > 0 {
-				m.coachInput = m.coachInput[:len(m.coachInput)-1]
+				m.coachInput = dropLastRune(m.coachInput)
 			}
 		case "space":
 			m.coachInput += " "
@@ -1258,11 +1439,11 @@ func (m Model) termDimensions() (uint16, uint16) {
 	if h < 16 {
 		h = 32
 	}
-	cols := w - 4
+	cols := w - 2
 	if m.drawerOpen {
-		cols = w - m.leftPaneWidth() - 6
+		cols = w - m.leftPaneWidth() - 3
 	}
-	rows := h - 5
+	rows := h - 6
 	if cols < 20 {
 		cols = 20
 	}
@@ -1321,8 +1502,9 @@ func (m *Model) applyVTEvent(ev termemu.Event) {
 		m.vtFlashState = "warn"
 		m.vtFlashTicks = max(m.vtFlashTicks, 10)
 	case termemu.EventCommandEnd:
-		// Semantic prompt hook: keep the hook point available for future
-		// command-aware reactions without producing noise today.
+		if m.cfg.Observe {
+			m.observation.command(m.currentQuestionElapsedSec(), ev)
+		}
 	}
 }
 
@@ -1461,7 +1643,7 @@ func (m Model) View() tea.View {
 	var body string
 	if m.drawerOpen {
 		leftW := m.leftPaneWidth()
-		rightW := w - leftW - 4
+		rightW := w - leftW - 1
 		if rightW < 24 {
 			rightW = 24
 		}
@@ -1481,12 +1663,12 @@ func (m Model) View() tea.View {
 			Height(bodyH).
 			Render(rightContent)
 
-		body = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
 	} else {
 		rightPane := lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(rightBorderColor).
-			Width(w - 2).
+			Width(w).
 			Height(bodyH).
 			Render(rightContent)
 		body = rightPane
@@ -1541,6 +1723,9 @@ func (m Model) View() tea.View {
 		content = comp.Render()
 	}
 
+	if m.palette != nil {
+		content = m.palette.Overlay(content, w, h)
+	}
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
@@ -1600,6 +1785,7 @@ func (m Model) buildProgramStatus(title string) *tea.ProgramStatus {
 func (m Model) renderHelpModal() string {
 	lines := []string{
 		"",
+		"    F2                    Search commands",
 		"  Modes:",
 		"    Ctrl+\\ / Ctrl+Space   Toggle [TERMINAL] <-> [NORMAL]",
 		"    i / a / Enter / Esc   Return to [TERMINAL] (or close floating modal)",
@@ -1607,6 +1793,7 @@ func (m Model) renderHelpModal() string {
 		"",
 		"  Layout & Pop-Out Modals:",
 		"    z / :zen              Full-width Zen terminal (no side drawer)",
+		"    :hints / Ctrl+G       Preview hints and point costs",
 		"    b / :brief / Ctrl+B   Toggle Brief (floats as modal in Zen mode!)",
 		"    :pop                  Float active tab over full-width terminal",
 		"    :split                Dock side-by-side split drawer",
@@ -1660,13 +1847,15 @@ func (m Model) renderHeader(width int) string {
 	if m.cfg.Terminal != nil && m.cfg.Terminal.IsScrolledUp() {
 		scrollBadge = "  |  [SCROLLBACK · G bottom]"
 	}
-	bar := fmt.Sprintf(" %s  |  %s%s%s", title, clock, checkBadge, scrollBadge)
-	return lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("230")).
-		Background(lipgloss.Color("62")).
-		Width(width).
-		Render(bar)
+	brand := selected.Render(" ◆ GYM ")
+	right := clock + checkBadge + scrollBadge
+	if !m.hasActiveExam() && width >= 96 && targetSec > 0 {
+		right = meter(int(elapsedSec), int(targetSec), 16) + "  " + right
+	}
+	right = ansi.Truncate(right, width-lipgloss.Width(brand)-3, "…")
+	room := width - lipgloss.Width(brand) - lipgloss.Width(right) - 3
+	label := ansi.Truncate(title, room, "…")
+	return brand + "  " + lipgloss.NewStyle().Bold(true).Render(label) + strings.Repeat(" ", room-lipgloss.Width(label)) + " " + right
 }
 
 func formatMMSS(sec int64) string {
@@ -1701,6 +1890,7 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		{TabAnswers, "Answers"},
 		{TabChecks, "Checks"},
 		{TabCoach, "Coach"},
+		{TabHints, "Hints"},
 	}
 	if m.cfg.ExamSession != nil || m.examScorecard != "" {
 		tabLabels = append(tabLabels, struct {
@@ -1708,18 +1898,34 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 			name string
 		}{TabExam, "Exam"})
 	}
+	if m.activeTab == TabTimeline {
+		tabLabels = []struct {
+			t    Tab
+			name string
+		}{{TabTimeline, "Timeline · newest first"}}
+	}
+	if m.activeTab == TabDemo && m.demo != nil {
+		tabLabels = []struct {
+			t    Tab
+			name string
+		}{{TabDemo, "Jerry · " + m.demo.Skill}}
+	}
 	var tabs []string
 	for _, tl := range tabLabels {
-		st := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-		if m.activeTab == tl.t {
-			st = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Underline(true)
+		if tl.t == m.activeTab {
+			tabs = append(tabs, selected.Render(" "+tl.name+" "))
+		} else if innerW >= 42 {
+			tabs = append(tabs, muted.Render(tl.name))
 		}
-		tabs = append(tabs, st.Render(tl.name))
 	}
-	header := strings.Join(tabs, "  ") + "\n" + strings.Repeat("─", max(10, innerW)) + "\n"
+	header := strings.Join(tabs, " ") + "\n" + muted.Render(strings.Repeat("─", innerW)) + "\n"
 
 	var body string
 	switch m.activeTab {
+	case TabDemo:
+		if m.demo != nil {
+			body, _ = m.demo.RenderANSI(m.mode == ModePanel)
+		}
 	case TabExam:
 		var raw string
 		if m.examScorecard != "" {
@@ -1774,55 +1980,22 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		body = strings.Join(lines[start:end], "\n")
 
 	case TabBrief:
-		var b strings.Builder
-		if m.cfg.Context != nil {
-			fmt.Fprintf(&b, "%s\n", m.cfg.Context.Title)
-			if m.cfg.Context.Objective != "" {
-				fmt.Fprintf(&b, "Objective %s · %s\n\n", m.cfg.Context.Objective, m.cfg.Context.Difficulty)
-			}
-			b.WriteString(strings.TrimSpace(m.cfg.Context.Description) + "\n")
-			if len(m.cfg.Context.WorkspaceFiles) > 0 {
-				b.WriteString("\nArtifacts:\n")
-				for _, f := range m.cfg.Context.WorkspaceFiles {
-					fmt.Fprintf(&b, "  • %s\n", f)
-				}
-			}
+		lines := m.brief(innerW)
+		n := max(1, innerH-2)
+		if len(lines) > n {
+			n--
 		}
-		lines := wrapLines(b.String(), innerW)
-		start := m.briefScroll
-		if start >= len(lines) {
-			start = max(0, len(lines)-1)
+		start := min(m.briefScroll, max(0, len(lines)-n))
+		body = strings.Join(lines[start:min(len(lines), start+n)], "\n")
+		if len(lines) > n {
+			body += muted.Render(fmt.Sprintf("\n↕  %d–%d / %d", start+1, start+n, len(lines)))
 		}
-		end := min(len(lines), start+max(4, innerH-3))
-		body = strings.Join(lines[start:end], "\n")
-
+	case TabTimeline:
+		body = m.renderTimeline(innerW, innerH-2)
+	case TabHints:
+		body = m.renderHints(innerW, innerH-2)
 	case TabAnswers:
-		if len(m.answerFields) == 0 {
-			body = "This exercise does not declare spec.answers fields.\nWrite answers in the terminal pane directly."
-		} else {
-			var b strings.Builder
-			b.WriteString("Up/Down select · Type value · Enter saves · Esc -> Normal\n\n")
-			for i, f := range m.answerFields {
-				prefix := "  "
-				if i == m.answerCursor && m.mode == ModePanel {
-					prefix = "▸ "
-				}
-				val := m.answerValues[f.Key]
-				fmt.Fprintf(&b, "%s%s: %s\n", prefix, f.Key, val)
-				if f.Prompt != "" {
-					fmt.Fprintf(&b, "    %s\n", lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render(f.Prompt))
-				}
-				for _, c := range f.Choices {
-					box := "( )"
-					if strings.EqualFold(val, c.Key) {
-						box = "(•)"
-					}
-					fmt.Fprintf(&b, "      %s %s  %s\n", box, c.Key, c.Text)
-				}
-			}
-			body = b.String()
-		}
-
+		body = m.answerPanel(innerW, innerH-2)
 	case TabChecks:
 		if m.checkRunning {
 			body = "Running checks..."
@@ -1832,22 +2005,26 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 			body = "Run :check (or Ctrl+K) to grade."
 		} else {
 			var b strings.Builder
-			fmt.Fprintf(&b, "Passed: %d/%d\n\n", m.checkSummary.PassedCount, m.checkSummary.TotalCount)
+			verdict := amber.Render("TRY AGAIN")
+			if m.checkSummary.AllPassed {
+				verdict = accent.Render("PASSED")
+			}
+			fmt.Fprintf(&b, "%s   %d/%d checks\n%s\n", verdict, m.checkSummary.PassedCount, m.checkSummary.TotalCount, meter(m.checkSummary.PassedCount, m.checkSummary.TotalCount, innerW))
 			if m.checkDebrief != "" {
 				fmt.Fprintln(&b, m.checkDebrief)
 			}
 			for _, c := range m.checkSummary.Checks {
-				mark := "✗"
+				mark := amber.Render("✗")
 				if c.Passed {
-					mark = "✓"
+					mark = accent.Render("✓")
 				}
 				if c.Message != "" {
-					fmt.Fprintf(&b, "[%s] %s — %s\n", mark, c.Name, c.Message)
+					fmt.Fprintf(&b, "%s  %s — %s\n", mark, c.Name, c.Message)
 				} else {
-					fmt.Fprintf(&b, "[%s] %s\n", mark, c.Name)
+					fmt.Fprintf(&b, "%s  %s\n", mark, c.Name)
 				}
 			}
-			lines := wrapLines(b.String(), innerW)
+			lines := strings.Split(ansi.Wrap(strings.TrimRight(b.String(), "\n"), innerW, ""), "\n")
 			height := max(1, innerH-3)
 			start := min(m.checkScroll, max(0, len(lines)-height))
 			body = strings.Join(lines[start:min(len(lines), start+height)], "\n")
@@ -1860,12 +2037,7 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		if m.cfg.StrictLocked {
 			body = "Strict exam mode is active.\nCoaching is locked until `gymctl exam submit`."
 		} else {
-			var b strings.Builder
-			fmt.Fprintf(&b, "Socratic Coach (L%d) · ACP live stage · Ctrl+O thoughts · ↑↓/Pg scroll · Esc Normal\n", m.coachTier)
-			avail := max(4, innerH-5)
-			b.WriteString(m.coachUI.ViewSize(innerW, avail))
-			fmt.Fprintf(&b, "\nyou> %s█", m.coachInput)
-			body = b.String()
+			body = m.coachUI.ViewSize(innerW, max(4, innerH-4)) + "\n" + muted.Render(strings.Repeat("─", innerW)) + "\n" + accent.Render("› ") + tail(m.coachInput+"▏", innerW-2)
 		}
 	}
 
@@ -1886,24 +2058,66 @@ func (m Model) renderFooter(width int) string {
 	switch m.mode {
 	case ModeTerminal:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" [TERMINAL] ")
-		help = "Ctrl+\\ / Ctrl+Space Normal+Scroll  ·  Wheel / Shift+PgUp/Dn Scroll  ·  Ctrl+Q Quit"
+		help = "F2 Commands   Ctrl+A Answers   Ctrl+K Check   Ctrl+G Hints   Ctrl+T Coach   Ctrl+B Brief   Ctrl+Space Normal   Ctrl+Q Quit"
 	case ModeNormal:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(" [NORMAL] ")
 		if m.hasActiveExam() {
 			help = ":next :prev :goto :flag :status :submit! :brief :answers :zen :q  ·  </> Nav  ·  f Flag  ·  i Term"
 		} else {
-			help = ":cmd (:brief :answers :check :coach :zen :q)  ·  k/j Ctrl+U/D g/G Scroll  ·  z Zen  ·  i Terminal"
+			help = "F2 Commands   i Terminal   ↑↓ Brief   j/k History   z Zen   : Command   ? Help   q Quit"
 		}
 	case ModePanel:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212")).Render(" [PANEL] ")
 		help = "Esc Normal  ·  Ctrl+\\ Normal  ·  Ctrl+K Check  ·  Ctrl+Q Quit"
 	}
 
-	notice := ""
-	if m.statusNotice != "" {
-		notice = "  |  " + m.statusNotice
+	if m.mode == ModeNormal && m.activeTab == TabChecks {
+		help = "↑↓ Review   r Recheck   i Terminal   Ctrl+B Brief   Ctrl+Q Quit"
 	}
-	return modeBadge + lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Render(help+notice)
+	if m.mode == ModePanel {
+		switch m.activeTab {
+		case TabAnswers:
+			help = "Tab Next   Enter Save   Ctrl+K Check   Esc Normal"
+		case TabHints:
+			help = "↑↓ Read   Esc Back   Ctrl+Q Quit"
+		case TabCoach:
+			help = "Enter Ask   ↑↓ Scroll   Ctrl+O Details   Esc Normal"
+		}
+	}
+	if m.cfg.AutoCoach {
+		if m.coaching.cue != "" {
+			help = "Jerry · " + m.coaching.cue + "  F2 Timeline"
+		} else if m.observation.quiet {
+			help = "Jerry muted · " + help
+		} else {
+			help = "Jerry on · " + help
+		}
+	} else if m.cfg.Observe && m.activeTab != TabTimeline && !m.observation.quiet && m.observation.streak >= 3 && m.mode == ModeTerminal {
+		help = "Repeated nonzero exits · F2 Timeline   " + help
+	}
+	if m.statusNotice != "" && m.coaching.cue == "" {
+		help = m.statusNotice + "   ·   " + help
+	}
+	if m.cfg.Hooks != nil {
+		if pending := m.cfg.Hooks.State().Pending; pending != "" {
+			help = "F6 Load in empty Bash · F7 Dismiss · " + pending
+		} else {
+			help = "Agent hooks · " + help
+		}
+	}
+	if m.demo != nil {
+		if m.activeTab == TabDemo && m.mode == ModePanel {
+			help = "Enter Step · F8 Exercise · F9 Delete demo · Shift+PgUp Scroll"
+		} else {
+			help = "F8 Jerry’s demo · " + help
+		}
+	}
+	return modeBadge + muted.Render(ansi.Truncate(help, width-lipgloss.Width(modeBadge), "…"))
+}
+
+func dropLastRune(s string) string {
+	_, size := utf8.DecodeLastRuneInString(s)
+	return s[:len(s)-size]
 }
 
 func trimRunes(s string, maxLen int) string {

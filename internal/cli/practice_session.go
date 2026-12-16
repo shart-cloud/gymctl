@@ -219,7 +219,7 @@ func launchPracticeExercise(cmd *cobra.Command, entry *scenario.CatalogEntry, pr
 		if err != nil {
 			return err
 		}
-		printExerciseIntro(cmd, ex)
+		printExerciseIntro(cmd, ex, ex.Spec.Description)
 		printWorkspaceFooter(cmd, ex, workDir)
 		return enterWorkspace(ctx, ex, workDir)
 	}

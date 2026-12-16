@@ -30,10 +30,7 @@ func runClaudeCLI(ctx context.Context, req RunRequest) (string, error) {
 	}
 
 	if req.GymctlBin != "" {
-		mcpArgs := []string{"mcp"}
-		if strings.TrimSpace(req.TasksDir) != "" {
-			mcpArgs = []string{"--tasks-dir", req.TasksDir, "mcp"}
-		}
+		mcpArgs := req.mcpArgs()
 		mcpCfg := map[string]any{
 			"mcpServers": map[string]any{
 				"gymctl": map[string]any{

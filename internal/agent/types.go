@@ -23,6 +23,8 @@ type RunRequest struct {
 	CustomCommand []string
 	GymctlBin     string
 	TasksDir      string
+	Teaching      bool
+	ProgressFile  string
 	SystemPrompt  string
 	UserPrompt    string
 	OnChunk       func(string)
@@ -150,4 +152,19 @@ func Run(ctx context.Context, req RunRequest) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("unsupported backend kind %q (%s)", backend.Kind, backend.ID)
+}
+
+func (r RunRequest) mcpArgs() []string {
+	var args []string
+	if strings.TrimSpace(r.TasksDir) != "" {
+		args = append(args, "--tasks-dir", r.TasksDir)
+	}
+	if r.ProgressFile != "" {
+		args = append(args, "--progress-file", r.ProgressFile)
+	}
+	args = append(args, "mcp")
+	if r.Teaching {
+		args = append(args, "--teach", "--learner")
+	}
+	return args
 }

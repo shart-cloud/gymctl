@@ -12,6 +12,7 @@ import (
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 	"gymctl/internal/telemetry"
+	"gymctl/internal/ui"
 )
 
 type hintOptions struct {
@@ -125,7 +126,10 @@ func newHintCmd() *cobra.Command {
 					continue
 				}
 				ColorInfo.Fprintf(cmd.OutOrStdout(), "%s Hint %d: ", IconHint, i+1)
-				fmt.Fprintln(cmd.OutOrStdout(), strings.TrimSpace(content))
+				if ui.MarkdownWidth(cmd.OutOrStdout(), 88) > 0 {
+					fmt.Fprintln(cmd.OutOrStdout())
+				}
+				ui.PrintMarkdown(cmd.OutOrStdout(), strings.TrimSpace(content))
 				fmt.Fprintln(cmd.OutOrStdout(), "")
 			}
 

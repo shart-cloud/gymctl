@@ -121,12 +121,17 @@ spec:
     format: kv
     fields:
       - key: target_region
+        skill: read-brief
+        focusCue: "Which file describes the reporting request?"
         prompt: "Target region listed in artifacts/brief.txt"
         type: string
         caseInsensitive: true
         expect:
           fromKey: ".target_region"
       - key: target_units
+        skill: row-filtering
+        buildsOn: target_region
+        focusCue: "Which two rows belong to the requested region?"
         prompt: "Total units sold (Q1 + Q2) in the target region"
         type: choice
         distractors:
@@ -134,17 +139,25 @@ spec:
         expect:
           fromKey: ".region_units[.target_region]"
       - key: total_revenue
+        skill: weighted-totals
+        buildsOn: target_units
+        focusCue: "What does a single row contribute to revenue before you sum the ledger?"
         prompt: "Combined revenue across all regions and quarters"
         type: int
         expect:
           fromKey: ".total_revenue"
       - key: avg_region_units
+        skill: averaging
+        buildsOn: target_units
+        focusCue: "Is your denominator the number of rows or the number of regions?"
         prompt: "Average total units per region across all 4 regions"
         type: number
         tolerance: 0.01
         expect:
           fromKey: ".avg_region_units"
       - key: featured_regions
+        skill: read-brief
+        focusCue: "Check the reporting brief and separate the names with commas."
         prompt: "Featured regions listed in artifacts/brief.txt (comma-separated)"
         type: set
         caseInsensitive: true

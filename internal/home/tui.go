@@ -7,6 +7,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"gymctl/internal/ui"
 )
 
 const (
@@ -76,6 +78,9 @@ func palette(dark bool) Theme {
 // Model is the interactive home dashboard. It only reads its snapshot; the
 // caller runs the chosen action after the program exits.
 type Model struct {
+	preview *ui.Entrance
+	palette *ui.Palette
+	page    int
 	snap    *Snapshot
 	actions []Action
 	theme   Theme
@@ -120,7 +125,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.clampOffset()
+	case ui.EntranceFrame:
+		if m.palette != nil {
+			return m, m.palette.Advance(msg)
+		}
+		return m, m.preview.Advance(msg)
 	case tea.KeyPressMsg:
+		if m.palette != nil {
+			id, closed := m.palette.Key(msg)
+			if closed {
+				m.palette = nil
+			}
+			if id == "" {
+				return m, nil
+			}
+			for i, a := range m.actions {
+				if a.ID == id {
+					return m.choose(i)
+				}
+			}
+			return m.handleKey(id)
+		}
 		return m.handleKey(msg.String())
 	}
 	return m, nil
@@ -160,6 +185,20 @@ func (m Model) handleKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c", "q", "esc":
 		return m, tea.Quit
+	case "f2", "/":
+		return m.openPalette()
+	case "left", "right":
+		if m.wide(m.size()) {
+			n := len(m.pages())
+			step := 1
+			if key == "left" {
+				step = -1
+			}
+			m.page = (m.page + n + step) % n
+			var cmd tea.Cmd
+			m.preview, cmd = ui.StartEntrance(m.theme.NoColor)
+			return m, cmd
+		}
 	case "?":
 		m.help = true
 	case "p", "d", "s":
@@ -193,7 +232,7 @@ func (m Model) choose(i int) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) View() tea.View {
-	v := tea.NewView(m.Render())
+	v := tea.NewView(m.overlay(m.Render()))
 	v.AltScreen = true
 	v.WindowTitle = "gymctl home"
 	return v
@@ -202,6 +241,8 @@ func (m Model) View() tea.View {
 func (m Model) helpView(w int) string {
 	t := m.theme
 	keys := [][2]string{
+		{"F2 /", "search commands"},
+		{"← →", "cycle previews on wide screens"},
 		{"↑ ↓  k j", "move between actions"},
 		{"enter", "leave home and run the highlighted command"},
 		{"1-" + strconv.Itoa(len(m.actions)), "run an action by number"},

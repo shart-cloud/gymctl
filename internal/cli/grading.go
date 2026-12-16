@@ -72,9 +72,10 @@ func activeExamQuestion(name string, s *internalexam.Session) (bool, error) {
 }
 
 type checkCompletion struct {
-	score   int
-	debrief *exerciseDebrief
-	exam    bool
+	focusNote string
+	score     int
+	debrief   *exerciseDebrief
+	exam      bool
 }
 
 // finishCheck is for explicit learner checks only. Exam attempts belong to
@@ -89,7 +90,7 @@ func finishCheck(ex *scenario.Exercise, r checks.Report, elapsedSec int64, sessi
 	}
 	if !r.AllPassed() {
 		recordExerciseTelemetry(ex, telemetry.EventCheckFail, r.FailedNames, "", 0, elapsedSec)
-		return checkCompletion{}, nil
+		return checkCompletion{focusNote: observeFocus(ex, r)}, nil
 	}
 	score, d, err := markCompleted(ex, r, elapsedSec)
 	if err != nil {

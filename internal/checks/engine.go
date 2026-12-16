@@ -9,9 +9,10 @@ import (
 )
 
 type Result struct {
-	Name    string
-	Passed  bool
-	Message string
+	SubmittedField string `json:"-" yaml:"-"`
+	Name           string
+	Passed         bool
+	Message        string
 }
 
 type MCQResult struct {

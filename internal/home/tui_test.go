@@ -244,3 +244,34 @@ func TestSkillDetail(t *testing.T) {
 		t.Fatal("skill view still open")
 	}
 }
+
+func TestPreviewAndPaletteKeepActionSelection(t *testing.T) {
+	s := sessionSnapshot()
+	s.Activity = &Activity{}
+	s.Plan = []PlanItem{{Title: "Build the service", Minutes: 10}}
+	s.Skills = []learning.Skill{{Name: "Deployment", Level: "learning"}}
+	m := NewModel(s, NewTheme(true))
+	m.width, m.height = 112, 30
+	m, _ = press(m, "down", "right")
+	if !strings.Contains(m.Render(), "SKILL MASTERY") || m.cursor != 1 {
+		t.Fatal(m.Render())
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	for _, r := range "plan" {
+		next, _ = next.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.detail != "p" || m.cursor != 1 || m.chosen != nil {
+		t.Fatal("preview ran an action or moved selection")
+	}
+	m, _ = press(m, "esc")
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for _, r := range "progress" {
+		next, _ = next.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if action, ok := next.(Model).Chosen(); !ok || action.ID != ActionProgress {
+		t.Fatal(action)
+	}
+}

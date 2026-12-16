@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"gymctl/internal/agent"
+	"gymctl/internal/focus"
+	"gymctl/internal/learner"
 	"gymctl/internal/progress"
 )
 
@@ -52,7 +58,7 @@ func summarizeAttempts(exercise string, log []progress.AttemptRecord, window int
 
 // loadCoachEvidence reads the learner file without creating or migrating it
 // and summarizes one exercise.
-func loadCoachEvidence(exercise string) (*agent.AttemptEvidence, error) {
+func loadCoachEvidence(ctx context.Context, exercise string) (*agent.AttemptEvidence, error) {
 	path, err := resolveProgressFile()
 	if err != nil {
 		return nil, err
@@ -61,5 +67,32 @@ func loadCoachEvidence(exercise string) (*agent.AttemptEvidence, error) {
 	if err != nil {
 		return nil, err
 	}
-	return summarizeAttempts(exercise, pf.AttemptLog, coachEvidenceWindow), nil
+	ev := summarizeAttempts(exercise, pf.AttemptLog, coachEvidenceWindow)
+	if sessions, err := learner.History(ctx, path, exercise); err == nil {
+		ev.Reflection = learner.Reflection(sessions)
+		var lines []string
+		for _, pattern := range learner.SummarizeTeaching(sessions) {
+			lines = append(lines, pattern.String())
+		}
+		ev.Teaching = strings.Join(lines, "\n")
+	}
+	if b, err := focus.Load(path); err == nil {
+		h := b.For(exercise)
+		now := practiceNow()
+		key := h.Next(slices.Sorted(maps.Keys(h.Fields)), now)
+		if h.Active != nil {
+			key = h.Active.Field
+		} else if key == "" && len(h.Timeline) > 0 {
+			key = h.Timeline[len(h.Timeline)-1].Field
+		}
+		if e := h.Fields[key]; e != nil {
+			ev.FocusField = key
+			ev.FocusStage = e.Stage
+			ev.FocusMisses = e.Misses
+			ev.FocusCorrections = e.Corrections
+			ev.FocusFirstTry = e.FirstTry
+			ev.FocusDue = e.Ready(now)
+		}
+	}
+	return ev, nil
 }
