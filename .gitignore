@@ -55,3 +55,4 @@ docker-compose.override.yml
 
 # Act (GitHub Actions locally)
 .actrc.local
+/internal/cli/tear/node_modules/

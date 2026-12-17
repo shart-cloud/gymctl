@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/gofrs/flock"
 	"sigs.k8s.io/yaml"
 )
 
@@ -199,12 +201,32 @@ func ListInstalled(gymDir string) ([]InstalledPack, error) {
 	return out, nil
 }
 
+// Lock a stable sibling file because SaveRegistry replaces the registry inode.
+// Keep the lock through clone updates and deletion so a remove cannot invalidate
+// a checkout while another process is registering it.
+func lockRegistry(ctx context.Context, gymDir string) (func(), error) {
+	if err := os.MkdirAll(gymDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create gym dir: %w", err)
+	}
+	lock := flock.New(filepath.Join(gymDir, RegistryFilename+".lock"))
+	if _, err := lock.TryLockContext(ctx, 10*time.Millisecond); err != nil {
+		return nil, fmt.Errorf("lock pack registry: %w", err)
+	}
+	return func() { _ = lock.Unlock() }, nil
+}
+
 // Add registers a local directory or clones a git repository as a skill pack.
 func Add(ctx context.Context, gymDir, source, nameOverride string) (*InstalledPack, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return nil, fmt.Errorf("pack source is required")
 	}
+
+	unlock, err := lockRegistry(ctx, gymDir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	expanded := expandHome(source)
 	var packPath, kind string
@@ -227,7 +249,15 @@ func Add(ctx context.Context, gymDir, source, nameOverride string) (*InstalledPa
 		}
 		dest := filepath.Join(packsRoot, cloneName)
 		if _, err := os.Stat(dest); err == nil {
-			cmd := exec.CommandContext(ctx, "git", "-C", dest, "pull", "--ff-only")
+			// Compare the configured URL before Git applies insteadOf rewrites.
+			origin, err := exec.CommandContext(ctx, "git", "-C", dest, "config", "--local", "--get", "remote.origin.url").Output()
+			if err != nil {
+				return nil, fmt.Errorf("read origin of existing pack clone %s: %w", dest, err)
+			}
+			if strings.TrimRight(strings.TrimSpace(string(origin)), "/") != strings.TrimRight(normalizeGitURL(source), "/") {
+				return nil, fmt.Errorf("existing pack clone %s has a different origin; use --name to choose another directory", dest)
+			}
+			cmd := exec.CommandContext(ctx, "git", "-C", dest, "pull", "--ff-only", "origin")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("update existing pack clone %s: %w (%s)", dest, err, strings.TrimSpace(string(out)))
 			}
@@ -301,7 +331,13 @@ func Add(ctx context.Context, gymDir, source, nameOverride string) (*InstalledPa
 
 // Remove unregisters a pack by name. For git-cloned packs under ~/.gym/packs,
 // it also removes the cloned directory when deleteFiles is true.
-func Remove(gymDir, name string, deleteFiles bool) error {
+func Remove(ctx context.Context, gymDir, name string, deleteFiles bool) error {
+	unlock, err := lockRegistry(ctx, gymDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	reg, err := LoadRegistry(gymDir)
 	if err != nil {
 		return err
