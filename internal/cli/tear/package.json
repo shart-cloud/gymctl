@@ -1,0 +1,1 @@
+{"private":true,"type":"module","devDependencies":{"@anomaly/tear":"^0.4.0"},"scripts":{"test:tear":"tear test --runs 20"}}

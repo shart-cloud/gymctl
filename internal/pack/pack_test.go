@@ -2,8 +2,11 @@ package pack
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,11 +98,75 @@ spec:
 		t.Fatalf("did not expect PCAP when no pcap exists")
 	}
 
-	if err := Remove(gymDir, "test-pack", false); err != nil {
+	if err := Remove(t.Context(), gymDir, "test-pack", false); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 	listed, _ = ListInstalled(gymDir)
 	if len(listed) != 0 {
 		t.Fatalf("expected 0 packs after remove, got %d", len(listed))
+	}
+}
+
+func TestAddRejectsDifferentOrigin(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	gymDir := t.TempDir()
+	dest := filepath.Join(gymDir, "packs", "labs")
+	for _, args := range [][]string{
+		{"init", "-q", dest},
+		{"-C", dest, "remote", "add", "origin", "https://packs.invalid/red/labs"},
+	} {
+		if out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	_, err := Add(t.Context(), gymDir, "https://packs.invalid/blue/labs", "")
+	if err == nil || !strings.Contains(err.Error(), "different origin") {
+		t.Fatalf("expected origin conflict before pull, got %v", err)
+	}
+}
+
+func TestConcurrentRegistryUpdates(t *testing.T) {
+	gymDir, root := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := Add(ctx, gymDir, root, "old"); err != nil {
+		t.Fatal(err)
+	}
+	const count = 8
+	start := make(chan struct{})
+	results := make(chan error, count+1)
+	for i := range count {
+		go func() {
+			<-start
+			_, err := Add(ctx, gymDir, root, fmt.Sprintf("new-%d", i))
+			results <- err
+		}()
+	}
+	go func() {
+		<-start
+		results <- Remove(ctx, gymDir, "old", false)
+	}()
+	close(start)
+	for range count + 1 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	reg, err := LoadRegistry(gymDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Packs) != count {
+		t.Fatalf("expected %d registrations, got %v", count, reg.Packs)
+	}
+	for i, binding := range reg.Packs {
+		if binding.Name != fmt.Sprintf("new-%d", i) {
+			t.Fatalf("unexpected registration at %d: %s", i, binding.Name)
+		}
 	}
 }

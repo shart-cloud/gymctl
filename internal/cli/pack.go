@@ -116,7 +116,7 @@ func newPackRemoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := pack.Remove(gymDir, args[0], deleteFiles); err != nil {
+			if err := pack.Remove(cmd.Context(), gymDir, args[0], deleteFiles); err != nil {
 				return err
 			}
 			if !isJSONOutput() {

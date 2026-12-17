@@ -277,3 +277,8 @@ help:
 	@echo "  compose-shell       - Get shell in running container"
 	@echo ""
 	@echo "  help          - Show this help message"
+
+# Opt-in CLI models. Requires npm, Bun and Git.
+.PHONY: test-tear
+test-tear: build
+	cd internal/cli/tear && npm ci && npm run test:tear
