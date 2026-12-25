@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,10 +22,18 @@ import (
 
 // RunAnswerChecks grades declarative spec.answers fields against an answer key
 // JSON file (when expect.fromKey is used) or literal expect.value entries.
+// Fields with a grader command need RunAnswerChecksIn, which knows the task.
 func RunAnswerChecks(exercise *scenario.Exercise, gymWorkDir, answerKeyPath string) ([]Result, bool) {
+	return RunAnswerChecksIn(context.Background(), exercise, Paths{Workspace: gymWorkDir, AnswerKey: answerKeyPath})
+}
+
+// RunAnswerChecksIn grades every spec.answers field: by comparison with the
+// answer key or a literal value, or by running the field's grader command.
+func RunAnswerChecksIn(ctx context.Context, exercise *scenario.Exercise, paths Paths) ([]Result, bool) {
 	if exercise == nil || exercise.Spec.Answers == nil || len(exercise.Spec.Answers.Fields) == 0 {
 		return nil, true
 	}
+	gymWorkDir, answerKeyPath := paths.Workspace, paths.AnswerKey
 
 	spec := exercise.Spec.Answers
 	ansFile := strings.TrimSpace(spec.File)
@@ -71,9 +80,10 @@ func RunAnswerChecks(exercise *scenario.Exercise, gymWorkDir, answerKeyPath stri
 
 	results := make([]Result, 0, len(spec.Fields))
 	allPassed := true
+	run := &graderRun{ctx: ctx, paths: paths}
 
 	for _, field := range spec.Fields {
-		res := evaluateAnswerField(field, gymWorkDir, ansFile, parsedAnswers, parseErr, keyData, keyErr)
+		res := evaluateAnswerField(field, gymWorkDir, ansFile, parsedAnswers, parseErr, keyData, keyErr, run)
 		results = append(results, res)
 		if !res.Passed {
 			allPassed = false
@@ -82,9 +92,10 @@ func RunAnswerChecks(exercise *scenario.Exercise, gymWorkDir, answerKeyPath stri
 	return results, allPassed
 }
 
-// CheckTypedAnswer grades a single typed repetition without reading the primary workspace.
+// CheckTypedAnswer grades a single typed repetition without reading the
+// primary workspace. A field with a grader command needs GradeTypedAnswer.
 func CheckTypedAnswer(field scenario.AnswerField, value string, key any) bool {
-	return evaluateAnswerField(field, "", "answer.txt", map[string]string{field.Key: value}, nil, key, nil).Passed
+	return evaluateAnswerField(field, "", "answer.txt", map[string]string{field.Key: value}, nil, key, nil, nil).Passed
 }
 
 func evaluateAnswerField(
@@ -94,6 +105,7 @@ func evaluateAnswerField(
 	answerFileErr error,
 	keyData interface{},
 	keyErr error,
+	run *graderRun,
 ) Result {
 	name := field.Key
 	if strings.TrimSpace(field.Prompt) != "" {
@@ -101,15 +113,18 @@ func evaluateAnswerField(
 	}
 	res := Result{Name: name}
 
-	if field.Expect == nil {
-		res.Message = "missing expect definition"
+	if field.Expect == nil && field.Grader == nil {
+		res.Message = "missing expect or grader definition"
 		return res
 	}
 
-	expected, err := resolveExpectedValue(field.Expect, keyData, keyErr)
-	if err != nil {
-		res.Message = err.Error()
-		return res
+	var expected interface{}
+	if field.Grader == nil {
+		var err error
+		if expected, err = resolveExpectedValue(field.Expect, keyData, keyErr); err != nil {
+			res.Message = err.Error()
+			return res
+		}
 	}
 
 	fieldType := field.FieldType()
@@ -162,6 +177,13 @@ func evaluateAnswerField(
 	res.SubmittedField = field.Key
 	got := strings.TrimSpace(rawGot)
 
+	if field.Grader != nil {
+		if run == nil {
+			return ungraded(res, field.Key, "no grader is available here", "")
+		}
+		return run.gradeWithCommand(field, got, res)
+	}
+
 	switch fieldType {
 	case "string":
 		want := strings.TrimSpace(stringifyValue(expected))
@@ -174,8 +196,7 @@ func evaluateAnswerField(
 				res.Passed = true
 				return res
 			}
-			res.Message = fmt.Sprintf("incorrect value for %s", field.Key)
-			return res
+			return wrongValue(res, field.Key, quotedValueHint(got, want))
 		}
 		if field.CaseInsensitive {
 			if strings.EqualFold(got, want) {
@@ -186,21 +207,52 @@ func evaluateAnswerField(
 			res.Passed = true
 			return res
 		}
-		res.Message = fmt.Sprintf("incorrect value for %s", field.Key)
-		return res
+		return wrongValue(res, field.Key, stringShapeHint(field, got, want))
 
-	case "int":
-		gotInt, err := strconv.ParseInt(got, 10, 64)
+	case scenario.TypeUTCTimestamp:
+		want, err := scenario.ParseUTCTime(stringifyValue(expected))
 		if err != nil {
-			res.Message = fmt.Sprintf("expected integer for %s, got %q", field.Key, got)
+			res.Message = fmt.Sprintf("invalid expected UTC time for %s", field.Key)
 			return res
 		}
-		wantFloat, err := numericValue(expected)
+		gotTime, err := scenario.ParseUTCTime(got)
+		if err != nil {
+			return wrongShape(res, "%s: %q is not a UTC time; write it as %s", field.Key, got, scenario.UTCTimestampForms)
+		}
+		ok, problem := want.Matches(gotTime)
+		if ok {
+			res.Passed = true
+			return res
+		}
+		return wrongValue(res, field.Key, problem)
+
+	case scenario.TypeHostname:
+		want, err := scenario.NormalizeHostname(stringifyValue(expected))
+		if err != nil {
+			res.Message = fmt.Sprintf("invalid expected host name for %s", field.Key)
+			return res
+		}
+		gotName, err := scenario.NormalizeHostname(got)
+		if err != nil {
+			return wrongShape(res, "%s: %q is not a host name; %s", field.Key, got, err)
+		}
+		if gotName == want {
+			res.Passed = true
+			return res
+		}
+		return wrongValue(res, field.Key, "")
+
+	case "int":
+		gotInt, err := scenario.ParseAnswerInt(got)
+		if err != nil {
+			return wrongShape(res, "%s: %q is not an integer; give a whole number in decimal, or in hex with a 0x prefix", field.Key, got)
+		}
+		wantInt, err := expectedInt(expected)
 		if err != nil {
 			res.Message = fmt.Sprintf("invalid expected int for %s", field.Key)
 			return res
 		}
-		if gotInt == int64(math.Round(wantFloat)) {
+		if gotInt == wantInt {
 			res.Passed = true
 			return res
 		}
@@ -210,8 +262,7 @@ func evaluateAnswerField(
 	case "number":
 		gotNum, err := strconv.ParseFloat(got, 64)
 		if err != nil {
-			res.Message = fmt.Sprintf("expected number for %s, got %q", field.Key, got)
-			return res
+			return wrongShape(res, "%s: %q is not a number; give digits with an optional decimal point, without units", field.Key, got)
 		}
 		wantNum, err := numericValue(expected)
 		if err != nil {
@@ -248,8 +299,7 @@ func evaluateAnswerField(
 		}
 		picked, ok := field.MatchChoice(got)
 		if !ok {
-			res.Message = fmt.Sprintf("%q is not one of the choices for %s (%s)", got, field.Key, strings.Join(field.ChoiceKeys(), ", "))
-			return res
+			return wrongShape(res, "%q is not one of the choices for %s; accepted values: %s", got, field.Key, strings.Join(field.AcceptedChoiceInputs(), ", "))
 		}
 		if scenario.ChoiceMatchesExpected(picked, stringifyValue(expected)) {
 			res.Passed = true
@@ -280,6 +330,66 @@ func evaluateAnswerField(
 		res.Message = fmt.Sprintf("unsupported answer field type: %s", field.Type)
 		return res
 	}
+}
+
+// wrongValue fails res for a wrong answer. hint, when not empty, says what is
+// wrong with how the value is written; it never describes the expected value.
+func wrongValue(res Result, key, hint string) Result {
+	res.Message = fmt.Sprintf("incorrect value for %s", key)
+	if hint != "" {
+		res.Message += ": " + hint
+		res.Shape = true
+	}
+	return res
+}
+
+// wrongShape fails res for a value that cannot be read as the field's type.
+func wrongShape(res Result, format string, args ...any) Result {
+	res.Message = fmt.Sprintf(format, args...)
+	res.Shape = true
+	return res
+}
+
+// quotedValueHint notices an answer typed with quotation marks around it
+// where the expected value has none.
+func quotedValueHint(got, want string) string {
+	if len(got) < 2 {
+		return ""
+	}
+	first, last := got[0], got[len(got)-1]
+	if first != last || !strings.ContainsRune("\"'`", rune(first)) || strings.HasPrefix(want, got[:1]) {
+		return ""
+	}
+	return "leave out the quotation marks around the value"
+}
+
+// stringShapeHint explains a text answer that is wrong only in how it is
+// written: quoted, a time in another spelling, another letter case, or with a
+// trailing dot. The comparison itself stays exact; the hint only tells the
+// learner that the format is what to fix.
+func stringShapeHint(field scenario.AnswerField, got, want string) string {
+	if hint := quotedValueHint(got, want); hint != "" {
+		return hint
+	}
+	if wantTime, err := scenario.ParseUTCTime(want); err == nil && wantTime.HasDate && strings.ContainsAny(want, "-:") {
+		gotTime, err := scenario.ParseUTCTime(got)
+		if err != nil {
+			return "this field takes a date and time; write it in the format the question gives"
+		}
+		if ok, problem := wantTime.Matches(gotTime); ok {
+			return "the time is right but it is compared as text; write it exactly in the format the question gives"
+		} else if problem != "" {
+			return problem
+		}
+		return ""
+	}
+	if !field.CaseInsensitive && strings.EqualFold(got, want) {
+		return "upper and lower case matter for this field"
+	}
+	if strings.TrimSuffix(got, ".") == want && got != want {
+		return "leave out the trailing dot"
+	}
+	return ""
 }
 
 func resolveExpectedValue(expect *scenario.AnswerExpect, keyData interface{}, keyErr error) (interface{}, error) {
@@ -364,6 +474,21 @@ func stringifyValue(v interface{}) string {
 	default:
 		return fmt.Sprintf("%v", val)
 	}
+}
+
+// expectedInt reads an int field's expected value. An answer key may hold it
+// as a number or as a decimal or 0x hex string.
+func expectedInt(v interface{}) (int64, error) {
+	if s, ok := v.(string); ok {
+		if n, err := scenario.ParseAnswerInt(s); err == nil {
+			return n, nil
+		}
+	}
+	f, err := numericValue(v)
+	if err != nil {
+		return 0, err
+	}
+	return int64(math.Round(f)), nil
 }
 
 func numericValue(v interface{}) (float64, error) {

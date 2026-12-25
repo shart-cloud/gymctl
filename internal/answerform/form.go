@@ -118,7 +118,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if c, ok := field.MatchChoice(msg.Text); ok && msg.Text != "" {
 			m.values[field.Key] = c.Key
 		} else if msg.Text != "" {
-			m.message = "pick " + strings.Join(field.ChoiceKeys(), ", ") + " or use ↑/↓"
+			m.message = "pick " + strings.Join(field.AcceptedChoiceInputs(), ", ") + " or use ↑/↓"
 		}
 		return m, nil
 	}
@@ -178,7 +178,7 @@ func (m Model) View() tea.View {
 		if f.IsMultipleChoice() {
 			for _, c := range f.Choices {
 				box := "( )"
-				text := c.Key + "  " + c.Text
+				text := c.Line()
 				if m.values[f.Key] == c.Key {
 					box = "(•)"
 					text = selectedStyle.Render(text)
@@ -195,6 +195,9 @@ func (m Model) View() tea.View {
 				value = dimStyle.Render("—")
 			}
 			b.WriteString("    " + value + cursor + "\n")
+			if hint := f.InputHint(); hint != "" && focused {
+				b.WriteString("    " + dimStyle.Render(hint) + "\n")
+			}
 		}
 		b.WriteString("\n")
 	}

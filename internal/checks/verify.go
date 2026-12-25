@@ -179,9 +179,30 @@ func verifyQuiz(dir string, questions []scenario.MCQCheck) []string {
 	return issues
 }
 
+// VerifyFieldGrader checks a field's grader command against the task on disk:
+// its program and every pack or task file it names must exist. packDir may be
+// empty. A field without a grader passes.
+func VerifyFieldGrader(f scenario.AnswerField, taskDir, packDir string) error {
+	if f.Grader == nil {
+		return nil
+	}
+	return verifyGrader(f.Grader, taskDir, packDir)
+}
+
 // VerifyAnswerField exercises the same evaluator as grading. Only report field
 // errors, since the evaluator's messages can contain private answer values.
 func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) error {
+	if f.Grader != nil {
+		// A grader decides at run time; only its definition can be checked.
+		// VerifyFieldGrader also checks the files it names.
+		if f.Expect != nil {
+			return fmt.Errorf("use either expect or grader, not both")
+		}
+		if f.FieldType() != "string" {
+			return fmt.Errorf("grader only applies to text fields")
+		}
+		return f.Grader.Validate()
+	}
 	if f.Expect == nil {
 		return fmt.Errorf("missing expectation")
 	}
@@ -204,6 +225,13 @@ func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) e
 		}
 		return nil
 	case "int", "number":
+		if s, ok := expected.(string); ok && f.FieldType() == "int" {
+			// A key may hold an int as a 0x hex string.
+			if n, err := scenario.ParseAnswerInt(s); err == nil {
+				input = strconv.FormatInt(n, 10)
+				break
+			}
+		}
 		n, err := numericValue(expected)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return fmt.Errorf("expected a finite number")
@@ -212,6 +240,14 @@ func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) e
 			return fmt.Errorf("expected an integer")
 		}
 		input = strconv.FormatFloat(n, 'f', -1, 64)
+	case scenario.TypeUTCTimestamp:
+		if _, err := scenario.ParseUTCTime(input); err != nil {
+			return fmt.Errorf("expected a UTC time such as 2025-11-02T02:30:14Z")
+		}
+	case scenario.TypeHostname:
+		if _, err := scenario.NormalizeHostname(input); err != nil {
+			return fmt.Errorf("expected a bare host name")
+		}
 	case "set":
 		sep := f.Separator
 		if sep == "" {
@@ -236,7 +272,7 @@ func VerifyAnswerField(f scenario.AnswerField, key any, commandGenerated bool) e
 		}
 	}
 	accepts := func(s string) bool {
-		return evaluateAnswerField(f, "", "answer.txt", map[string]string{f.Key: s}, nil, key, nil).Passed
+		return evaluateAnswerField(f, "", "answer.txt", map[string]string{f.Key: s}, nil, key, nil, nil).Passed
 	}
 	if accepts("") {
 		return fmt.Errorf("blank answer passes")

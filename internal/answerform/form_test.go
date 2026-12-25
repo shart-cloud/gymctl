@@ -1,6 +1,7 @@
 package answerform
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -88,5 +89,45 @@ func TestFormEscapeCancels(t *testing.T) {
 	m = press(m, esc)
 	if m.Submitted() {
 		t.Fatal("esc must cancel, not submit")
+	}
+}
+
+func TestFormListsEveryAcceptedChoiceValue(t *testing.T) {
+	fields := []scenario.AnswerField{{Key: "scan_type", Type: "choice", Choices: []scenario.AnswerChoice{
+		{Key: "A", Text: "TCP connect scan", Value: "connect"}, {Key: "B", Text: "SYN scan", Value: "syn"},
+	}}}
+	m := New("t", fields, nil)
+	view := m.View().Content
+	for _, want := range []string{"A  TCP connect scan  (or connect)", "B  SYN scan  (or syn)"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("form does not show %q:\n%s", want, view)
+		}
+	}
+	m = press(m, typed("z")...)
+	if !strings.Contains(m.message, "A (connect / TCP connect scan)") || !strings.Contains(m.message, "B (syn / SYN scan)") {
+		t.Fatalf("message = %q", m.message)
+	}
+}
+
+func TestFormShowsAcceptedFormsForTypedFields(t *testing.T) {
+	fields := []scenario.AnswerField{
+		{Key: "first_contact_utc", Type: scenario.TypeUTCTimestamp},
+		{Key: "c2_domain", Type: scenario.TypeHostname},
+		{Key: "note", Type: "text"},
+	}
+	m := New("t", fields, nil)
+	view := m.View().Content
+	if !strings.Contains(view, "YYYY-MM-DDTHH:MM:SSZ") || strings.Contains(view, "trailing dot") {
+		t.Fatalf("the focused field's hint, and only that one, should show:\n%s", view)
+	}
+	m = press(m, typed("2025-11-02 02:30:14")...)
+	m = press(m, enter)
+	if view = m.View().Content; !strings.Contains(view, "trailing dot") {
+		t.Fatalf("the host name hint should show once that field is focused:\n%s", view)
+	}
+	m = press(m, typed("Evil.Example.")...)
+	m = press(m, enter, enter)
+	if got := m.Values(); !m.Submitted() || got["first_contact_utc"] != "2025-11-02 02:30:14" || got["c2_domain"] != "Evil.Example." {
+		t.Fatalf("values = %+v submitted = %v", got, m.Submitted())
 	}
 }

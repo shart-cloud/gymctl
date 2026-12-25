@@ -286,7 +286,7 @@
                   "prompt": {"type": "string"},
                   "type": {
                     "type": "string",
-                    "enum": ["string", "text", "int", "number", "set", "choice", "file_sha256"]
+                    "enum": ["string", "text", "int", "number", "set", "choice", "file_sha256", "utc_timestamp", "hostname"]
                   },
                   "choices": {
                     "type": "array",
@@ -322,6 +322,19 @@
                       "value": {}
                     },
                     "additionalProperties": true
+                  },
+                  "grader": {
+                    "type": "object",
+                    "required": ["command"],
+                    "properties": {
+                      "command": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"}
+                      },
+                      "timeout": {"type": "string"}
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": true

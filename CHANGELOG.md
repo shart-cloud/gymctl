@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
+  every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
+  `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch
+  seconds, or a time of day when the expected value is one) and compares to
+  the precision of the expected value. A host name ignores letter case and
+  one trailing dot. `text` fields compare exactly as before.
+
+### Changed
+
+- Wrong-format answers say what is wrong with the format (not an integer,
+  not a UTC time, quoted, wrong letter case) without giving the expected
+  value. The integer message no longer cites example values.
+
 ### Fixed
 
 - Grader commands, script checks, generators, setup scripts and demos run in
@@ -11,6 +26,7 @@
 - Progress, focus history and tutor state are updated under a lock file
   beside each file and written atomically, so the CLI, the cockpit and the
   MCP server no longer overwrite each other's updates.
+- Integer answers accept `0x` hex values.
 ## 2.1.0 (2026-12-16)
 
 ### Added

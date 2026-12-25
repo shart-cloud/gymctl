@@ -296,6 +296,24 @@ type AnswerField struct {
 	// generated answer key instead of a fixed Choices list.
 	Distractors *AnswerDistractors `yaml:"distractors,omitempty"`
 	Expect      *AnswerExpect      `yaml:"expect,omitempty"`
+	// Grader grades a text answer by running a command instead of comparing
+	// it with Expect. A field has one or the other.
+	Grader *AnswerGrader `yaml:"grader,omitempty" json:"grader,omitempty"`
+}
+
+// AnswerGrader runs a command to grade one answer, for answers that are
+// correct by what they do (a filter, a rule) rather than by their text.
+//
+// Command is an argument list, run without a shell from the task directory.
+// ${PACK_DIR}, ${TASK_DIR}, ${GYM_WORKDIR} and ${GYM_ARTIFACTS} are expanded
+// in it; the learner's value never is. The command reads the value from
+// $GYM_ANSWER_VALUE. Exit status 0 passes, 1 fails, and anything else means
+// the answer could not be graded. The first line of standard output is shown
+// to the learner as the reason.
+type AnswerGrader struct {
+	Command []string `yaml:"command" json:"command"`
+	// Timeout is a Go duration, 30s when unset and at most 5m.
+	Timeout string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 }
 
 // AnswerDistractors makes the wrong options of a generated multiple-choice

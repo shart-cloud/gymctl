@@ -94,3 +94,28 @@ undecryptable_sni=cdn.example.com
 		t.Fatalf("expected portal_password, beacon_interval, and open_tcp_ports to fail: %+v", results)
 	}
 }
+
+func TestIntAnswerAcceptsHex(t *testing.T) {
+	field := scenario.AnswerField{Key: "ip_id", Type: "int", Expect: &scenario.AnswerExpect{FromKey: ".ip_id"}}
+	tests := []struct {
+		name  string
+		key   any
+		value string
+		want  bool
+	}{
+		{name: "hex against numeric key", key: float64(53972), value: "0xd2d4", want: true},
+		{name: "upper hex", key: float64(53972), value: "0XD2D4", want: true},
+		{name: "decimal still passes", key: float64(53972), value: "53972", want: true},
+		{name: "hex string key, decimal answer", key: "0xd2d4", value: "53972", want: true},
+		{name: "wrong hex", key: float64(53972), value: "0xd2d5", want: false},
+		{name: "unprefixed hex is not a number", key: float64(53972), value: "d2d4", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := map[string]any{"ip_id": tt.key}
+			if got := CheckTypedAnswer(field, tt.value, key); got != tt.want {
+				t.Fatalf("CheckTypedAnswer(%q) = %t, want %t", tt.value, got, tt.want)
+			}
+		})
+	}
+}
