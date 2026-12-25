@@ -53,10 +53,13 @@ type DomainMetrics struct {
 
 // Recommendation is a single unlocked exercise ranked by adaptive learning ROI.
 type Recommendation struct {
-	Entry                 scenario.CatalogEntry
-	Domain                string
-	EstimatedMinutes      int
-	Readiness             string
+	Entry            scenario.CatalogEntry
+	Domain           string
+	EstimatedMinutes int
+	Readiness        string
+	// AwaitingRepeat marks a "learning" exercise with one on-pace cold pass
+	// whose confirming repeat is not due yet. See progress.AwaitingRepeat.
+	AwaitingRepeat        bool
 	Retrievability        float64
 	Priority              float64
 	InProgress            bool
@@ -65,6 +68,12 @@ type Recommendation struct {
 	FoundationFor         []string
 	Reasons               []string
 	Reason                string
+}
+
+// Actionable reports whether working on the exercise now would advance
+// readiness: it is neither exam-ready nor waiting for a scheduled repeat.
+func (r Recommendation) Actionable() bool {
+	return r.Readiness != progress.ReadinessExamReady && !r.AwaitingRepeat
 }
 
 // LockedExercise records an exercise excluded from recommendations because one

@@ -255,8 +255,8 @@ func TestSQLiteAppendAttemptParityAndReopen(t *testing.T) {
 		t.Fatalf("ListAttempts mismatch:\ngot:  %+v\nwant: %+v", attempts, memFile.AttemptLog)
 	}
 
-	if got := ReadinessAt(st, t1.Add(time.Hour), 900); got != ReadinessExamReady {
-		t.Fatalf("expected exam-ready after reopen, got %q", got)
+	if got := ReadinessAt(st, t1.Add(time.Hour), 900); got != ReadinessLearning || !AwaitingRepeat(st, t1.Add(time.Hour), 900) {
+		t.Fatalf("expected one cold solve to await its repeat after reopen, got %q", got)
 	}
 	if got := ReadinessAt(st, t1.Add(14*24*time.Hour), 900); got != ReadinessRusty {
 		t.Fatalf("expected rusty after decay window, got %q", got)
@@ -675,8 +675,9 @@ exercises:
 		t.Fatalf("Load after legacy v1 import: %v", err)
 	}
 	legacySt := afterLegacy.Exercises["legacy-k8s-task"]
-	if got := ReadinessAt(legacySt, time.Date(2025, 5, 2, 10, 0, 0, 0, time.UTC), 900); got != ReadinessExamReady {
-		t.Fatalf("expected legacy v1 cold completion to be exam-ready next day, got %q", got)
+	nextDay := time.Date(2025, 5, 2, 10, 0, 0, 0, time.UTC)
+	if got := ReadinessAt(legacySt, nextDay, 900); got != ReadinessLearning || !AwaitingRepeat(legacySt, nextDay, 900) {
+		t.Fatalf("expected legacy v1 cold completion to await a repeat next day, got %q", got)
 	}
 	if got := ReadinessAt(legacySt, time.Date(2025, 6, 1, 10, 0, 0, 0, time.UTC), 900); got != ReadinessRusty {
 		t.Fatalf("expected legacy v1 completion to decay to rusty after 31 days, got %q", got)

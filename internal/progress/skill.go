@@ -15,6 +15,13 @@ const (
 	ReadinessExamReady = "exam-ready"
 )
 
+// ExamReadyColdPasses is how many unassisted first-try passes (no hints, no
+// coaching, no failed check before the pass), each from its own fresh
+// attempt, an exercise needs before it can be exam-ready. A single solve, however quick, leaves it at "learning": the
+// repeat is what shows the result was not luck or a remembered answer. The
+// first cold pass schedules that repeat through NextReviewAt.
+const ExamReadyColdPasses = 2
+
 // RecordAttempt appends an attempt to AttemptLog and updates the exercise's
 // FSRS-style retention stability, median cold solve time, and readiness state.
 func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
@@ -170,6 +177,11 @@ func Retrievability(st ExerciseStatus, now time.Time) float64 {
 
 // ReadinessAt classifies an exercise's live readiness at `now`, accounting for
 // memory decay, cold-solve history, and exam pace vs targetSeconds.
+//
+// exam-ready needs all of: at least ExamReadyColdPasses cold passes, a median
+// cold solve time within 115% of the pace target, and a review that is not
+// overdue. An overdue exercise with any cold pass is rusty; everything else
+// with history is learning.
 func ReadinessAt(st ExerciseStatus, now time.Time, targetSeconds int64) string {
 	hasHistory := st.Attempts > 0 || strings.EqualFold(st.Status, "completed") || st.Status == "in_progress" || st.Status == "started"
 	if !hasHistory {
@@ -199,10 +211,12 @@ func ReadinessAt(st ExerciseStatus, now time.Time, targetSeconds int64) string {
 		if overdue {
 			return ReadinessRusty
 		}
-		paceBudget := targetSeconds
-		if coldPasses >= 2 {
-			paceBudget = int64(float64(targetSeconds) * 1.15)
+		if coldPasses < ExamReadyColdPasses {
+			// One unassisted solve shows the exercise can be done once, not
+			// that it will be done again under exam conditions.
+			return ReadinessLearning
 		}
+		paceBudget := int64(float64(targetSeconds) * 1.15)
 		if st.MedianColdSeconds == 0 || st.MedianColdSeconds <= paceBudget {
 			return ReadinessExamReady
 		}
@@ -213,4 +227,27 @@ func ReadinessAt(st ExerciseStatus, now time.Time, targetSeconds int64) string {
 		return ReadinessRusty
 	}
 	return ReadinessLearning
+}
+
+// AwaitingRepeat reports whether an exercise has an on-pace cold pass that is
+// still short of ExamReadyColdPasses and whose repeat is not yet due. It is
+// "learning", but there is nothing to do until NextReviewAt: repeating a solve
+// minutes later mostly tests short-term memory. Once the review is due the
+// exercise turns rusty and is recommended again; a cold pass then (or on any
+// earlier fresh attempt the learner chooses to make) completes the evidence.
+func AwaitingRepeat(st ExerciseStatus, now time.Time, targetSeconds int64) bool {
+	if targetSeconds <= 0 {
+		targetSeconds = 15 * 60
+	}
+	coldPasses := st.ColdPasses
+	if coldPasses == 0 && st.Attempts == 0 && strings.EqualFold(st.Status, "completed") && st.HintsUsed == 0 {
+		coldPasses = 1 // legacy v1 completion without an attempt log
+	}
+	if coldPasses == 0 || coldPasses >= ExamReadyColdPasses {
+		return false
+	}
+	if st.MedianColdSeconds > targetSeconds {
+		return false
+	}
+	return ReadinessAt(st, now, targetSeconds) == ReadinessLearning
 }

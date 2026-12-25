@@ -72,7 +72,9 @@ for per-skill counts and the next unlocked exercise. Each skill uses its
 
 An exercise counts as current when its latest recorded attempt passed
 without hints or coaching, took a known positive time within the estimate,
-and still meets the readiness rules for pace and retention. Attempts from
+and still meets the readiness rules for pace and retention. One such pass
+is enough here, because a skill needs two distinct exercises; the exercise
+itself is [exam-ready](EXAM.md#exercise-readiness) only after a repeat. Attempts from
 submitted exams also count. Repeating an exercise can refresh evidence but
 never increases the number of distinct exercises. The mastery report
 doesn't unlock prerequisites or change your exam score.

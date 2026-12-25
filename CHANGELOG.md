@@ -112,6 +112,9 @@
   MCQ and short-answer questions. Send the reply to `gym_question_answer`.
 - Short answers ignore case and spacing, so `ip.flags.rb==1` matches
   `ip.flags.rb == 1`. An MCQ also accepts the text of a choice.
+- An exercise is exam-ready after two unassisted on-pace passes, not one.
+  After the first it waits for a scheduled repeat. An objective is mastered
+  when at least two-thirds of its tasks are exam-ready.
 
 ### Fixed
 

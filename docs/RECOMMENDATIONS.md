@@ -31,14 +31,18 @@ In all-tracks mode, cross-track domain weakness is disabled so completing an exe
 
 ## Ranking Signals and Tiers
 
-Unlocked exercises are scored into four base tiers derived from `progress.ReadinessAt` and `progress.Retrievability`:
+Unlocked exercises are scored into five base tiers derived from `progress.ReadinessAt` and `progress.Retrievability`:
 
 | Tier | Readiness State | Base Score | Primary Signal |
 |---|---:|---:|---|
 | 1 | `rusty` | `400` | Overdue FSRS review; scaled by `1 - retrievability` (`+0..100`) and rusty-prerequisite foundation bonus (`+10` per dependent, cap `+20`) |
 | 2 | `learning` | `300` | Skill gap diagnosed from learner history: in-progress (`+15`, or `+25` if last attempt failed), unresolved failure (`+15`), assisted pass with hints/coach (`+5`), or slow cold solve (`+0`) |
 | 3 | `unseen` | `200` | New material; scaled by exam domain weakness (`+0..60`) and domain weight tie-bias (`+0..10`) |
-| 4 | `exam-ready` | `100` | Maintenance review; scaled by `1 - retrievability` (`+0..80`) |
+| 4 | `learning`, awaiting repeat | `150` | One unassisted on-pace pass whose confirming repeat isn't due yet; scaled by `1 - retrievability` (`+0..40`). Not actionable until the review date, when it turns `rusty` |
+| 5 | `exam-ready` | `100` | Maintenance review; scaled by `1 - retrievability` (`+0..80`) |
+
+`exam-ready` needs two unassisted on-pace passes. See
+[exercise readiness](EXAM.md#exercise-readiness).
 
 ### Additional Modifiers
 
@@ -82,8 +86,8 @@ Every `Recommendation` exposes both structured `Reasons []string` and a joined `
 `learning.RecommendNext(input)` evaluates the same ranked list and chooses one action:
 
 1. **`resume`** — highest-priority `in_progress` / `started` exercise (`Run: gymctl check <name>`).
-2. **`start`** — top unlocked recommendation with readiness `rusty`, `learning`, or `unseen` (`Run: gymctl start <name>`). Matches `readiness` and `practice` drill #1 whenever nothing is in progress.
-3. **`all_complete`** — every in-scope exercise is completed and `exam-ready` with none locked; prints completion confirmation plus an optional lowest-retention maintenance review command.
+2. **`start`** — top unlocked recommendation with readiness `rusty`, `learning`, or `unseen`, skipping any that is awaiting its scheduled repeat (`Run: gymctl start <name>`). Matches `readiness` and `practice` drill #1 whenever nothing is in progress.
+3. **`all_complete`** — every in-scope exercise is `exam-ready` or awaiting its scheduled repeat, with none locked; prints completion confirmation plus an optional lowest-retention maintenance review command.
 4. **`all_locked`** — no actionable unlocked exercises remain and one or more exercises are waiting on prerequisites; lists each locked exercise with `[needs: ...]`.
 5. **`empty`** — no non-scaffold exercises match the requested target.
 

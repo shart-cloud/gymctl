@@ -88,8 +88,8 @@ func TestEvaluateReadinessMetricsParity(t *testing.T) {
 		Exercises: map[string]progress.ExerciseStatus{
 			"net-ready": {
 				Status:            "completed",
-				Attempts:          1,
-				ColdPasses:        1,
+				Attempts:          2,
+				ColdPasses:        2,
 				MedianColdSeconds: 400,
 				LastAttemptAt:     now.Add(-24 * time.Hour).Format(time.RFC3339),
 				StabilityDays:     10,
@@ -183,8 +183,8 @@ func TestEvaluateSkillMemoryTierOrderingAndExplanations(t *testing.T) {
 		Exercises: map[string]progress.ExerciseStatus{
 			"ex-ready": {
 				Status:            "completed",
-				Attempts:          1,
-				ColdPasses:        1,
+				Attempts:          2,
+				ColdPasses:        2,
 				MedianColdSeconds: 450,
 				LastAttemptAt:     now.Add(-12 * time.Hour).Format(time.RFC3339),
 				StabilityDays:     10,
@@ -742,5 +742,55 @@ func assertContains(t *testing.T, haystack, needle string) {
 	t.Helper()
 	if !strings.Contains(haystack, needle) {
 		t.Fatalf("expected %q to contain %q", haystack, needle)
+	}
+}
+
+func TestSingleColdSolveWaitsForItsRepeat(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	entries := []scenario.CatalogEntry{
+		makeEntry("01-solved-once", "k8s-admin", 1, 1, "10m"),
+		makeEntry("02-unseen", "k8s-admin", 1, 2, "10m"),
+	}
+	pf := &progress.File{Version: progress.CurrentVersion, Exercises: map[string]progress.ExerciseStatus{}}
+	progress.RecordAttempt(pf, progress.AttemptRecord{
+		Exercise: "01-solved-once", CompletedAt: now.Add(-time.Hour).Format(time.RFC3339), DurationSeconds: 9, Passed: true,
+	}, 600)
+	st := pf.Exercises["01-solved-once"]
+	st.Status = "completed"
+	pf.Exercises["01-solved-once"] = st
+
+	scope, _ := ResolveScope("k8s-admin", entries, nil, false)
+	in := Input{Entries: entries, Progress: pf, Scope: scope, Now: now}
+	eval := Evaluate(in)
+	if eval.Ready != 0 || eval.Learning != 1 || eval.Unseen != 1 {
+		t.Fatalf("counts = ready %d, learning %d, unseen %d; one quick solve must not be exam-ready", eval.Ready, eval.Learning, eval.Unseen)
+	}
+	// 65 for the solve awaiting its repeat, 0 for the unseen exercise.
+	if eval.OverallReadinessPct != 33 {
+		t.Fatalf("OverallReadinessPct = %d, want 33", eval.OverallReadinessPct)
+	}
+	dec := eval.Next(pf)
+	if dec.Action != NextActionStart || dec.Recommendation.Entry.Exercise.Metadata.Name != "02-unseen" {
+		t.Fatalf("next = %+v, want the unseen exercise rather than an immediate redo", dec)
+	}
+	solved := eval.Recommendations[len(eval.Recommendations)-1]
+	if !solved.AwaitingRepeat || solved.Actionable() {
+		t.Fatalf("solved-once recommendation = %+v, want awaiting its repeat", solved)
+	}
+	assertContains(t, solved.Reason, "solved once · repeat due 2026-12-19 to confirm exam-ready")
+
+	// Once the repeat is due the exercise is rusty and comes first.
+	in.Now = now.Add(6 * 24 * time.Hour)
+	later := Evaluate(in)
+	if top := later.Recommendations[0]; top.Entry.Exercise.Metadata.Name != "01-solved-once" || top.Readiness != progress.ReadinessRusty || !top.Actionable() {
+		t.Fatalf("after the review date: %+v", top)
+	}
+
+	// The repeat makes it exam-ready.
+	progress.RecordAttempt(pf, progress.AttemptRecord{
+		Exercise: "01-solved-once", CompletedAt: in.Now.Format(time.RFC3339), DurationSeconds: 300, Passed: true,
+	}, 600)
+	if got := Evaluate(in); got.Ready != 1 {
+		t.Fatalf("after the repeat: ready %d, want 1", got.Ready)
 	}
 }
