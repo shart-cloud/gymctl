@@ -124,6 +124,10 @@ func prepareLocalWorkspaceWithOptions(ctx context.Context, exercise *scenario.Ex
 		}
 	}
 
+	if err := ensureCaptureAccess(workDir); err != nil {
+		return "", err
+	}
+
 	// A new attempt has a new answer key, so its generated options change too.
 	applyGeneratedChoices(exercise, taskDir)
 	question := renderQuestionWithAttempt(exercise, workDir, attempt)
@@ -434,4 +438,33 @@ func exportCheckEnv(exercise *scenario.Exercise, taskDir string) error {
 		_ = os.Unsetenv("GYM_ANSWER_KEY")
 	}
 	return nil
+}
+
+func captureWorkspaces(gymDir string) string {
+	return filepath.Join(filepath.Dir(gymDir), "gymctl-workspaces", "workdir")
+}
+
+func checkWorkspaceParent(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("expected a private directory at %s (mode 0700)", path)
+	}
+	return nil
+}
+
+// Never follow arbitrary user-created workspace links during cleanup.
+func cleanWorkspaces(gymDir string) error {
+	path := filepath.Join(gymDir, "workdir")
+	if target, err := os.Readlink(path); err == nil && target == captureWorkspaces(gymDir) {
+		if err := checkWorkspaceParent(filepath.Dir(target)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(path)
 }

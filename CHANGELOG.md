@@ -58,6 +58,9 @@
 - `gymctl grade` and `gymctl answer --set` save the valid answers when one is
   rejected, and the error lists every accepted value.
 - `gymctl start` prints the brief once when its output is piped.
+- On Linux, capture exercises work where AppArmor stops `tcpdump` from reading
+  hidden home directories. Workspaces move to `~/gymctl-workspaces`.
+
 ## 2.1.0 (2026-12-16)
 
 ### Added
