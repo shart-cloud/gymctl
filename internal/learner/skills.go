@@ -32,7 +32,11 @@ func summarizeSkills(fields []Field, now time.Time) []Skill {
 			s = &Skill{Name: f.Skill}
 			byName[f.Skill] = s
 		}
-		if base := labels[ref{f.Exercise, f.BuildsOn}]; base != "" && base != s.Name {
+		base := f.BuildsOnSkill
+		if base == "" {
+			base = labels[ref{f.Exercise, f.BuildsOn}]
+		}
+		if base != "" && base != s.Name {
 			s.Prerequisites = append(s.Prerequisites, base)
 		}
 		if !practiced(f) {

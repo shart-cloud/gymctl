@@ -4,6 +4,10 @@
 
 ### Added
 
+- Packs can describe their skills in `skills.yaml`: id, title, description,
+  tool, prerequisites, coach notes, references and a worked example.
+  `gymctl author verify <pack>` checks ids, prerequisites, cycles, demo
+  captures and every skill id used by a task or question.
 - Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
   every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
   `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch

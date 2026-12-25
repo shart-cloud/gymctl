@@ -13,6 +13,7 @@ import (
 
 	"gymctl/internal/checks"
 	"gymctl/internal/pack"
+	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
 	"gymctl/internal/variants"
 )
@@ -137,6 +138,23 @@ func verifyExercises(ctx context.Context, path string) (verificationReport, erro
 		}
 		report.Exercises = append(report.Exercises, v)
 	}
+	// A lone task.yaml cannot show which skills the rest of its pack teaches.
+	if len(paths) > 1 {
+		var exercises []*scenario.Exercise
+		for _, p := range paths {
+			if ex, err := scenario.LoadExerciseFile(p); err == nil {
+				exercises = append(exercises, ex)
+			}
+		}
+		unresolved := scenario.UnresolvedBuildsOn(exercises)
+		for i := range report.Exercises {
+			v := &report.Exercises[i]
+			v.Issues = append(v.Issues, unresolved[v.Name]...)
+		}
+	}
+	if v, ok := verifySkillCatalog(path, paths); ok {
+		report.Exercises = append(report.Exercises, v)
+	}
 	report.Total = len(report.Exercises)
 	for _, v := range report.Exercises {
 		switch {
@@ -152,6 +170,61 @@ func verifyExercises(ctx context.Context, path string) (verificationReport, erro
 		}
 	}
 	return report, nil
+}
+
+// verifySkillCatalog validates the pack's skills.yaml against itself and
+// against the skill ids its tasks and question banks use. It reports an entry
+// only when the catalog has problems; a pack without a catalog has none.
+func verifySkillCatalog(path string, taskPaths []string) (verification, bool) {
+	root := path
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		root = filepath.Dir(path)
+	}
+	if _, err := os.Stat(filepath.Join(root, pack.SkillCatalogFilename)); err != nil {
+		found, _ := pack.FindPackRoot(root)
+		if found == "" {
+			return verification{}, false
+		}
+		root = found
+	}
+	v := verification{Path: filepath.Join(root, pack.SkillCatalogFilename), Status: scenario.ImplementationStatusReady}
+	skills, err := pack.LoadSkillList(root)
+	if err != nil {
+		v.Issues = []string{err.Error()}
+		return v, true
+	}
+	if len(skills) == 0 {
+		return v, false
+	}
+	var uses []pack.SkillUse
+	for _, p := range taskPaths {
+		ex, err := scenario.LoadExerciseFile(p)
+		if err != nil {
+			continue
+		}
+		where := "task " + ex.Metadata.Name
+		for _, id := range ex.Spec.Skills {
+			uses = append(uses, pack.SkillUse{ID: strings.TrimSpace(id), Where: where})
+		}
+		if ex.Spec.Answers == nil {
+			continue
+		}
+		for _, f := range ex.Spec.Answers.Fields {
+			uses = append(uses,
+				pack.SkillUse{ID: strings.TrimSpace(f.Skill), Where: where + " field " + f.Key},
+				pack.SkillUse{ID: ex.Spec.Answers.BuildsOnSkill(f), Where: where + " field " + f.Key + " buildsOn"})
+		}
+	}
+	manifest, _ := pack.LoadManifest(root)
+	if bank, err := questions.LoadFromDirs([]string{pack.ResolvePackQuestionsDir(root, manifest)}); err != nil {
+		v.Issues = append(v.Issues, "question banks: "+err.Error())
+	} else {
+		for _, q := range bank {
+			uses = append(uses, pack.SkillUse{ID: strings.TrimSpace(q.Skill), Where: "question " + q.ID})
+		}
+	}
+	v.Issues = append(v.Issues, pack.ValidateSkillCatalog(root, skills, uses)...)
+	return v, len(v.Issues) > 0
 }
 
 func verifyExercise(ctx context.Context, path string) verification {

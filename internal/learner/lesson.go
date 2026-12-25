@@ -8,12 +8,15 @@ import (
 )
 
 type Field struct {
-	Exercise string          `json:"exercise"`
-	Key      string          `json:"field"`
-	Skill    string          `json:"skill,omitempty"`
-	BuildsOn string          `json:"buildsOn,omitempty"`
-	Evidence *focus.Evidence `json:"evidence,omitempty"`
-	Active   bool            `json:"active,omitempty"`
+	Exercise string `json:"exercise"`
+	Key      string `json:"field"`
+	Skill    string `json:"skill,omitempty"`
+	BuildsOn string `json:"buildsOn,omitempty"`
+	// BuildsOnSkill is set when BuildsOn names a skill taught by any
+	// exercise rather than a field of this one.
+	BuildsOnSkill string          `json:"buildsOnSkill,omitempty"`
+	Evidence      *focus.Evidence `json:"evidence,omitempty"`
+	Active        bool            `json:"active,omitempty"`
 }
 
 type Step struct {
@@ -51,10 +54,8 @@ func Plan(fields []Field, sessions []Session, now time.Time) Report {
 		}
 	}
 	type id struct{ exercise, key string }
-	index := map[id]Field{}
 	demonstrated := map[string]string{}
 	for _, f := range fields {
-		index[id{f.Exercise, f.Key}] = f
 		if f.Skill != "" && practiced(f) {
 			demonstrated[f.Skill] = f.Exercise
 		}
@@ -94,20 +95,49 @@ func Plan(fields []Field, sessions []Session, now time.Time) Report {
 			question = fmt.Sprintf("After %d missed checks on %s, can you still solve %s on its own? Compare that result with the combined task.", n, f.Key, f.BuildsOn)
 		}
 		if rank < 5 {
-			for f.BuildsOn != "" {
-				base, ok := index[id{f.Exercise, f.BuildsOn}]
-				if !ok || practiced(base) {
+			visited := map[id]bool{{f.Exercise, f.Key}: true}
+			for {
+				base, ok := prerequisite(f, fields, demonstrated)
+				if !ok || visited[id{base.Exercise, base.Key}] {
 					break
 				}
-				rankKey := f.Key
+				visited[id{base.Exercise, base.Key}] = true
+				kind = "foundation"
+				reason = fmt.Sprintf("Try %s separately before %s. Does the intermediate result match your prediction?", base.Key, f.Key)
+				if f.BuildsOnSkill != "" {
+					reason = fmt.Sprintf("%s / %s builds on the skill %s, which has no first-try pass yet. Establish it in %s first.", f.Exercise, f.Key, f.BuildsOnSkill, base.Exercise)
+				}
 				f = base
-				kind, reason = "foundation", fmt.Sprintf("Try %s separately before %s. Does the intermediate result match your prediction?", f.Key, rankKey)
 			}
 		}
 		priority, misses = rank, n
 		r.Next = &Step{Question: question, Exercise: f.Exercise, Field: f.Key, Kind: kind, Reason: reason, Reflection: r.Reflections[f.Exercise]}
 	}
 	return r
+}
+
+// prerequisite returns the field to practice before f, if that still needs a
+// first-try pass. A prerequisite skill is satisfied by a pass in any exercise;
+// an unpracticed one is started in the first exercise that teaches it, in
+// catalog order.
+func prerequisite(f Field, fields []Field, demonstrated map[string]string) (Field, bool) {
+	if f.BuildsOnSkill == "" {
+		for _, base := range fields {
+			if f.BuildsOn != "" && base.Exercise == f.Exercise && base.Key == f.BuildsOn {
+				return base, !practiced(base)
+			}
+		}
+		return Field{}, false
+	}
+	if demonstrated[f.BuildsOnSkill] != "" {
+		return Field{}, false
+	}
+	for _, base := range fields {
+		if base.Skill == f.BuildsOnSkill && (base.Exercise != f.Exercise || base.Key != f.Key) {
+			return base, true
+		}
+	}
+	return Field{}, false
 }
 
 func practiced(f Field) bool {
