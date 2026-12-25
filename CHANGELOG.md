@@ -82,6 +82,13 @@
 - A missed `gym_activity_check` is recorded in telemetry as a failed check.
 - `gymctl watch` shows a check blocked by an earlier one as blocked, and an
   answer whose grader could not run as "could not grade".
+- The coach deck and the cockpit no longer share one terminal socket. Each
+  listens on its own and removes only its own on exit, so a coach deck
+  started before a cockpit and closed after it no longer cuts the cockpit's
+  terminal off from `gym_terminal_snapshot`, `gym_terminal_suggest` and the
+  other terminal tools. Sockets left by a crashed process are cleaned up.
+  The coach's instructions and the deck's footer describe the sharing that
+  is really in effect.
 - Grader commands, script checks, generators, setup scripts and demos run in
   their own process group. A timeout, a cancelled check or Ctrl+C ends
   everything they started, and a grader that leaves a background process
@@ -100,6 +107,8 @@
   could not run as a harness problem, like `gymctl check` does.
 - Screen text and labels are never cut in the middle of a multi-byte
   character.
+- The terminal bridge socket no longer fails under a long gym directory
+  path; it moves to a short private per-user directory.
 - A check with no answers or work files reports "nothing to grade yet" and is
   not recorded as a failed attempt.
 - Integer answers accept `0x` hex values.

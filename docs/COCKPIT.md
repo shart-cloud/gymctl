@@ -239,7 +239,16 @@ cockpit coach can also use these tools when its provider supports MCP.
 
 Hooks enable observed Bash and are unavailable during exams. Each launch
 creates a new session ID. The local socket accepts requests from clients
-running as your user. A pending command lives in a private temporary file
+running as your user. Each cockpit and coach deck listens on its own socket,
+`term-<surface>-<pid>-<n>.sock` in the gym directory (mode 0600), and removes
+only that socket when it exits. When that path is too long for a Unix socket
+address (about 100 bytes, for example under a deeply nested home), the
+sockets are created instead as `term-<hash>-<surface>-<pid>-<n>.sock` in a
+private 0700 directory: `gymctl/` under `$XDG_RUNTIME_DIR`, or
+`gymctl-<uid>/` under the temp directory. `gymctl coach` and `gymctl mcp`
+list that directory and use the first socket that answers, a cockpit's
+before a coach deck's. A socket left by a crashed process is skipped and is
+removed the next time a cockpit or coach deck starts. A pending command lives in a private temporary file
 until loaded, dismissed or the cockpit closes normally. Suggestions run
 with your shell permissions if you choose to execute them. Review the full
 line in Bash, especially when the footer shortens a long suggestion.
