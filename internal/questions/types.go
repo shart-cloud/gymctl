@@ -31,6 +31,7 @@ type Question struct {
 	Type        QuestionType `yaml:"type" json:"type"`
 	Track       string       `yaml:"track,omitempty" json:"track,omitempty"`
 	Objective   string       `yaml:"objective,omitempty" json:"objective,omitempty"`
+	Skill       string       `yaml:"skill,omitempty" json:"skill,omitempty"`
 	Exercise    string       `yaml:"exercise,omitempty" json:"exercise,omitempty"`
 	Difficulty  string       `yaml:"difficulty,omitempty" json:"difficulty,omitempty"`
 	Prompt      string       `yaml:"prompt" json:"prompt"`

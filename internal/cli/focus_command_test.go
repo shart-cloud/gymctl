@@ -356,3 +356,30 @@ func TestFocusDiscardKeepsStaticMisses(t *testing.T) {
 		t.Fatalf("first try on fresh data: %v %+v", err, graded)
 	}
 }
+
+func TestAuthorVerifyBuildsOnSkill(t *testing.T) {
+	_, root := newPacketPack(t)
+	report, err := verifyExercises(t.Context(), root)
+	if err != nil || report.Failed != 0 {
+		t.Fatalf("resolved ladder: %v %+v", err, report)
+	}
+	// Alone, pkt-decode cannot know what the rest of the pack teaches.
+	report, err = verifyExercises(t.Context(), filepath.Join(root, "pkt-decode"))
+	if err != nil || report.Failed != 0 {
+		t.Fatalf("single exercise: %v %+v", err, report)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "pkt-fields")); err != nil {
+		t.Fatal(err)
+	}
+	other := fmt.Sprintf(packetTaskHeader, "pkt-other", 3, "misc", false, "      - key: count\n        skill: counting\n        prompt: Count\n        type: int\n        expect: {fromKey: \".port\"}\n")
+	writeGymFile(t, filepath.Join(root, "other", "task.yaml"), other)
+	report, err = verifyExercises(t.Context(), root)
+	if err != nil || report.Failed != 1 {
+		t.Fatalf("unresolved ladder: %v %+v", err, report)
+	}
+	for _, v := range report.Exercises {
+		if v.Name == "pkt-decode" && !strings.Contains(strings.Join(v.Issues, "\n"), `builds on "tshark-fields"`) {
+			t.Fatalf("issues: %v", v.Issues)
+		}
+	}
+}

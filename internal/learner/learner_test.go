@@ -90,3 +90,56 @@ func TestSkillCountsDistinctExercises(t *testing.T) {
 		t.Fatal(skills)
 	}
 }
+
+func TestSkillLadderAcrossExercises(t *testing.T) {
+	now := time.Now()
+	passed := &focus.Evidence{Stage: "scheduled"}
+	ladder := func() []Field {
+		return []Field{
+			{Exercise: "decode", Key: "ttl", Skill: "header-ip", BuildsOn: "tshark-fields", BuildsOnSkill: "tshark-fields"},
+			{Exercise: "decode", Key: "mss", Skill: "header-tcp", BuildsOn: "ttl"},
+			{Exercise: "offsets", Key: "byte", Skill: "bpf-byte-offsets", BuildsOn: "header-tcp", BuildsOnSkill: "header-tcp"},
+			{Exercise: "triage", Key: "agent", Skill: "tshark-fields"},
+		}
+	}
+	for _, tc := range []struct {
+		name           string
+		change         func([]Field) []Field
+		kind, exercise string
+		field          string
+	}{
+		{"an unpracticed skill starts where it is taught", func(f []Field) []Field { return f }, "foundation", "triage", "agent"},
+		{"a pass in any exercise satisfies the skill", func(f []Field) []Field { f[3].Evidence = passed; return f }, "baseline", "decode", "ttl"},
+		{"a skill no exercise in scope teaches is not enforced", func(f []Field) []Field { return f[2:] }, "baseline", "offsets", "byte"},
+		{"a chain descends to its lowest unpracticed step", func(f []Field) []Field {
+			f[0].Evidence, f[3].Evidence = passed, passed
+			f[2].Evidence = &focus.Evidence{Stage: "practice", Misses: 1}
+			return f
+		}, "foundation", "decode", "mss"},
+		{"a due review outranks prerequisites", func(f []Field) []Field {
+			f[2].Evidence = &focus.Evidence{Stage: "scheduled", Due: &now}
+			return f
+		}, "review", "offsets", "byte"},
+		{"a cycle of skills still terminates", func(f []Field) []Field {
+			f[3].BuildsOn, f[3].BuildsOnSkill = "header-ip", "header-ip"
+			return f
+		}, "foundation", "triage", "agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := Plan(tc.change(ladder()), nil, now).Next
+			if step == nil || step.Kind != tc.kind || step.Exercise != tc.exercise || step.Field != tc.field {
+				t.Fatalf("wanted %s %s/%s, got %+v", tc.kind, tc.exercise, tc.field, step)
+			}
+		})
+	}
+	skills := Plan(ladder(), nil, now).Skills
+	want := map[string]string{"bpf-byte-offsets": "header-tcp", "header-ip": "tshark-fields", "header-tcp": "header-ip", "tshark-fields": ""}
+	if len(skills) != len(want) {
+		t.Fatal(skills)
+	}
+	for _, s := range skills {
+		if strings.Join(s.Prerequisites, ",") != want[s.Name] {
+			t.Errorf("%s builds on %v, want %q", s.Name, s.Prerequisites, want[s.Name])
+		}
+	}
+}

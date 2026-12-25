@@ -233,3 +233,36 @@ identifier. Set `buildsOn` to the key of an earlier focus field in the
 same exercise. Using the same skill in two exercises allows transfer
 practice. See the [shipping audit](../tasks/data-ops/shipping-audit/task.yaml)
 and [venue settlement](../tasks/data-ops/venue-settlement/task.yaml).
+### Skill catalog
+
+A pack may describe its skills in `skills.yaml` at the pack root. Answer
+fields, `spec.skills` and question banks refer to the ids. The catalog
+supplies the prerequisite graph for the skill plan, and what a tutor sees
+when it teaches a skill.
+
+```yaml
+skills:
+  - id: bpf-tcpflags
+    title: "TCP flag filters"
+    description: "Select packets by TCP flags with tcp[tcpflags] and masks."
+    tool: tcpdump
+    prerequisites: [bpf-primitives, header-tcp]
+    coachNotes: "Ask for the mask before the value."
+    reference: ["man pcap-filter"]
+    demo:
+      capture: demos/flags.pcap        # relative to the pack root
+      steps:
+        - say: "SYN set, whatever else is set."
+          command: "tcpdump -nn -r \"$DEMO_CAPTURE\" 'tcp[tcpflags] & tcp-syn != 0' | wc -l"
+```
+
+Only `id` is required. Ids are lower-case letters, digits and dashes.
+Unknown keys are ignored. Demo commands run in Bash with the learner's
+`PATH`, in a directory that holds a copy of the capture under `artifacts/`.
+
+`gymctl author verify <pack>` checks the catalog: ids are well formed and
+unique, every prerequisite exists, prerequisites form no cycle, every demo
+has steps with commands and a capture that exists inside the pack, and
+every `skill`, `spec.skills` entry, skill-valued `buildsOn` and question
+`skill` in the pack is defined. A pack without `skills.yaml` is not
+checked, and its skills are planned from `buildsOn` alone.
