@@ -40,15 +40,18 @@ type Event struct {
 }
 
 // Snapshot is the ANSI-stripped screen/scrollback payload exposed over the
-// cockpit Unix socket to `gymctl mcp` and the Socratic Coach.
+// terminal bridge socket to `gymctl mcp` and the Socratic Coach.
 type Snapshot struct {
-	Hooks       *HookState `json:"hooks,omitempty"`
-	Active      bool       `json:"active"`
-	Text        string     `json:"text"`
-	PWD         string     `json:"pwd,omitempty"`
-	PromptCount int        `json:"promptCount,omitempty"`
-	Cols        uint16     `json:"cols,omitempty"`
-	Rows        uint16     `json:"rows,omitempty"`
+	Hooks  *HookState `json:"hooks,omitempty"`
+	Active bool       `json:"active"`
+	// Source names the surface the screen belongs to ("cockpit" or "coach").
+	// It is set by the bridge that served the snapshot.
+	Source      string `json:"source,omitempty"`
+	Text        string `json:"text"`
+	PWD         string `json:"pwd,omitempty"`
+	PromptCount int    `json:"promptCount,omitempty"`
+	Cols        uint16 `json:"cols,omitempty"`
+	Rows        uint16 `json:"rows,omitempty"`
 }
 
 // Terminal abstracts an embedded PTY-backed terminal emulator.
