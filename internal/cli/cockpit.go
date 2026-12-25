@@ -341,6 +341,10 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 					if err != nil {
 						return nil, "", err
 					}
+					// A strict exam shows no verdict before submission.
+					if err := strictExamVerdictGate(curEx.Metadata.Name); err != nil {
+						return nil, "", err
+					}
 					report, err := evaluateExercise(runCtx, entry.Exercise, entry.Dir)
 					if err != nil {
 						return nil, "", err

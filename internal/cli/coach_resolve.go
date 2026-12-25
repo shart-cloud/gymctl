@@ -2,7 +2,6 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"gymctl/internal/agent"
 	"gymctl/internal/config"
-	internalexam "gymctl/internal/exam"
 	"gymctl/internal/practice"
 )
 
@@ -104,9 +102,8 @@ func (r *coachResolver) Settings() (coachResolution, error) {
 
 // ForTurn checks the strict exam lock, then resolves the coach for one question.
 func (r *coachResolver) ForTurn() (coachResolution, error) {
-	if active, locked := internalexam.IsStrictExamActive(r.gymDir); locked {
-		return coachResolution{}, fmt.Errorf("strict exam %s is active (%s remaining) — coaching is locked until `gymctl exam submit`",
-			active.ID, active.Remaining(nowUTC()))
+	if err := strictExamLockAt(r.gymDir, "coaching is", nowUTC()); err != nil {
+		return coachResolution{}, err
 	}
 	return r.Settings()
 }

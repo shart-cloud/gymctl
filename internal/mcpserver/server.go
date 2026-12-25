@@ -61,9 +61,13 @@ type CheckSummary struct {
 	NothingToGrade bool `json:"nothingToGrade,omitempty"`
 	// CouldNotGrade is true when nothing was wrong except a grader that
 	// could not run. Such a check is never recorded as a failure.
-	CouldNotGrade bool   `json:"couldNotGrade,omitempty"`
-	Score         int    `json:"score,omitempty"`
-	Note          string `json:"note,omitempty"`
+	CouldNotGrade bool `json:"couldNotGrade,omitempty"`
+	// GradedAtExamSubmit is true for a question of an active strict exam:
+	// nothing was graded, Checks is empty and Note says the work is saved and
+	// graded when the exam is submitted.
+	GradedAtExamSubmit bool   `json:"gradedAtExamSubmit,omitempty"`
+	Score              int    `json:"score,omitempty"`
+	Note               string `json:"note,omitempty"`
 }
 
 // CheckGrader is implemented by a backend that can grade a check the way
@@ -181,6 +185,9 @@ func New(version string, backend Backend) *mcp.Server {
 		Name:    "gymctl",
 		Version: version,
 	}, &mcp.ServerOptions{Instructions: Instructions})
+	// Covers every tool on this server, including those added afterwards by
+	// AddTerminalHooks, AddTeachingTools and AddLearnerTools.
+	srv.AddReceivingMiddleware(guardTools(backend))
 
 	type exerciseArgs struct {
 		Exercise string `json:"exercise,omitempty" jsonschema:"Optional exercise name; defaults to the currently active exercise"`

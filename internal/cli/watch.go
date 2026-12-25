@@ -65,6 +65,10 @@ func newWatchCmd() *cobra.Command {
 			if err := usePracticeProgress(cmd, name); err != nil {
 				return err
 			}
+			// Watching is a stream of verdicts, which a strict exam withholds.
+			if err := strictExamLock("live checking with `gymctl watch` is"); err != nil {
+				return err
+			}
 			ctx, cancel := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 

@@ -54,6 +54,9 @@ func runPlacement(cmd *cobra.Command, opts drillOptions) error {
 		if err := refuseUnfinishedSession(dir); err != nil {
 			return err
 		}
+		if err := strictExamLockAt(dir, "placement is", nowUTC()); err != nil {
+			return err
+		}
 		if _, err := exam.LoadActiveSession(dir); err == nil {
 			return fmt.Errorf("finish the active exam before starting placement")
 		} else if !errors.Is(err, os.ErrNotExist) {

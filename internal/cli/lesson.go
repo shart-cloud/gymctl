@@ -27,6 +27,9 @@ func lessonPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := strictExamLockAt(dir, "lessons, guided practice and learner evidence are", nowUTC()); err != nil {
+		return "", err
+	}
 	if _, err := exam.LoadActiveSession(dir); err == nil {
 		return "", fmt.Errorf("finish the active exam before using learner memory")
 	} else if !errors.Is(err, os.ErrNotExist) {

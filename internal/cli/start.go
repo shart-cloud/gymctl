@@ -34,6 +34,11 @@ func newStartCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer RecoverFromPanic(cmd)
 
+			// Exam questions are opened with `gymctl exam goto`; a fresh
+			// start would replace a question's exam data mid-exam.
+			if err := strictExamLock("starting exercises is"); err != nil {
+				return err
+			}
 			entries, err := loadCatalogEntries()
 			if err != nil {
 				return HandleCommandError(cmd, err)

@@ -79,6 +79,9 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := strictExamLock("quizzes are"); err != nil {
+		return err
+	}
 
 	selOpts := questions.SelectOptions{
 		Mode:       opts.mode,

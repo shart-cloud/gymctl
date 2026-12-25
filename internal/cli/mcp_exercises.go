@@ -179,6 +179,9 @@ func (b liveMCPBackend) StartExercise(ctx context.Context, exerciseName string, 
 	if envType := ex.Spec.Environment.Type; envType != "local" {
 		return nil, fmt.Errorf("%s uses a %s environment that has to be provisioned from a terminal; ask the learner to run `gymctl start %s`", name, envType, name)
 	}
+	if err := strictExamLock("starting exercises is"); err != nil {
+		return nil, err
+	}
 
 	if fresh {
 		if err := abandonAttempt(name); err != nil {
@@ -261,8 +264,17 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 	}
 	ex := entry.Exercise
 	name := ex.Metadata.Name
+	// During a strict exam only the exam's own questions take answers, and
+	// the reply never says more than that they were saved.
+	examNote, err := strictExamCheck(name)
+	if err != nil {
+		return nil, err
+	}
 	if ex.Spec.Answers == nil || len(ex.Spec.Answers.Fields) == 0 {
 		return nil, fmt.Errorf("%s is graded by its checks, not typed answers; run gym_check", name)
+	}
+	if q, ok := activeExamQuestionState(name); ok && !q.Visited {
+		return nil, fmt.Errorf("%s is question %d of the active exam and has not been opened; the learner opens it with `gymctl exam goto %d`", name, q.Index, q.Index)
 	}
 	workDir, err := resolveWorkDir(name)
 	if err != nil {
@@ -326,6 +338,9 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 	}
 	sort.Strings(saved)
 	next := "Saved, not graded. Run gym_check to grade when the learner is ready."
+	if examNote != "" {
+		next = examNote
+	}
 	return &mcpserver.AnswerSubmission{
 		Exercise:   name,
 		Saved:      saved,
