@@ -89,3 +89,31 @@ func TestEventsFromUpdateMapsStructuredACPUpdates(t *testing.T) {
 		t.Fatalf("notice mapping failed: %+v", notice)
 	}
 }
+
+func TestACPMessageAfterTool(t *testing.T) {
+	var chunks, messages string
+	client := sandboxedACPClient{
+		onChunk: func(s string) { chunks += s },
+		onEvent: func(ev Event) {
+			if ev.Kind == EventMessage {
+				messages += ev.Text
+			}
+		},
+	}
+	message := func(text string) acp.SessionUpdate {
+		return acp.SessionUpdate{AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{Content: acp.TextBlock(text)}}
+	}
+	for _, update := range []acp.SessionUpdate{
+		message("Checking."),
+		{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "ctx", Title: "gymctl: gym_context"}},
+		message("Which "), message("layer?"),
+	} {
+		if err := client.SessionUpdate(t.Context(), acp.SessionNotification{Update: update}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const want = "Checking.\n\nWhich layer?"
+	if chunks != want || messages != want || client.buf.String() != want {
+		t.Fatalf("chunks=%q messages=%q reply=%q", chunks, messages, client.buf.String())
+	}
+}

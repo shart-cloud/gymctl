@@ -24,11 +24,14 @@ type RunRequest struct {
 	GymctlBin     string
 	TasksDir      string
 	Teaching      bool
-	ProgressFile  string
-	SystemPrompt  string
-	UserPrompt    string
-	OnChunk       func(string)
-	OnEvent       func(Event)
+	// Learner adds the read-only learner evidence tools without the
+	// teaching tools. Teaching implies it.
+	Learner      bool
+	ProgressFile string
+	SystemPrompt string
+	UserPrompt   string
+	OnChunk      func(string)
+	OnEvent      func(Event)
 }
 
 // DetectBackends inspects PATH and reports every supported agent backend.
@@ -53,7 +56,7 @@ func DetectBackends() []BackendInfo {
 	codexACPAvail := has("codex-acp")
 	codexACPNote := "Codex over ACP"
 	if !codexACPAvail && has("codex") && hasNpx {
-		codexACPCmd = []string{"npx", "-y", "@zed-industries/codex-acp"}
+		codexACPCmd = []string{"npx", "-y", "@agentclientprotocol/codex-acp"}
 		codexACPAvail = true
 		codexACPNote = "Codex over ACP (via npx)"
 	}
@@ -154,6 +157,9 @@ func Run(ctx context.Context, req RunRequest) (string, error) {
 	return "", fmt.Errorf("unsupported backend kind %q (%s)", backend.Kind, backend.ID)
 }
 
+// MCPArgs returns the arguments the coach's gymctl MCP server starts with.
+func (r RunRequest) MCPArgs() []string { return r.mcpArgs() }
+
 func (r RunRequest) mcpArgs() []string {
 	var args []string
 	if strings.TrimSpace(r.TasksDir) != "" {
@@ -163,8 +169,11 @@ func (r RunRequest) mcpArgs() []string {
 		args = append(args, "--progress-file", r.ProgressFile)
 	}
 	args = append(args, "mcp")
-	if r.Teaching {
+	switch {
+	case r.Teaching:
 		args = append(args, "--teach", "--learner")
+	case r.Learner:
+		args = append(args, "--learner")
 	}
 	return args
 }

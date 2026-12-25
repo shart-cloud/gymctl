@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,10 +17,11 @@ import (
 // raw filesystem/terminal requests are denied, and permission prompts only
 // approve gymctl's own MCP tools.
 type sandboxedACPClient struct {
-	mu      sync.Mutex
-	buf     strings.Builder
-	onChunk func(string)
-	onEvent func(Event)
+	mu        sync.Mutex
+	buf       strings.Builder
+	afterTool bool
+	onChunk   func(string)
+	onEvent   func(Event)
 }
 
 func (c *sandboxedACPClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
@@ -28,16 +30,24 @@ func (c *sandboxedACPClient) SessionUpdate(_ context.Context, params acp.Session
 		return nil
 	}
 
-	var chunkText string
-	for _, ev := range events {
-		if ev.Kind == EventMessage && ev.Text != "" {
-			chunkText += ev.Text
-		}
-	}
-
 	c.mu.Lock()
-	if chunkText != "" {
-		c.buf.WriteString(chunkText)
+	var chunkText string
+	for i, ev := range events {
+		switch ev.Kind {
+		case EventToolCall:
+			c.afterTool = c.buf.Len() > 0
+		case EventMessage:
+			if ev.Text == "" {
+				continue
+			}
+			// Separate the agent's pre-tool commentary from its answer.
+			if c.afterTool && !strings.HasSuffix(c.buf.String(), "\n") && !strings.HasPrefix(ev.Text, "\n") {
+				events[i].Text = "\n\n" + ev.Text
+			}
+			c.afterTool = false
+			chunkText += events[i].Text
+			c.buf.WriteString(events[i].Text)
+		}
 	}
 	chunkCb := c.onChunk
 	eventCb := c.onEvent
@@ -159,6 +169,8 @@ func runACP(ctx context.Context, backend BackendInfo, req RunRequest) (string, e
 
 	client := &sandboxedACPClient{onChunk: req.OnChunk, onEvent: req.OnEvent}
 	conn := acp.NewClientSideConnection(client, stdin, stdout)
+	// Keep normal connection shutdown diagnostics out of the coaching stream.
+	conn.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 
 	if _, err := conn.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
@@ -174,6 +186,10 @@ func runACP(ctx context.Context, backend BackendInfo, req RunRequest) (string, e
 	var mcpServers []acp.McpServer
 	if req.GymctlBin != "" {
 		mcpArgs := req.mcpArgs()
+		if req.OnEvent != nil {
+			// Tool calls are streamed to a deck that renders gym_ui components.
+			mcpArgs = append(mcpArgs, "--deck")
+		}
 		mcpServers = append(mcpServers, acp.McpServer{
 			Stdio: &acp.McpServerStdio{
 				Name:    "gymctl",

@@ -26,6 +26,13 @@
   their data with a command generator, such as packet captures. Label answer
   fields with `skill`; `buildsOn` may name a skill taught by another exercise
   in the pack. `gymctl learn` sends packet goals to matching pack skills.
+- The coach knows the exercise's skills. For a pack exercise it gets the
+  skills its answer fields practise, their `coachNotes` from the pack's
+  `skills.yaml` (bounded, with a truncation marker), the prerequisite skills
+  you have no first-try pass in, and read-only learner evidence tools. This
+  applies to `gymctl coach` and the cockpit Coach tab.
+- Packet exercises give the coach tcpdump and tshark tutoring guidance and
+  the tool versions installed on your machine.
 - Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
   every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
   `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch
@@ -66,6 +73,9 @@
 - `gym_learning_plan` and `gym_activity_create` accept any taught skill, plus
   `track`, `exercise` and `field`. Theme, layout and rows are optional for
   the built-in CSV skills.
+- Terminal snapshots sent to the coach are labelled as untrusted screen
+  text, limited to the most recent 8,000 bytes and cannot close the fence
+  they are quoted in.
 
 ### Fixed
 
