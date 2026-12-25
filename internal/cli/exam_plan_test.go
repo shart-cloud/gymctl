@@ -2,12 +2,16 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	internalexam "gymctl/internal/exam"
+	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 func examEntry(name, track, objective, estimated string) scenario.CatalogEntry {
@@ -251,5 +255,122 @@ func TestPlanExamWithoutTargetFitsDuration(t *testing.T) {
 	plan := planExam(pool, def, 0, 120, 3, true)
 	if plan.Target != 0 || len(plan.Selected) != 6 || plan.Shortfall != "" {
 		t.Fatalf("auto-fit plan = %d questions (target %d, shortfall %q), want 6 x 20m in 120m", len(plan.Selected), plan.Target, plan.Shortfall)
+	}
+}
+
+const examHarnessYAML = `apiVersion: gym.jerry.io/v1
+kind: Exam
+metadata:
+  id: zz-exam
+  name: Practice Exam
+spec:
+  durationMinutes: 30
+  targetChallenges: 2
+  passingScorePercent: 50
+  defaultBackend: local
+  allowedTracks: [zz-practice]
+  domains:
+    - id: "1"
+      name: Everything
+      weight: 100
+`
+
+func TestExamStartGivesCleanAttemptsAndUnopenedQuestionsScoreZero(t *testing.T) {
+	h := newPracticeHarness(t)
+	examDir := filepath.Join(filepath.Dir(tasksDir), "exams", "zz-exam")
+	if err := os.MkdirAll(examDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(examDir, "exam.yaml"), []byte(examHarnessYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Answer files left behind by earlier practice in both workspaces.
+	for _, name := range []string{"practice-alpha", "practice-beta"} {
+		workDir, err := resolveWorkDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "answer.txt"), []byte("stale=1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := h.run(newExamStartCmd(), "zz-exam", "--mode", "practice", "--seed", "9")
+	if err != nil {
+		t.Fatalf("exam start: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Questions: 2", "15m00s per question", "Every question starts clean"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("start output is missing %q:\n%s", want, out)
+		}
+	}
+	session, err := internalexam.LoadActiveSession(h.gymDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Questions) != 2 || !session.Questions[0].Visited || session.Questions[1].Visited {
+		t.Fatalf("unexpected session: %+v", session.Questions)
+	}
+	var paceSum int64
+	for i := range session.Questions {
+		paceSum += session.PaceSecondsAt(i)
+	}
+	if paceSum != 30*60 {
+		t.Fatalf("pace targets sum to %ds, want 1800s", paceSum)
+	}
+	// The opened question starts clean, with its earlier file kept in this
+	// session's archive. The unopened one is not touched at all: it is never
+	// graded, so nothing in it needs to move.
+	openedDir, err := resolveWorkDir(session.Questions[0].Exercise)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(openedDir, "answer.txt")); !os.IsNotExist(err) {
+		t.Fatalf("stale answer.txt still in the opened workspace (%v)", err)
+	}
+	archive := filepath.Join(openedDir, examArchiveName(session.ID))
+	if data, err := os.ReadFile(filepath.Join(archive, "answer.txt")); err != nil || string(data) != "stale=1\n" {
+		t.Fatalf("earlier answer.txt was not kept in %s: %q %v", archive, data, err)
+	}
+	if session.Questions[0].PriorWork != archive || !strings.Contains(out, archive) {
+		t.Fatalf("the learner was not told where earlier work went: priorWork=%q\n%s", session.Questions[0].PriorWork, out)
+	}
+	unopenedDir, err := resolveWorkDir(session.Questions[1].Exercise)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(unopenedDir, "answer.txt")); err != nil || string(data) != "stale=1\n" || session.Questions[1].PriorWork != "" {
+		t.Fatalf("starting the exam touched a workspace that was never opened: %q %v", data, err)
+	}
+
+	// Both exercises' checks pass on their own, so only the session's record
+	// of what was opened can keep the unopened question from earning credit.
+	result, scorecard, reportPath, err := submitActiveExam(t.Context(), h.gymDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, unopened := result.Questions[0], result.Questions[1]
+	if !opened.Passed || unopened.Passed || unopened.ChecksPassed != 0 {
+		t.Fatalf("opened = %+v, unopened = %+v; want only the opened question to score", opened, unopened)
+	}
+	if result.TotalScorePercent != 50 {
+		t.Fatalf("score = %d%%, want 50%%", result.TotalScorePercent)
+	}
+	if !strings.Contains(scorecard, "NOT OPENED") || !strings.Contains(scorecard, "Never opened (scored zero):** 1") {
+		t.Fatalf("scorecard does not mark the unopened question:\n%s", scorecard)
+	}
+	if data, err := os.ReadFile(reportPath); err != nil || string(data) != scorecard {
+		t.Fatalf("scorecard file: %v", err)
+	}
+	pf, err := progress.Load(h.progress)
+	if err != nil || len(pf.AttemptLog) != 1 || pf.AttemptLog[0].Exercise != opened.Exercise {
+		t.Fatalf("attempt log = %+v, %v; want only the opened question", pf.AttemptLog, err)
+	}
+	tel, err := telemetry.Load(h.gymDir)
+	if err != nil || len(tel.Events) != 1 || tel.Events[0].Kind != telemetry.EventExamPass || tel.Events[0].TargetSeconds != 900 {
+		t.Fatalf("telemetry = %+v, %v; want one exam pass at the 900s pace target", tel.Events, err)
 	}
 }

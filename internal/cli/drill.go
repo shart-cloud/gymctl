@@ -115,6 +115,9 @@ func practiceSettings(cmd *cobra.Command, args []string, opts drillOptions) (dri
 }
 
 func runDrill(cmd *cobra.Command, args []string, flags *drillOptions) error {
+	if err := strictExamLock("practice sessions are"); err != nil {
+		return err
+	}
 	if flags.skip || flags.next || flags.summary || flags.end {
 		if flags.skill != "" || len(args) > 0 || flags.exam != "" || flags.durationMinutes != 0 {
 			return fmt.Errorf("--next, --summary and --end act on the saved session; drop the duration, target and skill")

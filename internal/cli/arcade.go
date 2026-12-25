@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"gymctl/internal/arcade"
-	internalexam "gymctl/internal/exam"
 	"gymctl/internal/hexdrill"
 	"gymctl/internal/telemetry"
 )
@@ -227,11 +226,7 @@ func addHexLaunchFlags(cmd *cobra.Command, opts *hexLaunchOptions) {
 }
 
 func checkStrictExamForArcade(gymDir string) error {
-	if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
-		return fmt.Errorf("strict exam %s is active (%s remaining) — arcade training is locked until `gymctl exam submit`",
-			active.ID, active.Remaining(arcadeNow()))
-	}
-	return nil
+	return strictExamLockAt(gymDir, "arcade training is", arcadeNow())
 }
 
 func runHexActivity(cmd *cobra.Command, opts hexLaunchOptions, entrypoint string) error {

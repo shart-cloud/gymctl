@@ -40,6 +40,9 @@ func newHintCmd() *cobra.Command {
 			if opts.spec != "" && len(args) > 0 {
 				return fmt.Errorf("cannot use exercise name argument with --spec")
 			}
+			if err := strictExamLock("hints are"); err != nil {
+				return err
+			}
 
 			var exercise *scenario.Exercise
 			baseDir := ""

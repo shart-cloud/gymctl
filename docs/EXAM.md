@@ -17,6 +17,30 @@ gymctl exam abort                              # end without grading
 
 `--cockpit` opens the first question in the cockpit.
 
+## Strict mode
+
+`--mode strict` (the default) measures what you can do alone. Until the exam
+ends with `gymctl exam submit` or `gymctl exam abort`:
+
+- **Nothing is graded or shown as right or wrong.** `gymctl answer`,
+  `gymctl grade` and the cockpit's answer form save your answers.
+  `gymctl check`, `gymctl grade` and the MCP tools `gym_answer_submit` and
+  `gym_check` reply only `Saved; graded when the exam is submitted`, with no
+  per-field result, and record nothing. The cockpit's check does the same.
+- **Teaching is locked.** Hints (`gymctl hint`, `gym_hint`), the coach,
+  quizzes, lessons, guided practice, demos, the arcade, `gymctl watch`,
+  `gymctl start` and `gymctl practice` refuse with one message that names
+  the exam and how to end it.
+- **Agents are locked out.** Over MCP only `gym_context`, `gym_exercises`,
+  `gym_objectives`, `gym_readiness`, `gym_answer_submit` and `gym_check`
+  answer. Every other tool refuses, including the question tools, the
+  terminal tools and any tool added later: the server refuses whatever is
+  not on that list.
+
+`--mode practice` leaves checks, hints and coaching available. A pass that
+follows a failed check in a practice-mode exam is submitted as corrected, not
+as a first try.
+
 ## How the question set is built
 
 An exam definition (`exams/<id>/exam.yaml`) sets `durationMinutes`,

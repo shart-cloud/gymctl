@@ -125,13 +125,24 @@
 
 ### Fixed
 
+- A strict exam no longer leaks results. `gymctl check`, `gymctl grade`, the
+  cockpit check, `gym_answer_submit` and `gym_check` reply only that the work
+  is saved and graded at submission; hints, quizzes, lessons, guided
+  practice, `watch`, `start` and `practice` refuse with one message. Over
+  MCP every tool outside a six-tool allow-list refuses, including tools
+  added later. See `docs/EXAM.md`.
 - `gym_record_coaching` refuses an `mcq` or `short_answer` question whether
   or not the session drew it; only rubric-judged questions can be recorded
   by an agent.
+- Opening an exam question no longer deletes an older `previous-attempt/`.
+  Earlier files move to `previous-attempt-<session>/`, unopened questions'
+  workspaces are left alone, and `exam submit` and `exam abort` list where
+  earlier work went.
 - A worked example started with `gym_demo_run` counts as assistance, and
   `gym_learning_plan` and `gym_activity_create` report a demo's step count
   instead of its commands.
 - A missed `gym_activity_check` is recorded in telemetry as a failed check.
+- MCP tool calls that touch learner state run one at a time.
 - `gymctl watch` shows a check blocked by an earlier one as blocked, and an
   answer whose grader could not run as "could not grade".
 - The coach deck and the cockpit no longer share one terminal socket. Each
@@ -168,6 +179,9 @@
 - `gymctl quiz` no longer records a failure for a question left unanswered
   when input ends, and counts only answered questions in its summary.
 - `gym_ui` reports `rendered: false` when no coach deck or cockpit is attached.
+- Starting an exam moves earlier answers in every selected question's
+  workspace to `previous-attempt/`. A question never opened during the exam
+  scores zero.
 - A check with no answers or work files reports "nothing to grade yet" and is
   not recorded as a failed attempt.
 - Integer answers accept `0x` hex values.

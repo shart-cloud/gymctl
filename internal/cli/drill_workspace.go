@@ -387,7 +387,8 @@ func isWorkspaceArchive(name string) bool {
 }
 
 // archivePreviousAttempt moves everything the user created in the workspace
-// into previous-attempt/, replacing any older archive.
+// into previous-attempt/, replacing any older archive. What an exam set
+// aside (previous-attempt-<session>/) is left where it is.
 func archivePreviousAttempt(workDir string) error {
 	entries, err := os.ReadDir(workDir)
 	if err != nil {
@@ -395,8 +396,7 @@ func archivePreviousAttempt(workDir string) error {
 	}
 	var userFiles []string
 	for _, e := range entries {
-		switch e.Name() {
-		case workspaceArtifactsDir, workspaceQuestionFile, workspacePreviousDir:
+		if e.Name() == workspaceArtifactsDir || e.Name() == workspaceQuestionFile || isWorkspaceArchive(e.Name()) {
 			continue
 		}
 		userFiles = append(userFiles, e.Name())

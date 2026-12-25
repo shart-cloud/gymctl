@@ -129,6 +129,20 @@ func isAre(n int) string {
 	return "are"
 }
 
+// reportExamDeferral is what a check prints for a strict exam question: the
+// work is saved and nothing is graded until the exam is submitted.
+func reportExamDeferral(w io.Writer, exercise, note string) error {
+	if isJSONOutput() {
+		return writeJSON(w, map[string]any{
+			"exercise":           exercise,
+			"gradedAtExamSubmit": true,
+			"note":               note,
+		})
+	}
+	ColorInfo.Fprintln(w, note)
+	return nil
+}
+
 func newCheckCmd() *cobra.Command {
 	return newCheckCmdWith(&checkOptions{})
 }
@@ -185,6 +199,14 @@ func newCheckCmdWith(opts *checkOptions) *cobra.Command {
 				if err := usePracticeProgress(cmd, exercise.Metadata.Name); err != nil {
 					return err
 				}
+			}
+
+			// A strict exam shows no verdict before submission, by any route:
+			// `gymctl check`, `gymctl grade` and --spec all end here.
+			if note, err := strictExamCheck(exercise.Metadata.Name); err != nil {
+				return err
+			} else if note != "" {
+				return reportExamDeferral(cmd.OutOrStdout(), exercise.Metadata.Name, note)
 			}
 
 			ctx := cmd.Context()

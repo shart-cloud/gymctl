@@ -131,6 +131,10 @@ func (b liveMCPBackend) RunCheck(ctx context.Context, exerciseName string) (*mcp
 	if err != nil {
 		return nil, err
 	}
+	// Even a read-only evaluation is a verdict, which a strict exam withholds.
+	if err := strictExamVerdictGate(entry.Exercise.Metadata.Name); err != nil {
+		return nil, err
+	}
 	report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
 	if err != nil {
 		return nil, err
@@ -148,6 +152,20 @@ func (b liveMCPBackend) GradeCheck(ctx context.Context, exerciseName string) (*m
 		return nil, err
 	}
 	ex := entry.Exercise
+	// A strict exam grades at submission only: no verdict, per field or
+	// overall, leaves gymctl before then, so answers cannot be guessed.
+	note, err := strictExamCheck(ex.Metadata.Name)
+	if err != nil {
+		return nil, err
+	}
+	if note != "" {
+		return &mcpserver.CheckSummary{
+			Exercise:           ex.Metadata.Name,
+			Checks:             []mcpserver.SafeCheckOutcome{},
+			GradedAtExamSubmit: true,
+			Note:               note,
+		}, nil
+	}
 	// An exercise that belongs to the active practice session is recorded in
 	// that session's learner file, as the CLI does. The swap of the
 	// process-wide setting is safe because the MCP server runs every tool
@@ -183,10 +201,8 @@ func (b liveMCPBackend) HintLadder(ctx context.Context, exerciseName string, unl
 
 // A cockpit confirmation applies only to the tier and cost the learner saw.
 func (b liveMCPBackend) hintLadder(_ context.Context, exerciseName string, unlockNext bool, preview *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error) {
-	if gymDir, err := resolveGymDir(); err == nil {
-		if active, locked := internalexam.IsStrictExamActive(gymDir); locked {
-			return nil, fmt.Errorf("strict exam %s is in progress — hints are locked until `gymctl exam submit`", active.ID)
-		}
+	if err := strictExamLock("hints are"); err != nil {
+		return nil, err
 	}
 	entry, err := b.resolveExercise(exerciseName)
 	if err != nil {
