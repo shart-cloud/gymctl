@@ -41,6 +41,64 @@ Gymctl generates each dataset and answer key locally. The lesson can draw
 on matching exercises in the loaded catalog to test the same skill in
 another setting.
 
+Generated activities only cover delimited text. A goal that mentions packet
+tooling (`pcap`, `tcpdump`, `tshark`, `wireshark`, `bpf`, `capture` or
+`packet`) is never turned into a row-filtering activity, with or without
+`--coach`. Instead `learn` looks for skills labelled on answer fields of the
+installed exercises and lists the matches:
+
+```sh
+gymctl learn "filter packets in a pcap with tcpdump"
+```
+
+Words in the goal are compared with the skill id and with the tags of the
+exercise that teaches it. Nothing is saved, and an existing goal is kept.
+If no unlocked exercise teaches a matching skill, `learn` reports that no
+matching activity exists. Any other goal the planner does not recognize is
+matched against installed skills the same way.
+
+### Practise a pack skill
+
+Give `learn` the id of a skill that an installed pack teaches and it starts
+a focused repetition on freshly generated data:
+
+```sh
+gymctl lesson --plan --track gx-ia   # skills in teaching order
+gymctl learn tshark-fields           # start, or resume, a repetition
+gymctl learn --check                 # grade answer.txt
+gymctl learn --demo                  # print the pack's worked example
+gymctl learn --probe                 # test checkpoint.txt after a miss
+```
+
+`learn` picks the exercise and answer field from your evidence: an open
+repetition first, then a due review, a field you missed, a field you have
+not tried, and last a field you already passed. Among equals it prefers a
+field whose `buildsOn` you have already passed. It prints the question, the
+workspace and the capture path. Work there with the real tools, write only
+the value to `answer.txt`, then run `gymctl learn --check`. The repetition
+is graded and recorded exactly as [focused practice](FOCUS.md) is, so
+`gymctl focus`, `gymctl lesson` and `gymctl learner` all see it. An empty
+`answer.txt` is reported as nothing to grade and is not counted as a miss.
+`--live` is for generated CSV activities only.
+
+`gymctl lesson --plan` and `gymctl skills <track>` end with the skills to
+teach next. The order is:
+
+1. `resume`: a repetition is open.
+2. `review`: a delayed review is due.
+3. `repeat`: recent misses or a corrected answer.
+4. `new`: not practised, and every prerequisite in the pack's skill catalog
+   has a first-try pass. Catalog prerequisite order breaks ties.
+5. `transfer`: passed in one exercise, untried in another.
+6. `blocked`: a prerequisite that some exercise practises has no first-try
+   pass yet.
+7. `solid`: passed, nothing due.
+
+Within a group, a skill named by a weak topic in `gymctl telemetry` (its
+id, a leading part of it such as `bpf`, or its tool) comes first. A
+prerequisite that no exercise offers for focused practice does not block;
+the plan names it so you can quiz it instead.
+
 - Press Enter to open Bash in the activity directory. This is a local shell
   with your normal permissions. Read the files in `artifacts/`, write just
   the requested value to `answer.txt`, then type `exit`. Gymctl checks a
@@ -193,23 +251,48 @@ leaves these tools disabled.
 
 ### Managing guided practice
 
-Use `gymctl mcp --teach` to let a connected agent manage unscored guided
-practice. Add `--learner` separately to expose the reports above.
+Use `gymctl mcp --teach` to let a connected agent plan what to teach and
+manage unscored focused practice on any skill the installed packs teach. Add `--learner` separately to expose the reports above.
 For the built-in cockpit coach, `cockpit --teach` enables both sets of
 tools and [live agent hooks](COCKPIT.md#agent-hooks) together.
 
-For example, an agent can call `gym_learning_plan` to preview the next
-activity, then `gym_activity_create` to start or resume it. Both take
-the same design.
+`gym_learning_plan` answers "what should this learner practise next". With
+only a `track` it returns the same ordered skill plan as
+`gymctl lesson --plan --track`: `next` is the skill to teach now, and each
+skill carries its status, reason, prerequisites, unmet prerequisites, weak
+topics, where to practise it, and the catalog's title, coach notes,
+references and whether it has a demo. `gym_lesson` returns the plan too when
+given a `track`. With a `skill`, `gym_learning_plan` previews that skill's
+next repetition without saving anything.
+
+```json
+{"track":"gx-ia"}
+{"skill":"tshark-fields"}
+{"skill":"tshark-fields","exercise":"gx-ia-fields-pipeline-001","field":"top_dns_query"}
+```
+
+`gym_activity_create` takes the same arguments and starts or resumes the
+repetition. For a pack skill it runs the exercise's generator for fresh
+data and returns the `workspace`, the `questions` being practised, the
+`captures` and other `files`, the skill's coach notes and, when it has a
+worked example, how many steps it has. The demo's commands are not sent to the
+agent: `gym_demo_run` shows them to the learner and records the repetition as
+assisted, as `gymctl learn --demo` does.
+The agent may name an `exercise` or `field`; otherwise the choice follows
+the learner's evidence as `gymctl learn <skill>` does. With no `skill` it
+starts the first skill of the plan. The response lists
+`unmetPrerequisites` when the agent starts a skill early.
+
+The two built-in CSV skills still take a design:
 
 ```json
 {"skill":"weighted-totals","theme":"garden","layout":"comma","rows":7}
 ```
 
-The planner can start with a prerequisite or return a due review. The
-activity response includes the prompt and workspace path. In a separate
-terminal, use `gymctl learn --live` to continue under the same learner
-profile and exercise catalog. The cockpit keeps its original exercise.
+There the planner can start with a prerequisite or return a due review, and
+`gymctl learn --live` continues in a separate terminal under the same
+learner profile and exercise catalog. The cockpit keeps its original
+exercise.
 
 When working directly in the returned directory, ask the agent to check
 a submission once. The following tools require the exact current
@@ -217,22 +300,73 @@ a submission once. The following tools require the exact current
 
 | Tool | Effect |
 |---|---|
-| `gym_activity_check` | Grade `answer.txt`, record the attempt and choose the next step |
-| `gym_activity_probe` | Check `checkpoint.txt` after a miss on a combined step |
-| `gym_workspace_reset` | Recreate the same data in a new directory with a blank answer |
+| `gym_activity_check` | Grade `answer.txt`, record per-skill evidence and return the next skill to teach. An empty answer returns `nothing-to-grade` and records nothing |
+| `gym_activity_probe` | Check `checkpoint.txt` after a miss on a field that builds on another field of the same exercise |
+| `gym_workspace_reset` | Recreate the activity in a new directory with a blank answer. A pack skill's generator runs again |
 
 Reset leaves the old directory intact. Review status, retries and prior
 assistance stay with the activity. Old paths no longer work for checks.
 The tools never return answer keys or accept shell scripts. Guided
 practice is unavailable during exams.
 
+### Worked examples from a pack
+
+A skill with a `demo` in the pack's catalog can be demonstrated. In a
+cockpit started with `--agent-hooks`, the agent calls `gym_demo_run` with
+the skill id, and the learner presses **F8**. Each step shows the author's
+`say` text and the command, waits for Enter, then runs it against the demo
+capture. The capture is copied to a private directory that `tcpdump` and
+`tshark` can read and exported as `$DEMO_CAPTURE` and `$CAPTURE_FILE`; a
+practice shell follows the last step. Only a skill id crosses from the
+agent to the cockpit, and the cockpit accepts it only when gymctl or an
+installed pack's catalog defines a demo for it. The commands always come
+from that catalog. `gymctl learn --demo` prints the same steps and their
+output without a cockpit, and marks the open repetition as assisted.
+
 ## Authoring
 
 On a prompted, generated answer field, set `skill` to a shared technique
-identifier. Set `buildsOn` to the key of an earlier focus field in the
-same exercise. Using the same skill in two exercises allows transfer
+identifier. Using the same skill in two exercises allows transfer
 practice. See the [shipping audit](../tasks/data-ops/shipping-audit/task.yaml)
 and [venue settlement](../tasks/data-ops/venue-settlement/task.yaml).
+Exercises that build their data with a generator command take part too,
+field by field, once a field has a `skill`. See
+[focused practice](FOCUS.md#authoring).
+
+`buildsOn` orders the steps. It names either
+
+- the key of an earlier field in the same exercise, or
+- a skill id taught by any exercise in the pack, written in kebab case.
+
+```yaml
+fields:
+  - key: ip_ttl
+    skill: header-ip
+    buildsOn: tshark-fields   # a skill taught by another exercise
+    prompt: "IPv4 TTL (decimal)"
+    type: int
+    expect: {fromKey: ".ip_ttl"}
+  - key: tcp_mss
+    skill: header-tcp
+    buildsOn: ip_ttl          # an earlier field of this exercise
+    prompt: "TCP MSS option value (decimal)"
+    type: int
+    expect: {fromKey: ".tcp_mss"}
+```
+
+A field key takes precedence over a skill of the same name. Before a step
+whose prerequisite skill has no first-try pass in any exercise, the planner
+returns a `foundation` step in the first exercise that teaches that skill.
+A pass anywhere satisfies it. A due review or an open repetition still
+comes first. `gymctl lesson <exercise>` only sees that exercise, so a
+prerequisite taught elsewhere is not enforced there.
+
+`gymctl author verify <pack>` reports a `buildsOn` skill that no field in
+the pack teaches. Verifying a single `task.yaml` skips that check.
+
+`gymctl skills` lists these answer-field skills under its mastery table,
+and `gymctl learner` and the `--learner` MCP tools report them per field.
+
 ### Skill catalog
 
 A pack may describe its skills in `skills.yaml` at the pack root. Answer

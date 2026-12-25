@@ -15,7 +15,13 @@ func (m Model) openPalette() (tea.Model, tea.Cmd) {
 		{ID: "check", Label: "Check solution", Shortcut: "Ctrl+K"},
 	}
 	if m.canDemo() {
-		items = append(items, ui.Command{ID: "demo row-filtering", Label: "Demo · Filter rows", Shortcut: "F8"}, ui.Command{ID: "demo weighted-totals", Label: "Demo · Weighted totals"})
+		for i, c := range m.demoChoices() {
+			item := ui.Command{ID: "demo " + c.Skill, Label: "Demo · " + c.Label}
+			if i == 0 {
+				item.Shortcut = "F8"
+			}
+			items = append(items, item)
+		}
 	}
 	if m.cfg.Observe {
 		label := "Mute observation nudges"

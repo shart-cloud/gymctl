@@ -162,6 +162,10 @@ func newSkillsCmd() *cobra.Command {
 			if len(skills) == 0 {
 				return fmt.Errorf("no ready exercises in this scope")
 			}
+			printFieldSkills(out, fieldSkills(cmd.Context(), in))
+			if plan, err := scopeSkillPlan(in); err == nil {
+				printSkillPlan(out, plan, 12)
+			}
 			fmt.Fprintln(out, "\nUse gymctl placement to sample skills or gymctl practice --skill <name> to focus.")
 			return nil
 		},

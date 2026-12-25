@@ -57,6 +57,10 @@ type QuestionPayload struct {
 }
 
 type Config struct {
+	// Demos lists the worked examples offered for the exercise; nil means the
+	// built-in ones. ResolveDemo turns a skill id into its fixed commands.
+	Demos              []DemoChoice
+	ResolveDemo        func(skill string) (instruction.Demo, error)
 	Teaching           learner.Patterns
 	AutoCoach          bool
 	SelectMove         SelectMove

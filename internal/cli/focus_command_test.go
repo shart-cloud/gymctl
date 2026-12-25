@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"gymctl/internal/focus"
+	"gymctl/internal/learner"
 )
 
 // fakeCaptureGenerator stands in for a pack's capture generator: it writes a
@@ -354,6 +355,97 @@ func TestFocusDiscardKeepsStaticMisses(t *testing.T) {
 	graded, err = check(fresh.Workspace, strconv.Itoa(captureSeed(t, fresh.Workspace)%255))
 	if err != nil || graded.Outcome != "first-try" {
 		t.Fatalf("first try on fresh data: %v %+v", err, graded)
+	}
+}
+
+func TestLessonFollowsSkillLadderAcrossExercises(t *testing.T) {
+	h, _ := newPacketPack(t)
+	outputFormat = "json"
+	plan := func() learner.Step {
+		t.Helper()
+		out, err := h.run(newLessonCmd(), "--plan")
+		var step learner.Step
+		if err != nil || json.Unmarshal([]byte(out), &step) != nil {
+			t.Fatalf("plan: %v %s", err, out)
+		}
+		return step
+	}
+	// pkt-decode sorts first, but its first field builds on a skill taught elsewhere.
+	if step := plan(); step.Kind != "foundation" || step.Exercise != "pkt-fields" || step.Field != "port" || !strings.Contains(step.Reason, "tshark-fields") {
+		t.Fatalf("first step: %+v", step)
+	}
+	out, err := h.run(newLessonCmd())
+	var started focusResult
+	if err != nil || json.Unmarshal([]byte(out), &started) != nil || started.Exercise != "pkt-fields" {
+		t.Fatalf("start: %v %s", err, out)
+	}
+	writeGymFile(t, filepath.Join(started.Workspace, "answer.txt"), strconv.Itoa(captureSeed(t, started.Workspace)))
+	out, err = h.run(newLessonCmd(), "--check")
+	var graded focusResult
+	if err != nil || json.Unmarshal([]byte(out), &graded) != nil || graded.Outcome != "first-try" {
+		t.Fatalf("check: %v %s", err, out)
+	}
+	if step := graded.Following; step == nil || step.Kind != "baseline" || step.Exercise != "pkt-decode" || step.Field != "ttl" {
+		t.Fatalf("after the prerequisite: %+v", step)
+	}
+	// One exercise alone cannot see the other's skill, so nothing is enforced.
+	out, err = h.run(newLessonCmd(), "pkt-decode", "--plan")
+	if err != nil || !strings.Contains(out, `"ttl"`) {
+		t.Fatalf("scoped plan: %v %s", err, out)
+	}
+	out, err = h.run(newLearnerCmd())
+	var report learner.Report
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil {
+		t.Fatalf("learner: %v %s", err, out)
+	}
+	got := map[string]string{}
+	for _, s := range report.Skills {
+		got[s.Name] = strings.Join(s.Prerequisites, ",") + "/" + strings.Join(s.FirstTry, ",")
+	}
+	want := map[string]string{"header-ip": "tshark-fields/", "header-tcp": "header-ip/", "tshark-fields": "/pkt-fields"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("skills: %v", got)
+	}
+}
+
+func TestLearnRoutesPacketGoals(t *testing.T) {
+	h, _ := newPacketPack(t)
+	for _, tc := range []struct {
+		name, goal string
+		args       []string
+		want       []string
+		wantErr    string
+	}{
+		{name: "tags of the teaching exercise", goal: "filter packets in a pcap with tcpdump", want: []string{"tshark-fields", "gymctl focus pkt-fields --field port"}},
+		{name: "skill id", goal: "read header fields with tshark", want: []string{"tshark-fields", "header-ip", "builds on tshark-fields"}},
+		{name: "coach is not consulted", goal: "decode IP headers in a capture", args: []string{"--coach"}, want: []string{"gymctl focus pkt-decode --field ttl"}},
+		{name: "no skill matches", goal: "colour rules in wireshark", wantErr: "no matching activity"},
+		{name: "unrelated goal", goal: "learn the piano", wantErr: "no matching activity"},
+		{name: "row goals still generate an activity", goal: "filter CSV rows", args: []string{"--plan"}, want: []string{"row-filtering"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := h.run(newLearnCmd(), append([]string{tc.goal}, tc.args...)...)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v %s", err, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in %s", want, out)
+				}
+			}
+			if strings.Contains(tc.goal, "pcap") && strings.Contains(out, "row-filtering") {
+				t.Errorf("packet goal routed to rows: %s", out)
+			}
+		})
+	}
+	if _, err := os.Stat(h.progress + ".focus.json"); !os.IsNotExist(err) {
+		t.Fatal("routing a goal saved learner state")
 	}
 }
 

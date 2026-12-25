@@ -18,6 +18,8 @@ func TestLearnerTools(t *testing.T) {
 			return learner.Report{}, errors.New("private/path")
 		}
 		return learner.Report{Teaching: map[string]learner.Patterns{name: {{PromptCounts: learner.PromptCounts{Context: "filter", Move: "predict", Shown: 2, Progress: 2}, Sessions: 2}}}, Skills: []learner.Skill{{Name: "filtering"}}, Sessions: []learner.Session{{Exercise: name, Commands: 3}}, Next: &learner.Step{Exercise: name, Kind: "review"}}, nil
+	}, func(_ context.Context, track string) (any, error) {
+		return map[string]string{"track": track}, nil
 	})
 	ctx := t.Context()
 	a, b := mcp.NewInMemoryTransports()

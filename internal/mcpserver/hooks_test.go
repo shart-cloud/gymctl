@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"gymctl/internal/instruction"
 	"gymctl/internal/termemu"
 )
 
@@ -16,6 +17,7 @@ func TestTerminalHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
+	h.AllowDemos(instruction.IsBuiltinSkill)
 	snap := func(int) (termemu.Snapshot, error) { return termemu.Snapshot{Active: true, Text: "draft"}, nil }
 	bridge, err := termemu.StartHookBridge(dir, snap, h)
 	if err != nil {

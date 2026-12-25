@@ -46,7 +46,7 @@ without ever exposing raw answer keys.`,
 						return learner.Report{}, err
 					}
 					return learnerReport(ctx, path, name)
-				})
+				}, skillPlanForTrack)
 			}
 			return srv.Run(cmd.Context(), &mcp.StdioTransport{})
 		},

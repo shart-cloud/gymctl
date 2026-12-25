@@ -11,7 +11,28 @@ import (
 
 // AddLearnerTools is enabled only by explicit consent on the stdio server.
 // Only the derived report crosses the boundary. Storage errors may include paths.
-func AddLearnerTools(srv *mcp.Server, read func(context.Context, string) (learner.Report, error)) {
+//
+// plan, when not nil, answers "what should this learner practise next" for a
+// track; gym_lesson returns it beside the next step when a track is given.
+func AddLearnerTools(srv *mcp.Server, read func(context.Context, string) (learner.Report, error), plan func(ctx context.Context, track string) (any, error)) {
+	type lessonArgs struct {
+		Exercise string `json:"exercise,omitempty" jsonschema:"Restrict the next step to this exercise"`
+		Track    string `json:"track,omitempty" jsonschema:"Also return the skill plan for this track (for example gx-ia): every skill in teaching order with status, reason, prerequisites and where to practise it"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "gym_lesson", Description: "Preview what to practise next without starting or grading it. Without a track it returns the next focused step from field evidence. With a track it returns {next, plan}: plan orders the track's skills from the pack's prerequisite graph, per-skill evidence, due reviews and weak telemetry topics, and plan.next is the skill to teach now."}, func(ctx context.Context, _ *mcp.CallToolRequest, a lessonArgs) (*mcp.CallToolResult, any, error) {
+		r, err := read(ctx, a.Exercise)
+		if err != nil {
+			return errorResult(errors.New("learner evidence unavailable; check the exercise, active exam and local learner state")), nil, nil
+		}
+		if a.Track == "" || plan == nil {
+			return jsonResult(r.Next), nil, nil
+		}
+		skills, err := plan(ctx, a.Track)
+		if err != nil {
+			return errorResult(err), nil, nil
+		}
+		return jsonResult(map[string]any{"next": r.Next, "plan": skills}), nil, nil
+	})
 	type skillArgs struct {
 		Skill string `json:"skill" jsonschema:"Skill name from gym_skills"`
 	}
@@ -83,7 +104,6 @@ func AddLearnerTools(srv *mcp.Server, read func(context.Context, string) (learne
 		}},
 		{"gym_history", "Read saved session counts, newest first. Nonzero exits can be intentional.", func(r learner.Report) any { return r.Sessions }},
 		{"gym_skills", "Read field skill relationships and distinct exercise evidence for first tries and delayed reviews.", func(r learner.Report) any { return r.Skills }},
-		{"gym_lesson", "Preview the next unscored learning activity without starting or grading it.", func(r learner.Report) any { return r.Next }},
 	} {
 		mcp.AddTool(srv, &mcp.Tool{Name: tool.name, Description: tool.description}, func(ctx context.Context, _ *mcp.CallToolRequest, a args) (*mcp.CallToolResult, any, error) {
 			r, err := read(ctx, a.Exercise)

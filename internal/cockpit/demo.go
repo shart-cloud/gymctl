@@ -2,12 +2,55 @@ package cockpit
 
 import (
 	"fmt"
+	"slices"
 
 	tea "charm.land/bubbletea/v2"
 
 	"gymctl/internal/instruction"
 	"gymctl/internal/termemu"
 )
+
+// DemoChoice is one worked example the cockpit can open.
+type DemoChoice struct {
+	Skill string
+	Label string
+}
+
+// BuiltinDemoChoices lists the worked examples that ship with gymctl.
+func BuiltinDemoChoices() []DemoChoice {
+	var choices []DemoChoice
+	for _, s := range instruction.BuiltinSkills() {
+		choices = append(choices, DemoChoice{Skill: s.ID, Label: s.Label})
+	}
+	return choices
+}
+
+// demoChoices are the examples offered for this exercise. Without a
+// configured list only the built-in ones exist.
+func (m Model) demoChoices() []DemoChoice {
+	if m.cfg.Demos != nil {
+		return m.cfg.Demos
+	}
+	return BuiltinDemoChoices()
+}
+
+// offersDemo reports whether the palette and the coach may offer a demo for
+// the skill. A demo an agent queued through the hooks is resolved separately.
+func (m Model) offersDemo(skill string) bool {
+	return slices.ContainsFunc(m.demoChoices(), func(c DemoChoice) bool { return c.Skill == skill })
+}
+
+// resolveDemo looks the skill's commands up. Nothing typed by a coach or sent
+// over the hook bridge reaches the demo shell: only the skill id does.
+func (m Model) resolveDemo(skill string) (instruction.Demo, error) {
+	if m.cfg.ResolveDemo != nil {
+		return m.cfg.ResolveDemo(skill)
+	}
+	if d, ok := instruction.BuiltinDemo(skill); ok {
+		return d, nil
+	}
+	return instruction.Demo{}, fmt.Errorf("no demo for %s", skill)
+}
 
 func (m Model) canDemo() bool {
 	return m.cfg.Terminal != nil && termemu.Available() && m.cfg.ExamSession == nil && !m.cfg.StrictLocked
@@ -28,7 +71,11 @@ func (m *Model) startDemo(skill string) error {
 		return nil
 	}
 	cols, rows := m.demoSize()
-	demo, err := instruction.StartDemo(skill, cols, rows)
+	spec, err := m.resolveDemo(skill)
+	var demo *instruction.DemoTerminal
+	if err == nil {
+		demo, err = instruction.StartDemoTerminal(spec, cols, rows)
+	}
 	if err != nil {
 		if m.cfg.Hooks != nil {
 			m.cfg.Hooks.EndDemo()
@@ -57,8 +104,12 @@ func (m Model) openDemo(skill string) (tea.Model, tea.Cmd) {
 		if skill == "" {
 			skill = m.coaching.offer
 		}
+		if choices := m.demoChoices(); skill == "" && len(choices) > 0 {
+			skill = choices[0].Skill
+		}
 		if skill == "" {
-			skill = "row-filtering"
+			m.statusNotice = "No worked example is available for this exercise"
+			return m, nil
 		}
 	}
 	if h := m.cfg.Hooks; h != nil && m.demo == nil {

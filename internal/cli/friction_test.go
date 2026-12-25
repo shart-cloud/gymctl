@@ -401,6 +401,35 @@ func TestCleanClosesFocusRepetitionsAndKeepsEvidence(t *testing.T) {
 	}
 }
 
+func TestLearnPrintsUnmetPrerequisiteCommand(t *testing.T) {
+	var out bytes.Buffer
+	skillActivity{
+		Skill: "header-ip", Exercise: "pkt-decode", Field: "ttl", Workspace: "/work/rep",
+		Unmet:     []string{"tshark-fields", "bpf-primitives"},
+		Questions: []activityQuestion{{Prompt: "What is the TTL?"}},
+	}.print(&out)
+	text := out.String()
+	for _, want := range []string{
+		"Prerequisites without a first-try pass: tshark-fields, bpf-primitives",
+		"Practise tshark-fields first with: gymctl learn tshark-fields",
+		"This repetition is open anyway",
+		"Workspace  /work/rep",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("learn output is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Index(text, "gymctl learn tshark-fields") > strings.Index(text, "Workspace ") {
+		t.Errorf("the prerequisite advice must come before the repetition:\n%s", text)
+	}
+
+	out.Reset()
+	skillActivity{Skill: "tshark-fields", Exercise: "pkt-fields", Field: "port", Workspace: "/work/rep", Questions: []activityQuestion{{Prompt: "Which port?"}}}.print(&out)
+	if strings.Contains(out.String(), "Practise ") {
+		t.Errorf("no prerequisite advice without unmet prerequisites:\n%s", out.String())
+	}
+}
+
 const tolerantTaskYAML = `apiVersion: gym.jerry.io/v1
 kind: Exercise
 metadata:

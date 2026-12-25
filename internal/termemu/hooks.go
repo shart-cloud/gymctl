@@ -32,6 +32,8 @@ type Hooks struct {
 	dir      string
 	changed  chan struct{}
 	sequence int
+	// demoAllowed decides which skills have a worked example. Nil allows none.
+	demoAllowed func(skill string) bool
 }
 
 func NewHooks(exercise string) (*Hooks, error) {
@@ -126,6 +128,16 @@ func (h *Hooks) wait(ctx context.Context, session string, after int) ([]Completi
 	return append([]Completion{}, h.state.Recent[len(h.state.Recent)-count:]...), nil
 }
 
+// AllowDemos sets which skills may be demonstrated. The cockpit passes a
+// lookup over the built-in examples and the installed packs' skill catalogs,
+// so a request can only name an example that already exists on this machine.
+// The request never carries a command.
+func (h *Hooks) AllowDemos(allowed func(skill string) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.demoAllowed = allowed
+}
+
 // ReserveDemo prevents a second request from replacing a live practice shell.
 func (h *Hooks) ReserveDemo(session, skill string) error {
 	h.mu.Lock()
@@ -133,7 +145,7 @@ func (h *Hooks) ReserveDemo(session, skill string) error {
 	if session != h.state.Session {
 		return errors.New("refresh the terminal snapshot")
 	}
-	if skill != "row-filtering" && skill != "weighted-totals" {
+	if h.demoAllowed == nil || !h.demoAllowed(skill) {
 		return errors.New("unsupported demonstration skill")
 	}
 	if h.state.Demo != "" {

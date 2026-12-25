@@ -111,13 +111,31 @@ func reportFromBook(path, name string, b *focus.Book, sessions []learner.Session
 		keys, byKey := focusFields(ex)
 		for _, k := range keys {
 			f := byKey[k]
-			fields = append(fields, learner.Field{Exercise: ex.Metadata.Name, Key: k, Skill: f.Skill, BuildsOn: f.BuildsOn, Evidence: h.Fields[k], Active: h.Active != nil && h.Active.Field == k})
+			fields = append(fields, learner.Field{Exercise: ex.Metadata.Name, Key: k, Skill: f.Skill, BuildsOn: f.BuildsOn, BuildsOnSkill: ex.Spec.Answers.BuildsOnSkill(f), Evidence: h.Fields[k], Active: h.Active != nil && h.Active.Field == k})
 		}
 	}
 	if !found && len(sessions) == 0 {
 		return empty, fmt.Errorf("exercise not found: %s", name)
 	}
 	return learner.Plan(fields, sessions, practiceNow()), nil
+}
+
+// lessonSkillPlan orders skills for `gymctl lesson --plan`.
+func lessonSkillPlan(path, track, exercise string) (skillPlan, error) {
+	b, err := focus.Load(path)
+	if err != nil {
+		return skillPlan{}, err
+	}
+	if track == "" && exercise != "" {
+		entries, err := lessonEntries(b)
+		if err != nil {
+			return skillPlan{}, err
+		}
+		if entry, ok := scenario.FindByName(entries, exercise); ok {
+			track = entry.Exercise.Metadata.Track
+		}
+	}
+	return buildSkillPlan(path, b, track, nil)
 }
 
 func printStep(out io.Writer, s *learner.Step) {
@@ -214,6 +232,7 @@ func newLearnerCmd() *cobra.Command {
 
 func newLessonCmd() *cobra.Command {
 	var plan, check bool
+	var track string
 	cmd := &cobra.Command{
 		Use:   "lesson [exercise]",
 		Short: "Choose and launch a focused step from your current evidence",
@@ -246,10 +265,22 @@ func newLessonCmd() *cobra.Command {
 				return fmt.Errorf("start a repetition with gymctl lesson first")
 			}
 			if plan || r.Next == nil {
+				// The skill plan covers the named track, or the track of the
+				// named exercise, or everything installed.
+				skills, err := lessonSkillPlan(path, track, name)
+				if err != nil && track != "" {
+					return err
+				}
 				if isJSONOutput() {
+					if track != "" {
+						return writeJSON(cmd.OutOrStdout(), map[string]any{"next": r.Next, "plan": skills})
+					}
 					return writeJSON(cmd.OutOrStdout(), r.Next)
 				}
 				printStep(cmd.OutOrStdout(), r.Next)
+				if plan && err == nil {
+					printSkillPlan(cmd.OutOrStdout(), skills, 12)
+				}
 				return nil
 			}
 			if !isJSONOutput() {
@@ -263,6 +294,7 @@ func newLessonCmd() *cobra.Command {
 		}}
 	cmd.Flags().BoolVar(&plan, "plan", false, "Preview the next step without starting it")
 	cmd.Flags().BoolVar(&check, "check", false, "Check the active repetition and recommend the next step")
+	cmd.Flags().StringVar(&track, "track", "", "With --plan, order this track's skills by prerequisites, evidence, due reviews and weak topics (for example gx-ia)")
 	cmd.MarkFlagsMutuallyExclusive("plan", "check")
 	return cmd
 }
