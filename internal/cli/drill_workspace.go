@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"gymctl/internal/focus"
 	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
 )
@@ -467,4 +468,46 @@ func cleanWorkspaces(gymDir string) error {
 		}
 	}
 	return os.RemoveAll(path)
+}
+
+// cleanFocusWorkspaces removes the workspaces of focused repetitions: focus/
+// in the gym directory and, for captures tcpdump could not read there, focus/
+// beside the relocated exercise workspaces. Their private answer keys live
+// under state/.focus, which clean removes with the rest of state/.
+//
+// Like cleanWorkspaces it never follows a link. RemoveAll removes a link, not
+// what it points at, and the relocated directory is only touched when it is a
+// real directory inside the private parent gymctl itself creates.
+func cleanFocusWorkspaces(gymDir string) error {
+	if err := os.RemoveAll(filepath.Join(gymDir, "focus")); err != nil {
+		return err
+	}
+	parent := filepath.Dir(captureWorkspaces(gymDir))
+	if err := checkWorkspaceParent(parent); err != nil {
+		// Missing, or not a directory gymctl made: nothing of ours is in it.
+		return nil
+	}
+	relocated := filepath.Join(parent, "focus")
+	info, err := os.Lstat(relocated)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	return os.RemoveAll(relocated)
+}
+
+// closeFocusRepetitions closes every unfinished focused repetition after its
+// workspace was removed, so `gymctl focus` starts a new one instead of
+// pointing at files that are gone. Evidence already recorded is kept.
+func closeFocusRepetitions() error {
+	path, err := resolveProgressFile()
+	if err != nil {
+		return err
+	}
+	return focus.Update(path, func(book *focus.Book) error {
+		for _, history := range book.Exercises {
+			// Discard keeps the misses of an unfinished repetition on record.
+			history.Discard(practiceNow())
+		}
+		return nil
+	})
 }

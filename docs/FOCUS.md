@@ -41,6 +41,45 @@ your own. Home also offers one focus action alongside your practice plan.
 - A first-try review pass clears the queue for that field. A miss sends it
   back to practice. Use `gymctl check` in the original exercise to earn credit.
 
+## Packet drills and other command-generated data
+
+Focus also works on an exercise whose data comes from a generator command,
+such as a pack drill that builds a new capture for each attempt. The pack
+author opts in by labelling answer fields with a `skill`.
+
+```sh
+gymctl focus gx-ia-decode-fields-001 --field ip_ttl
+gymctl focus gx-ia-decode-fields-001 --check
+```
+
+Each repetition runs the generator once with a new seed and copies what it
+wrote, binary captures included, into the workspace's `artifacts/`. Only
+the focused field is graded, against that repetition's own answer key. The
+key and a SHA-256 manifest of the artifacts stay under `~/.gym/state/.focus/`
+until the repetition is passed or discarded. They never enter the
+workspace, and the full exercise's attempt is left alone. A multiple-choice
+field lists its options in the prompt; answer with the letter or the value.
+
+When tcpdump's AppArmor profile blocks hidden home directories, a
+repetition with a capture is created under `~/gymctl-workspaces/focus/`
+instead of `~/.gym/focus/`. Use the printed path.
+
+### When the generator cannot run
+
+If the generator fails and the exercise allows `fallbackStatic`, focus copies
+the exercise's bundled artifacts and says so:
+
+```
+Not fresh data: the exercise's generator could not run, so this repetition
+uses its bundled static artifacts.
+```
+
+Static data always has the same answer, so a pass on it is counted once per
+field. Passing the same data again is recorded as `repeated-data`. It adds
+no first try, schedules nothing and cannot satisfy a delayed review, which
+stays due until the generator works. Without `fallbackStatic` or bundled
+artifacts, focus stops with the generator's error.
+
 Focus records first-try performance. It cannot tell whether you used outside
 help. Repetitions never award points, change mastery or advance a session.
 Focus is unavailable during an active exam.
@@ -53,6 +92,14 @@ Each learner file has a separate history beside it, for example
 content fingerprint. Progress export does not include this file. Each
 workspace under `~/.gym/focus/` keeps your artifacts and answer. Use
 `--discard` to close an unfinished repetition without deleting its files.
+A repetition discarded after a wrong answer or a demonstration is recorded
+as a miss, and the next repetition on the same data continues from it: a
+pass there counts as a correction, not as a first try. Fresh data starts
+clean.
+`gymctl clean` removes the repetition workspaces under `~/.gym/focus/` and
+`~/gymctl-workspaces/focus/` and their private keys, and closes unfinished
+repetitions; the counts and events in the history file are kept. It never
+follows a link placed at either path.
 No terminal input is recorded by focus.
 
 Use `--json` with focus commands for structured output. The opt-in
@@ -62,12 +109,21 @@ seeds or transcripts to the coach.
 
 ## Authoring
 
-Focus supports local declarative variants with a prompted input field
-using `expect.fromKey`. Generated choices become typed responses. Static
-choice lists and file hashes are excluded. Make the prompt self-contained.
+Focus supports two kinds of local exercise.
+
+- **Declarative variants.** Any prompted input field using `expect.fromKey`
+  is eligible. Generated choices become typed responses. Static choice
+  lists and file hashes are excluded.
+- **Command generators** with an `answerKey`. A prompted input field using
+  `expect.fromKey` is eligible once it carries a `skill`. Static choice
+  lists are kept as choices. File hashes are excluded. The generator must
+  write its answer key into `$GYM_GEN_OUT` on every run.
+
+Make the prompt self-contained.
 Add an optional `focusCue` alongside `prompt` to ask a diagnostic question
 after a miss. Artifact and answer-key templates can branch on
 `{{ if .review }}` for delayed reviews. Keep the prompt valid in both layouts.
 See [shipping-audit](../tasks/data-ops/shipping-audit/task.yaml) and
 [quarterly sales](../examples/variants/quarterly-sales-summary/task.yaml).
-Run `gymctl author verify .` to validate both paths offline.
+Run `gymctl author verify .` to validate both paths offline. Command
+generators are not run by `author verify`; start one repetition to test them.

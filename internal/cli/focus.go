@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,29 +20,46 @@ import (
 	"gymctl/internal/learner"
 	"gymctl/internal/practice"
 	"gymctl/internal/scenario"
-	"gymctl/internal/variants"
 )
 
 func focusFields(ex *scenario.Exercise) ([]string, map[string]scenario.AnswerField) {
 	var keys []string
 	fields := make(map[string]scenario.AnswerField)
-	if ex.Spec.Environment.Type != "local" || !ex.Spec.Generator.IsDeclarative() || ex.Spec.Answers == nil {
+	command := focusCommandGenerator(ex)
+	if ex.Spec.Environment.Type != "local" || (!ex.Spec.Generator.IsDeclarative() && !command) || ex.Spec.Answers == nil {
 		return keys, fields
 	}
 	for _, f := range ex.Spec.Answers.Fields {
-		if !f.TakesInput() || f.Expect == nil || f.Expect.FromKey == "" || f.Prompt == "" {
+		// A focus field is graded on fresh data: from the generated key, or
+		// by a grader command that is given that key.
+		keyed := f.Expect != nil && f.Expect.FromKey != ""
+		if !f.TakesInput() || (!keyed && f.Grader == nil) || f.Prompt == "" {
+			continue
+		}
+		// A command generator is opted in field by field: only an answer the
+		// author labelled with a skill is offered for separate practice.
+		if command && strings.TrimSpace(f.Skill) == "" {
 			continue
 		}
 		if f.FieldType() == "choice" {
-			if f.Distractors == nil {
+			switch {
+			case f.Distractors != nil:
+				f.Type, f.CaseInsensitive, f.Choices, f.Distractors = "text", true, nil, nil
+			case !command:
 				continue
 			}
-			f.Type, f.CaseInsensitive, f.Choices, f.Distractors = "text", true, nil, nil
 		}
 		keys = append(keys, f.Key)
 		fields[f.Key] = f
 	}
 	return keys, fields
+}
+
+// focusCommandGenerator reports whether the exercise builds its data with an
+// external command that also writes the answer key the fields are graded from.
+func focusCommandGenerator(ex *scenario.Exercise) bool {
+	gen := ex.Spec.Generator
+	return gen.IsCommand() && strings.TrimSpace(gen.AnswerKey) != ""
 }
 
 // Only explicit, non-exam submissions reach this hook. A blank or unreadable
@@ -53,7 +71,7 @@ func observeFocus(ex *scenario.Exercise, r checks.Report) string {
 	}
 	var missed []string
 	for _, result := range r.Results {
-		if _, ok := fields[result.SubmittedField]; ok && !result.Passed {
+		if _, ok := fields[result.SubmittedField]; ok && !result.Passed && !result.Ungraded {
 			missed = append(missed, result.SubmittedField)
 		}
 	}
@@ -83,6 +101,19 @@ func observeFocus(ex *scenario.Exercise, r checks.Report) string {
 		return "Could not save focus history: " + err.Error()
 	}
 	return fmt.Sprintf("Practice %s separately with gymctl focus %s", key, ex.Metadata.Name)
+}
+
+// gradeFocusValue grades one value of a repetition the way a full check does.
+// A field with a grader command runs it against the repetition's workspace and
+// its private answer key.
+func gradeFocusValue(ctx context.Context, entry *scenario.CatalogEntry, f scenario.AnswerField, value string, m *focusMaterial, gymDir, workspace string) checks.Result {
+	paths := checks.Paths{TaskDir: entry.Dir, PackDir: packRootFor(entry.Dir), Workspace: workspace}
+	if key := filepath.Join(focusPrivateDir(gymDir, workspace), privateKeyFilename); f.Grader != nil {
+		if info, err := os.Stat(key); err == nil && info.Mode().IsRegular() {
+			paths.AnswerKey = key
+		}
+	}
+	return checks.GradeTypedAnswer(ctx, f, value, m.key, paths)
 }
 
 type focusOptions struct {
@@ -167,7 +198,7 @@ func (o *focusOptions) run(cmd *cobra.Command, args []string) error {
 	}
 	keys, fields := focusFields(entry.Exercise)
 	if len(keys) == 0 {
-		return fmt.Errorf("%s needs a local declarative variant with prompted, generated answers", name)
+		return fmt.Errorf("%s has no focus fields: it needs a local declarative variant with prompted, generated answers, or a command generator with an answerKey and prompted answer fields labelled with a skill", name)
 	}
 	h := b.For(name)
 	result := focusResult{Exercise: name, Fields: h.Fields}
@@ -185,11 +216,17 @@ func (o *focusOptions) run(cmd *cobra.Command, args []string) error {
 		if h.Active == nil {
 			return fmt.Errorf("no active repetition")
 		}
-		h.Active = nil
+		private := focusPrivateDir(dir, h.Active.Workspace)
+		result.Field = h.Active.Field
+		result.Outcome = h.Discard(now)
 		if err := b.Save(path); err != nil {
 			return err
 		}
+		_ = os.RemoveAll(private)
 		result.Message = "Repetition closed. Workspace files were left in place."
+		if h.Fields[result.Field].Abandoned != nil {
+			result.Message += " Its misses stay on record: a repetition on the same data continues from them."
+		}
 		return result.print(cmd)
 	}
 	key := o.field
@@ -216,13 +253,17 @@ func (o *focusOptions) run(cmd *cobra.Command, args []string) error {
 }
 
 type focusResult struct {
-	Lesson    *learner.Step              `json:"lesson,omitempty"`
-	Following *learner.Step              `json:"following,omitempty"`
-	Exercise  string                     `json:"exercise"`
-	Field     string                     `json:"field,omitempty"`
-	Prompt    string                     `json:"prompt,omitempty"`
-	Workspace string                     `json:"workspace,omitempty"`
-	Outcome   string                     `json:"outcome,omitempty"`
+	Lesson    *learner.Step `json:"lesson,omitempty"`
+	Following *learner.Step `json:"following,omitempty"`
+	Exercise  string        `json:"exercise"`
+	Field     string        `json:"field,omitempty"`
+	Prompt    string        `json:"prompt,omitempty"`
+	Workspace string        `json:"workspace,omitempty"`
+	Static    bool          `json:"static,omitempty"`
+	Outcome   string        `json:"outcome,omitempty"`
+	// Reason is what a field's grader command said about the value. It
+	// describes the learner's answer and never holds an answer-key value.
+	Reason    string                     `json:"reason,omitempty"`
 	Message   string                     `json:"message,omitempty"`
 	Next      string                     `json:"next,omitempty"`
 	Available []string                   `json:"available,omitempty"`
@@ -241,6 +282,9 @@ func (r focusResult) print(cmd *cobra.Command) error {
 	}
 	if r.Workspace != "" {
 		fmt.Fprintln(out, "Workspace  ", r.Workspace)
+	}
+	if r.Reason != "" {
+		fmt.Fprintln(out, "Grader    ", r.Reason)
 	}
 	if r.Message != "" {
 		fmt.Fprintln(out, r.Message)
@@ -298,50 +342,52 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 		seed = h.Active.Seed
 		review = h.Active.Review
 	}
-	v, err := variants.Generate(ex.Spec.Generator.Variants, variants.Options{Review: review, ExerciseName: name, TaskDir: entry.Dir, Seed: seed})
+	m, err := o.material(cmd.Context(), entry, h.Active, dir, seed, review)
 	if err != nil {
 		return err
 	}
-	if err := checks.VerifyAnswerField(f, v.AnswerKey, false); err != nil {
+	defer m.cleanup()
+	if err := checks.VerifyAnswerField(f, m.key, false); err != nil {
 		return fmt.Errorf("verify focus field: %w", err)
 	}
 	// Changing curriculum metadata cannot invalidate a repetition in progress.
 	gradingField := f
 	gradingField.Skill, gradingField.BuildsOn = "", ""
-	data, err := json.Marshal([]any{gradingField, v.Artifacts, v.AnswerKey})
+	data, err := json.Marshal(append([]any{gradingField}, m.digest...))
 	if err != nil {
 		return err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
-	if h.Active != nil && h.Active.Digest != digest {
+	if h.Active != nil && !m.fresh && h.Active.Digest != digest {
 		return fmt.Errorf("exercise changed; use --discard and start a new repetition")
 	}
 	if h.Active == nil || o.reset {
-		root := filepath.Join(dir, "focus")
-		if err := os.MkdirAll(root, 0o700); err != nil {
+		root, err := focusRoot(dir, m.capture)
+		if err != nil {
 			return err
 		}
 		workspace, err := os.MkdirTemp(root, "rep-")
 		if err != nil {
 			return err
 		}
-		if err := variants.WriteArtifacts(filepath.Join(workspace, "artifacts"), v.Artifacts); err != nil {
+		if err := m.write(workspace); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(workspace, "answer.txt"), nil, 0o644); err != nil {
 			return err
 		}
 		if h.Active != nil {
-			h.Active.Workspace = workspace
+			_ = os.RemoveAll(focusPrivateDir(dir, h.Active.Workspace))
+			h.Retarget(workspace, digest, m.static)
 		} else {
-			h.Begin(focus.Rep{Guided: o.capture != nil, Field: f.Key, Seed: seed, Workspace: workspace, Digest: digest}, now)
+			h.Begin(focus.Rep{Guided: o.capture != nil, Field: f.Key, Seed: seed, Workspace: workspace, Digest: digest, Static: m.static}, now)
 		}
 		if err := b.Save(path); err != nil {
 			return err
 		}
 	}
 	rep := h.Active
-	result := focusResult{Exercise: name, Field: f.Key, Prompt: f.Prompt, Workspace: rep.Workspace}
+	result := focusResult{Exercise: name, Field: f.Key, Prompt: focusPrompt(f), Workspace: rep.Workspace, Static: rep.Static}
 	result.Lesson = o.lesson
 	if o.probe {
 		_, eligible := focusFields(ex)
@@ -349,7 +395,7 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 		if !ok || rep.Review || rep.Retries == 0 {
 			return fmt.Errorf("an intermediate check is available after a miss on a combined task outside review")
 		}
-		if err := checks.VerifyAnswerField(base, v.AnswerKey, false); err != nil {
+		if err := checks.VerifyAnswerField(base, m.key, false); err != nil {
 			return err
 		}
 		raw, err := os.ReadFile(filepath.Join(rep.Workspace, "checkpoint.txt"))
@@ -359,7 +405,11 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 		if len(strings.TrimSpace(string(raw))) == 0 {
 			return fmt.Errorf("checkpoint.txt needs a value")
 		}
-		pass := checks.CheckTypedAnswer(base, string(raw), v.AnswerKey)
+		probed := gradeFocusValue(cmd.Context(), entry, base, strings.TrimSpace(string(raw)), m, dir, rep.Workspace)
+		if probed.Ungraded {
+			return fmt.Errorf("%s; the intermediate check was not counted", probed.Message)
+		}
+		pass := probed.Passed
 		result.Outcome = h.Probe(base.Key, pass, now)
 		result.Message = "The intermediate value differs. A fresh prerequisite repetition is queued. " + base.FocusCue
 		if pass {
@@ -380,6 +430,9 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 		if rep.Review {
 			result.Message = "Delayed review · Try it without help.\n" + result.Message
 		}
+		if rep.Static {
+			result.Message = focusStaticNotice(m.note) + "\n" + result.Message
+		}
 		if o.capture != nil {
 			*o.capture = result
 			return nil
@@ -394,10 +447,22 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 	if value == "" {
 		return fmt.Errorf("write a value to %s first", filepath.Join(rep.Workspace, "answer.txt"))
 	}
-	pass := checks.CheckTypedAnswer(f, value, v.AnswerKey)
+	graded := gradeFocusValue(cmd.Context(), entry, f, value, m, dir, rep.Workspace)
+	if graded.Ungraded {
+		// A grader that could not run says nothing about the learner.
+		return fmt.Errorf("%s; the repetition was not counted", graded.Message)
+	}
+	pass := graded.Passed
+	if f.Grader != nil || (!pass && graded.Shape) {
+		// A grader's reason, or what is wrong with how the value is written.
+		result.Reason = graded.Message
+	}
 	result.Outcome = h.Grade(pass, now)
 	if err := b.Save(path); err != nil {
 		return err
+	}
+	if pass {
+		_ = os.RemoveAll(focusPrivateDir(dir, rep.Workspace))
 	}
 	result.Fields = h.Fields
 	switch result.Outcome {
@@ -413,6 +478,8 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 		if o.capture == nil {
 			result.Message = "Corrected. Try fresh data with gymctl focus " + name + " --field " + f.Key
 		}
+	case "repeated-data":
+		result.Message = "Correct, but you already passed this exact static data, so it is not counted as a new first try or a delayed review. Fresh data needs the exercise's generator to run."
 	case "reviewed":
 		result.Message = "Delayed review passed on the first try."
 		if o.capture == nil {
@@ -447,6 +514,9 @@ func (o *focusOptions) runFocus(cmd *cobra.Command, entry *scenario.CatalogEntry
 			}
 			if result.Outcome == "reviewed" {
 				result.Message = "Delayed review passed on the first try."
+			}
+			if result.Outcome == "repeated-data" {
+				result.Message = "Correct, but you already passed this exact static data, so it is not counted. Fresh data needs the exercise's generator to run."
 			}
 			if due := h.Fields[f.Key].Due; due != nil {
 				result.Message += " Review after " + due.Format(time.RFC3339)

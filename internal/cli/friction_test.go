@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gymctl/internal/focus"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
 )
@@ -307,6 +308,99 @@ func TestPassAfterFailedCheckIsCorrectedNotFirstTry(t *testing.T) {
 	}
 }
 
+func TestCleanFocusWorkspaces(t *testing.T) {
+	home := t.TempDir()
+	gym := filepath.Join(home, ".gym")
+	parent := filepath.Dir(captureWorkspaces(gym))
+	inGym := filepath.Join(gym, "focus", "rep-1", "answer.txt")
+	relocated := filepath.Join(parent, "focus", "rep-2", "artifacts", "capture.pcap")
+	workdir := filepath.Join(parent, "workdir", "drill", "answer.txt")
+	for _, path := range []string{inGym, relocated, workdir} {
+		writeGymFile(t, path, "x")
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanFocusWorkspaces(gym); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{filepath.Join(gym, "focus"), filepath.Join(parent, "focus")} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s was not removed: %v", gone, err)
+		}
+	}
+	if _, err := os.Stat(workdir); err != nil {
+		t.Errorf("focus cleanup removed an exercise workspace: %v", err)
+	}
+
+	// Links are removed or left alone, never followed.
+	outside := filepath.Join(home, "thesis")
+	writeGymFile(t, filepath.Join(outside, "chapter.txt"), "keep")
+	if err := os.Symlink(outside, filepath.Join(gym, "focus")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(parent, "focus")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanFocusWorkspaces(gym); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "chapter.txt")); err != nil {
+		t.Fatalf("cleanup followed a link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(gym, "focus")); !os.IsNotExist(err) {
+		t.Errorf("the link in the gym directory should be removed: %v", err)
+	}
+
+	// A parent that is not gymctl's private directory is not touched.
+	if err := os.Remove(filepath.Join(parent, "focus")); err != nil {
+		t.Fatal(err)
+	}
+	writeGymFile(t, filepath.Join(parent, "focus", "notes.txt"), "mine")
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanFocusWorkspaces(gym); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "focus", "notes.txt")); err != nil {
+		t.Fatalf("cleanup removed files from a directory that is not private to gymctl: %v", err)
+	}
+}
+
+func TestCleanClosesFocusRepetitionsAndKeepsEvidence(t *testing.T) {
+	h := newPracticeHarness(t)
+	book, err := focus.Load(h.progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := book.For("practice-alpha")
+	history.Fields["port"] = &focus.Evidence{Misses: 2, Stage: "practice"}
+	workspace := filepath.Join(h.gymDir, "focus", "practice-alpha-1")
+	history.Active = &focus.Rep{Field: "port", Workspace: workspace}
+	if err := book.Save(h.progress); err != nil {
+		t.Fatal(err)
+	}
+	writeGymFile(t, filepath.Join(workspace, "answer.txt"), "80\n")
+	writeGymFile(t, filepath.Join(focusPrivateDir(h.gymDir, workspace), privateKeyFilename), "{}")
+
+	if out, err := h.run(newCleanCmd()); err != nil {
+		t.Fatalf("clean: %v\n%s", err, out)
+	}
+	for _, gone := range []string{workspace, filepath.Join(h.gymDir, "state", ".focus")} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s was not removed: %v", gone, err)
+		}
+	}
+	book, err = focus.Load(h.progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := book.For("practice-alpha"); got.Active != nil || got.Fields["port"] == nil || got.Fields["port"].Misses != 2 {
+		t.Fatalf("after clean: active=%+v fields=%+v", got.Active, got.Fields)
+	}
+}
+
 const tolerantTaskYAML = `apiVersion: gym.jerry.io/v1
 kind: Exercise
 metadata:
@@ -372,5 +466,19 @@ func TestTolerantAnswerTypesEndToEnd(t *testing.T) {
 	printAnswerHelp(&help, entry.Exercise)
 	if !strings.Contains(help.String(), "YYYY-MM-DDTHH:MM:SSZ") || !strings.Contains(help.String(), "trailing dot") {
 		t.Errorf("answer help does not describe the accepted forms:\n%s", help.String())
+	}
+}
+
+func TestFocusOffersTolerantFields(t *testing.T) {
+	ex := &scenario.Exercise{}
+	ex.Spec.Environment.Type = "local"
+	ex.Spec.Generator = &scenario.GeneratorSpec{Command: []string{"gen"}, AnswerKey: "key.json"}
+	ex.Spec.Answers = &scenario.AnswerSpec{Fields: []scenario.AnswerField{
+		{Key: "first_contact_utc", Skill: "zeek-conn", Prompt: "UTC time of first contact", Type: scenario.TypeUTCTimestamp, Expect: &scenario.AnswerExpect{FromKey: ".first"}},
+		{Key: "c2_domain", Skill: "zeek-dns", Prompt: "C2 domain", Type: scenario.TypeHostname, Expect: &scenario.AnswerExpect{FromKey: ".domain"}},
+	}}
+	keys, fields := focusFields(ex)
+	if len(keys) != 2 || fields["first_contact_utc"].FieldType() != scenario.TypeUTCTimestamp || fields["c2_domain"].FieldType() != scenario.TypeHostname {
+		t.Fatalf("focus fields = %v %+v", keys, fields)
 	}
 }
