@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"gymctl/internal/checks"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/mcpserver"
+	"gymctl/internal/pack"
 	"gymctl/internal/progress"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
@@ -23,7 +27,7 @@ func evaluateExercise(ctx context.Context, ex *scenario.Exercise, dir string) (c
 	if err := exportCheckEnv(ex, dir); err != nil {
 		return checks.Report{}, err
 	}
-	paths := checks.Paths{TaskDir: dir}
+	paths := checks.Paths{TaskDir: dir, PackDir: packRootFor(dir)}
 	if ex.Spec.Environment.Type == "docker" || ex.Spec.Answers != nil {
 		workspace, err := resolveWorkDir(ex.Metadata.Name)
 		if err != nil {
@@ -41,10 +45,17 @@ func evaluateExercise(ctx context.Context, ex *scenario.Exercise, dir string) (c
 	return checks.Evaluate(ctx, ex, paths)
 }
 
+// packRootFor returns the root of the pack that holds taskDir, for field
+// grader commands. Empty lets the grader assume tasks/<track>/<exercise>.
+func packRootFor(taskDir string) string {
+	root, _ := pack.FindPackRoot(taskDir)
+	return root
+}
+
 func checkSummary(name string, r checks.Report) *mcpserver.CheckSummary {
 	sum := &mcpserver.CheckSummary{Exercise: name, AllPassed: r.AllPassed(), PassedCount: r.PassedCount, TotalCount: len(r.Results)}
 	for _, c := range r.Results {
-		sum.Checks = append(sum.Checks, mcpserver.SafeCheckOutcome{Name: c.Name, Passed: c.Passed, Message: c.Message})
+		sum.Checks = append(sum.Checks, mcpserver.SafeCheckOutcome{Name: c.Name, Passed: c.Passed, Message: c.Message, Ungraded: c.Ungraded, BlockedBy: c.BlockedBy})
 	}
 	return sum
 }
@@ -76,6 +87,134 @@ type checkCompletion struct {
 	score     int
 	debrief   *exerciseDebrief
 	exam      bool
+	// nothingToGrade marks a failed check that found no learner answers or
+	// work product. It is reported as such and never recorded as a failure.
+	nothingToGrade bool
+	// couldNotGrade marks a check in which nothing was wrong except graders
+	// that could not run. That is a harness problem: no failure is recorded.
+	couldNotGrade bool
+}
+
+// couldNotGradeNote is shown when a grader command could not run.
+const couldNotGradeNote = "Could not grade: a grader for this exercise failed to run. That is a problem with the exercise or its tools, not with your answer, and it was not recorded as a failed attempt."
+
+// failedChecksFilename counts the failed check submissions of the attempt in
+// progress, beside the attempt state and outside the learner's workspace.
+const failedChecksFilename = "failed-checks"
+
+func failedChecksPath(exerciseName string) (string, error) {
+	dir, err := resolveAttemptStateDir(exerciseName)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, failedChecksFilename), nil
+}
+
+// failedChecks returns how many checks have failed in the current attempt.
+func failedChecks(exerciseName string) int {
+	path, err := failedChecksPath(exerciseName)
+	if err != nil {
+		return 0
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// noteFailedCheck records one more failed check for the current attempt, so
+// a later pass is known to be corrected, not first-try.
+func noteFailedCheck(exerciseName string) error {
+	path, err := failedChecksPath(exerciseName)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(strconv.Itoa(failedChecks(exerciseName)+1)+"\n"), 0o600)
+}
+
+// clearFailedChecks starts the count again for a new attempt.
+func clearFailedChecks(exerciseName string) {
+	if path, err := failedChecksPath(exerciseName); err == nil {
+		_ = os.Remove(path)
+	}
+}
+
+// nothingToGradeNote is shown instead of a failure verdict when a check runs
+// before the learner has answered or produced anything.
+const nothingToGradeNote = "Nothing to grade yet: no answers or work files found. This check was not recorded as a failed attempt."
+
+// hasLearnerWork reports whether a check had anything of the learner's to
+// grade: a typed answer, a selected multiple-choice option, or a file they
+// created in the drill workspace. A failed check without any of these is an
+// unanswered question, not a wrong answer, so it must not count as a failed
+// attempt in telemetry, focus history or readiness.
+//
+// Work inside a cluster or container cannot be seen from here, so those
+// exercises always count as attempted unless typed answers are their only
+// grading and none was given.
+func hasLearnerWork(ex *scenario.Exercise, r checks.Report) bool {
+	for i, res := range r.Results {
+		if res.SubmittedField != "" {
+			return true
+		}
+		if i >= r.PracticalCount && (res.Passed || (res.Message != "no answer selected" && res.Message != "question not found in lab.md")) {
+			return true
+		}
+	}
+	if ex.Spec.Environment.Type != "local" && (ex.Spec.Answers == nil || len(ex.Spec.Checks) > 0) {
+		return true
+	}
+	workDir, err := resolveWorkDir(ex.Metadata.Name)
+	if err != nil {
+		return true
+	}
+	return workspaceHasLearnerFiles(workDir, ex)
+}
+
+// workspaceHasLearnerFiles reports whether the workspace holds anything the
+// learner made. The staged artifacts, QUESTION.md, the archive of an earlier
+// attempt and the typed-answer file (graded field by field) do not count, and
+// neither does a dotfile or an empty file or directory.
+func workspaceHasLearnerFiles(workDir string, ex *scenario.Exercise) bool {
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		return false
+	}
+	answerFile := "answer.txt"
+	if ex.Spec.Answers != nil && strings.TrimSpace(ex.Spec.Answers.File) != "" {
+		answerFile = filepath.Clean(ex.Spec.Answers.File)
+	}
+	for _, e := range entries {
+		switch e.Name() {
+		case workspaceArtifactsDir, workspaceQuestionFile, answerFile:
+			continue
+		}
+		if isWorkspaceArchive(e.Name()) {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), ".") {
+			// Tool state such as shell history, not an answer.
+			continue
+		}
+		if e.IsDir() {
+			if children, err := os.ReadDir(filepath.Join(workDir, e.Name())); err == nil && len(children) > 0 {
+				return true
+			}
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // finishCheck is for explicit learner checks only. Exam attempts belong to
@@ -86,11 +225,34 @@ func finishCheck(ex *scenario.Exercise, r checks.Report, elapsedSec int64, sessi
 		return checkCompletion{}, err
 	}
 	if inExam {
+		// A practice-mode exam shows check results before submission. A miss
+		// is remembered so the submitted pass counts as corrected, not as a
+		// first try. (A strict exam never gets this far: it shows no results.)
+		if !r.AllPassed() && !r.OnlyUngraded() && hasLearnerWork(ex, r) {
+			if err := noteFailedCheck(ex.Metadata.Name); err != nil {
+				return checkCompletion{}, fmt.Errorf("record failed check: %w", err)
+			}
+		}
 		return checkCompletion{exam: true}, nil
 	}
+	if !r.AllPassed() && !hasLearnerWork(ex, r) {
+		return checkCompletion{nothingToGrade: true, focusNote: nothingToGradeNote}, nil
+	}
+	if !r.AllPassed() && r.OnlyUngraded() {
+		// Nothing shows the learner was wrong, so nothing is recorded.
+		return checkCompletion{couldNotGrade: true, focusNote: couldNotGradeNote}, nil
+	}
 	if !r.AllPassed() {
+		// FailedNames leaves out answers whose grader could not run.
 		recordExerciseTelemetry(ex, telemetry.EventCheckFail, r.FailedNames, "", 0, elapsedSec)
-		return checkCompletion{focusNote: observeFocus(ex, r)}, nil
+		if err := noteFailedCheck(ex.Metadata.Name); err != nil {
+			return checkCompletion{}, fmt.Errorf("record failed check: %w", err)
+		}
+		note := observeFocus(ex, r)
+		if len(r.UngradedNames) > 0 {
+			note = strings.TrimSpace(couldNotGradeNote + "\n" + note)
+		}
+		return checkCompletion{focusNote: note}, nil
 	}
 	score, d, err := markCompleted(ex, r, elapsedSec)
 	if err != nil {
@@ -172,7 +334,9 @@ func markCompleted(exercise *scenario.Exercise, report checks.Report, elapsedSec
 		DurationSeconds: durationSec,
 		HintsUsed:       entry.HintsUsed,
 		CoachTierUsed:   coachTier,
+		FailedChecks:    failedChecks(exercise.Metadata.Name),
 	}, targetSec)
+	clearFailedChecks(exercise.Metadata.Name)
 
 	if err := progress.Save(path, progressFile); err != nil {
 		return 0, nil, err

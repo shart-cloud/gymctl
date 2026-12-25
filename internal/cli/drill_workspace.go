@@ -374,6 +374,13 @@ func listWorkspaceArtifacts(workDir string) []string {
 	return files
 }
 
+// isWorkspaceArchive reports whether a workspace entry is an archive of
+// earlier work: previous-attempt/, which each fresh attempt replaces, or a
+// previous-attempt-<exam session>/ directory, which nothing ever replaces.
+func isWorkspaceArchive(name string) bool {
+	return name == workspacePreviousDir || strings.HasPrefix(name, workspacePreviousDir+"-")
+}
+
 // archivePreviousAttempt moves everything the user created in the workspace
 // into previous-attempt/, replacing any older archive.
 func archivePreviousAttempt(workDir string) error {

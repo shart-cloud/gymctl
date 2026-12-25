@@ -39,7 +39,7 @@ func RecordAttempt(file *File, rec AttemptRecord, targetSeconds int64) {
 	if rec.ID == "" {
 		rec.ID = fmt.Sprintf("att-%d-%d", now.Unix(), len(file.AttemptLog)+1)
 	}
-	rec.ColdSolve = rec.Passed && rec.HintsUsed == 0 && rec.CoachTierUsed == 0
+	rec.ColdSolve = rec.Passed && rec.HintsUsed == 0 && rec.CoachTierUsed == 0 && rec.FailedChecks == 0
 
 	file.AttemptLog = append(file.AttemptLog, rec)
 

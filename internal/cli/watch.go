@@ -254,19 +254,38 @@ func renderWatchFrame(w io.Writer, entry *scenario.CatalogEntry, report checks.R
 	fmt.Fprintln(w, ProgressBar(report.PassedCount, len(report.Results), 20))
 	fmt.Fprintln(w)
 	for _, r := range report.Results {
-		msg := ""
-		if opts.verbose && r.Message != "" {
-			msg = r.Message
-		}
-		fmt.Fprintf(w, "  %s\n", FormatCheckResult(r.Name, r.Passed, msg))
+		fmt.Fprintf(w, "  %s\n", watchResultLine(r, opts.verbose))
 	}
 	fmt.Fprintln(w)
 
+	if !report.AllPassed() && report.OnlyUngraded() {
+		// Nothing is wrong except a grader that could not run.
+		ColorWarning.Fprintln(w, couldNotGradeNote)
+		fmt.Fprintln(w)
+	}
 	if !report.AllPassed() {
 		pet.RenderCLI(w, entry.Exercise.Spec.JerryDialog, "onCheckFail", entry.Exercise.Metadata.Name)
 		fmt.Fprintln(w)
 		ColorDim.Fprintln(w, "  Press Ctrl+C to stop watching.")
 	}
+}
+
+// watchResultLine renders one result the way `gymctl check` does: an answer
+// whose grader could not run is a harness problem, not a failure, and a
+// check that failed for a reason an earlier check already gave is shown as
+// blocked by that check instead of repeating the reason.
+func watchResultLine(r checks.Result, verbose bool) string {
+	switch {
+	case r.Ungraded:
+		return fmt.Sprintf("%s %s%s", ColorWarning.Sprintf("[%s]", IconWarning), r.Name, ColorDim.Sprintf(" - %s", r.Message))
+	case r.BlockedBy != "" && !r.Passed:
+		return FormatCheckResult(r.Name, false, fmt.Sprintf("blocked by the same problem as %q", r.BlockedBy))
+	}
+	msg := ""
+	if verbose {
+		msg = r.Message
+	}
+	return FormatCheckResult(r.Name, r.Passed, msg)
 }
 
 func clearScreen(w io.Writer) {

@@ -343,6 +343,9 @@ func renderReviewDebrief(out io.Writer, d review.Debrief) {
 	fmt.Fprintln(out)
 	ColorBold.Fprintln(out, "Results")
 	passedLine := fmt.Sprintf("%d/%d  (%d independent, %d assisted)", d.Passed, d.Total, d.IndependentSolves, d.AssistedSolves)
+	if d.CorrectedSolves > 0 {
+		passedLine = fmt.Sprintf("%d/%d  (%d independent, %d corrected after a failed check, %d assisted)", d.Passed, d.Total, d.IndependentSolves, d.CorrectedSolves, d.AssistedSolves)
+	}
 	if d.Unfinished > 0 {
 		passedLine += fmt.Sprintf(" · %d unfinished", d.Unfinished)
 	}
@@ -472,7 +475,8 @@ func renderReviewHistory(out io.Writer, report review.HistoryReport) {
 			target = "-"
 		}
 		passed := fmt.Sprintf("%d/%d", s.Passed, s.Total)
-		indAst := fmt.Sprintf("%d/%d", s.IndependentSolves, s.AssistedSolves)
+		// A corrected solve is not independent, so it is shown with the assisted ones.
+		indAst := fmt.Sprintf("%d/%d", s.IndependentSolves, s.AssistedSolves+s.CorrectedSolves)
 		solveTime := "—"
 		if s.TimedSolves > 0 {
 			solveTime = review.FormatDuration(s.RecordedSolveSeconds)

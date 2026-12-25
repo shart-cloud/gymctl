@@ -52,12 +52,23 @@ type CheckSummary struct {
 	PassedCount int                `json:"passedCount"`
 	TotalCount  int                `json:"totalCount"`
 	Checks      []SafeCheckOutcome `json:"checks"`
+	// NothingToGrade is true when the learner had not answered or produced
+	// anything yet. Such a check is never recorded as a failure.
+	NothingToGrade bool `json:"nothingToGrade,omitempty"`
+	// CouldNotGrade is true when nothing was wrong except a grader that
+	// could not run. Such a check is never recorded as a failure.
+	CouldNotGrade bool `json:"couldNotGrade,omitempty"`
 }
 
 type SafeCheckOutcome struct {
 	Name    string `json:"name"`
 	Passed  bool   `json:"passed"`
 	Message string `json:"message,omitempty"`
+	// Ungraded marks an answer whose grader could not run: a harness
+	// problem, not evidence that the learner got it wrong.
+	Ungraded bool `json:"ungraded,omitempty"`
+	// BlockedBy names an earlier check that failed for the same reason.
+	BlockedBy string `json:"blockedBy,omitempty"`
 }
 
 type HintSnapshot struct {

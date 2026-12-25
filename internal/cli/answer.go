@@ -66,8 +66,11 @@ func newAnswerCmd() *cobra.Command {
 				ansPath = filepath.Join(workDir, ansPath)
 			}
 
-			existing := readExistingKV(ansPath)
+			fields := exercise.Spec.Answers.Fields
+			format := exercise.Spec.Answers.Format
+			existing := readAnswerValues(ansPath, format)
 			out := cmd.OutOrStdout()
+			var invalid, cleared []string
 
 			if showOnly {
 				ColorHeader.Fprintf(out, "Answers for %s (%s)\n", exercise.Metadata.Name, ansPath)
@@ -95,7 +98,18 @@ func newAnswerCmd() *cobra.Command {
 					if !ok {
 						return fmt.Errorf("invalid --set %q (expected key=value)", pair)
 					}
-					existing[strings.TrimSpace(k)] = strings.TrimSpace(v)
+					value, err := normalizeAnswerPair(fields, strings.TrimSpace(k), v)
+					if err != nil {
+						invalid = append(invalid, err.Error())
+						continue
+					}
+					key := strings.TrimSpace(k)
+					if value == "" && existing[key] != "" {
+						// An empty value clears the answer, as an empty
+						// ANSWER_<KEY> variable does for `gymctl grade`.
+						cleared = append(cleared, key)
+					}
+					existing[key] = value
 				}
 			} else if gradeIsInteractive(cmd) {
 				edited, ok, err := gradeRunForm(exercise.Metadata.DisplayTitle(), exercise.Spec.Answers.Fields, existing)
@@ -106,9 +120,7 @@ func newAnswerCmd() *cobra.Command {
 					ColorDim.Fprintln(out, "Answer form closed; nothing saved.")
 					return nil
 				}
-				for k, v := range edited {
-					existing[k] = v
-				}
+				invalid = append(invalid, mergeFormAnswers(fields, existing, edited)...)
 			} else {
 				ColorHeader.Fprintf(out, "Enter answers for %s\n", exercise.Metadata.DisplayTitle())
 				ColorDim.Fprintln(out, "Press Enter to keep the current value shown in brackets.")
@@ -134,26 +146,53 @@ func newAnswerCmd() *cobra.Command {
 						fmt.Fprintf(out, "  %s: ", label)
 					}
 					line, _ := reader.ReadString('\n')
-					val := strings.TrimSpace(line)
+					val, err := f.NormalizeAnswer(line)
+					if err != nil {
+						invalid = append(invalid, err.Error())
+						continue
+					}
 					if val != "" {
 						existing[f.Key] = val
 					}
 				}
 			}
 
-			if err := writeKVAnswers(ansPath, exercise.Spec.Answers.Fields, existing); err != nil {
+			if err := writeAnswerValues(ansPath, format, fields, existing); err != nil {
 				return err
 			}
 			fmt.Fprintln(out)
+			// The valid answers are saved even when another one is rejected.
+			for _, problem := range invalid {
+				ColorError.Fprintf(out, "Not saved: %s\n", problem)
+			}
+			for _, key := range cleared {
+				ColorWarning.Fprintf(out, "Cleared the saved answer for %s\n", key)
+			}
 			ColorSuccess.Fprintf(out, "Saved %s\n", ansPath)
 			ColorDim.Fprintln(out, "Run `gymctl check` to grade your answers.")
-			return nil
+			return invalidAnswersError(invalid)
 		},
 	}
 
-	cmd.Flags().StringArrayVar(&setPairs, "set", nil, "Set key=value non-interactively (repeatable)")
+	cmd.Flags().StringArrayVar(&setPairs, "set", nil, "Set key=value non-interactively (repeatable); key= clears the answer")
 	cmd.Flags().BoolVar(&showOnly, "show", false, "Display current recorded answers without prompting")
 	return cmd
+}
+
+// normalizeAnswerPair validates one key=value answer against the declared
+// fields. An unknown key is an error that lists the keys the exercise has.
+func normalizeAnswerPair(fields []scenario.AnswerField, key, value string) (string, error) {
+	var keys []string
+	for _, f := range fields {
+		if !f.TakesInput() {
+			continue
+		}
+		if f.Key == key {
+			return f.NormalizeAnswer(value)
+		}
+		keys = append(keys, f.Key)
+	}
+	return "", fmt.Errorf("%s: not an answer key for this exercise; keys: %s", key, strings.Join(keys, ", "))
 }
 
 func readExistingKV(path string) map[string]string {

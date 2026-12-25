@@ -107,6 +107,17 @@ func TestExamChecksAndSubmission(t *testing.T) {
 			}
 			activate()
 			writeQuizFixture(t, "practice-beta", false)
+			// The learner worked on beta without finishing it: a real failed attempt.
+			betaDir, err := resolveWorkDir("practice-beta")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(betaDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(betaDir, "notes.txt"), []byte("partial work\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Remove(filepath.Join(tasksDir, "practice-beta", "lab.md")); err != nil {
 				t.Fatal(err)
 			}

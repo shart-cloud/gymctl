@@ -20,6 +20,7 @@ type exerciseDebrief struct {
 	Score               int           `json:"score"`
 	PointsAvailable     int           `json:"pointsAvailable"`
 	SolveMode           string        `json:"solveMode"`
+	FailedChecks        int           `json:"failedChecks,omitempty"`
 	DurationSeconds     int64         `json:"durationSeconds,omitempty"`
 	PreviousBestSeconds int64         `json:"previousBestSeconds,omitempty"`
 	HintsUsed           int           `json:"hintsUsed"`
@@ -52,8 +53,12 @@ func buildExerciseDebrief(ex *scenario.Exercise, pf *progress.File, prior progre
 	if len(d.Practiced) == 0 {
 		d.Practiced = ex.Spec.Tags
 	}
-	if rec.ColdSolve {
+	switch {
+	case rec.ColdSolve:
 		d.SolveMode = review.SolveModeIndependent
+	case rec.Corrected():
+		d.SolveMode = review.SolveModeCorrected
+		d.FailedChecks = rec.FailedChecks
 	}
 	for _, old := range pf.AttemptLog[:len(pf.AttemptLog)-1] {
 		independent := old.ColdSolve && old.HintsUsed == 0 && old.CoachTierUsed == 0
@@ -129,7 +134,14 @@ func (d *exerciseDebrief) text() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Score %d/%d · %s · %s", d.Score, d.PointsAvailable, d.SolveMode, pluralCount(d.HintsUsed, "hint"))
+	mode := d.SolveMode
+	switch {
+	case mode == review.SolveModeIndependent:
+		mode = "independent, first try"
+	case mode == review.SolveModeCorrected && d.FailedChecks > 0:
+		mode = fmt.Sprintf("corrected after %s", pluralCount(d.FailedChecks, "failed check"))
+	}
+	fmt.Fprintf(&b, "Score %d/%d · %s · %s", d.Score, d.PointsAvailable, mode, pluralCount(d.HintsUsed, "hint"))
 	if d.CoachTierUsed > 0 {
 		fmt.Fprintf(&b, " · coach L%d", d.CoachTierUsed)
 	}
@@ -155,8 +167,16 @@ func (d *exerciseDebrief) text() string {
 	}
 	if due, err := time.Parse(time.RFC3339, d.NextReviewAt); err == nil {
 		fmt.Fprintf(&b, "Next review %s", due.Local().Format("Jan 2, 2006 at 15:04 MST"))
-		if d.SolveMode == review.SolveModeAssisted {
+		switch {
+		case d.SolveMode == review.SolveModeAssisted:
 			b.WriteString(" · try without help")
+		case d.SolveMode == review.SolveModeCorrected:
+			// A pass after a failed check is not evidence for the exam, where
+			// there is no grader to try an answer against.
+			b.WriteString(" · not counted as a first-try pass; repeat it and pass on the first check")
+		case d.ReadinessAfter == progress.ReadinessLearning:
+			// One unassisted solve is not exam-ready until it is repeated.
+			b.WriteString(" · repeat it unassisted to confirm exam-ready")
 		}
 		b.WriteByte('\n')
 	}
