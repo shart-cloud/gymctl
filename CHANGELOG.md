@@ -37,6 +37,8 @@
   value. The integer message no longer cites example values.
 - `gymctl start`, `reset` and `practice` always print the command to enter
   the workspace, also when the shell integration is active.
+- `gymctl clean` also removes focused-practice workspaces and closes
+  unfinished repetitions.
 
 ### Fixed
 
@@ -46,6 +48,9 @@
   their own process group. A timeout, a cancelled check or Ctrl+C ends
   everything they started, and a grader that leaves a background process
   behind no longer hangs or outlives the check.
+- `gymctl focus --discard` after a wrong answer is recorded as a miss, and a
+  new repetition on the same data continues from the discarded one instead
+  of counting as a first try.
 - Progress, focus history and tutor state are updated under a lock file
   beside each file and written atomically, so the CLI, the cockpit and the
   MCP server no longer overwrite each other's updates.

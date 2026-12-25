@@ -47,6 +47,20 @@ type Evidence struct {
 	FirstTry    int        `json:"firstTry"`
 	Stage       string     `json:"stage"`
 	Due         *time.Time `json:"due,omitempty"`
+	// StaticSeen is the digest of the last static (not freshly generated)
+	// repetition that was passed, so the same data is never counted twice.
+	StaticSeen string `json:"staticSeen,omitempty"`
+	// Abandoned remembers a repetition that was closed after a miss or a
+	// demonstration, so starting again on the same data resumes it instead
+	// of counting as a new first try.
+	Abandoned *Abandoned `json:"abandoned,omitempty"`
+}
+
+// Abandoned is what a discarded repetition had already cost.
+type Abandoned struct {
+	Digest       string `json:"digest"`
+	Retries      int    `json:"retries,omitempty"`
+	Demonstrated bool   `json:"demonstrated,omitempty"`
 }
 
 type Rep struct {
@@ -58,6 +72,12 @@ type Rep struct {
 	Digest       string `json:"digest"`
 	Review       bool   `json:"review"`
 	Retries      int    `json:"retries"`
+	// Resumed is how many of Retries were carried over from a discarded
+	// repetition on the same data. They were counted when it was discarded.
+	Resumed int `json:"resumed,omitempty"`
+	// Static marks data copied from the exercise's bundled artifacts because
+	// its generator could not run. Every static repetition has the same answer.
+	Static bool `json:"static,omitempty"`
 }
 
 func historyFile(progressPath string) string { return progressPath + ".focus.json" }
@@ -259,6 +279,12 @@ func (h *History) adopt(old, theirs *History) {
 		if me.Stage == oe.Stage && sameJSON(me.Due, oe.Due) {
 			me.Stage, me.Due = te.Stage, te.Due
 		}
+		if me.StaticSeen == oe.StaticSeen {
+			me.StaticSeen = te.StaticSeen
+		}
+		if sameJSON(me.Abandoned, oe.Abandoned) {
+			me.Abandoned = te.Abandoned
+		}
 	}
 }
 
@@ -312,9 +338,61 @@ func (h *History) Begin(rep Rep, now time.Time) {
 	if h.Fields[rep.Field] == nil {
 		h.Fields[rep.Field] = &Evidence{Stage: "practice"}
 	}
-	rep.Review = h.Fields[rep.Field].Ready(now)
+	e := h.Fields[rep.Field]
+	rep.Review = e.Ready(now)
 	h.Active = &rep
 	h.record(rep.Field, "started", now)
+	h.resume()
+}
+
+// resume carries the misses of a discarded repetition into the active one
+// when both are on the same data: the learner has already seen which values
+// are wrong there, so a pass is a correction, not a first try.
+func (h *History) resume() {
+	rep := h.Active
+	e := h.Fields[rep.Field]
+	if e == nil || e.Abandoned == nil || e.Abandoned.Digest != rep.Digest || rep.Resumed > 0 {
+		return
+	}
+	rep.Retries += e.Abandoned.Retries
+	rep.Resumed = e.Abandoned.Retries
+	rep.Demonstrated = rep.Demonstrated || e.Abandoned.Demonstrated
+}
+
+// Retarget points the active repetition at freshly written data. The misses
+// of a repetition discarded on that same data come along.
+func (h *History) Retarget(workspace, digest string, static bool) {
+	h.Active.Workspace, h.Active.Digest, h.Active.Static = workspace, digest, static
+	h.resume()
+}
+
+// Discard closes the active repetition without a pass. A repetition that was
+// missed or demonstrated stays on record: the miss is counted in the field's
+// evidence, and the next repetition on the same data starts where this one
+// stopped. It returns the event recorded, or "" when nothing was active.
+func (h *History) Discard(now time.Time) string {
+	rep := h.Active
+	if rep == nil {
+		return ""
+	}
+	h.Active = nil
+	e := h.Fields[rep.Field]
+	if e == nil {
+		e = &Evidence{Stage: "practice"}
+		h.Fields[rep.Field] = e
+	}
+	outcome := "discarded"
+	if rep.Retries > 0 || rep.Demonstrated {
+		if rep.Retries > rep.Resumed {
+			// Misses carried in were counted by the discard that carried them.
+			e.Misses++
+			outcome = "discarded-after-miss"
+		}
+		e.Stage, e.Due = "practice", nil
+		e.Abandoned = &Abandoned{Digest: rep.Digest, Retries: rep.Retries, Demonstrated: rep.Demonstrated}
+	}
+	h.record(rep.Field, outcome, now)
+	return outcome
 }
 
 func (h *History) Probe(field string, pass bool, now time.Time) string {
@@ -354,6 +432,10 @@ func (h *History) Grade(pass bool, now time.Time) string {
 	case rep.Retries > 0:
 		e.Corrections++
 		outcome = "corrected"
+	case rep.Static && e.StaticSeen == rep.Digest:
+		// Recalling an answer already passed on identical data is not an
+		// independent first try, and it cannot stand in for a delayed review.
+		outcome = "repeated-data"
 	case rep.Review && e.Ready(now):
 		e.FirstTry++
 		e.Stage, e.Due = "reviewed", nil
@@ -366,8 +448,15 @@ func (h *History) Grade(pass bool, now time.Time) string {
 		}
 		outcome = "first-try"
 	}
+	if rep.Static && pass {
+		// Later passes on this exact data would be recall, whatever help this one had.
+		e.StaticSeen = rep.Digest
+	}
 	h.record(rep.Field, outcome, now)
 	if pass {
+		if e.Abandoned != nil && e.Abandoned.Digest == rep.Digest {
+			e.Abandoned = nil
+		}
 		h.Active = nil
 	}
 	return outcome
