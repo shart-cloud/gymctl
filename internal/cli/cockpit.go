@@ -380,7 +380,18 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 						if err != nil {
 							return "", 0, err
 						}
-						sysPrompt += "\nTeaching tools enabled. Use gym_skill_assess, gym_session_review and gym_intervention to tailor practice. Preview a design with gym_learning_plan. When asked, gym_activity_create starts a separate guided workspace. Tell the learner to use gymctl learn --live to continue there. Check or probe only after a learner submission. Reset only on request with gym_workspace_reset."
+						sysPrompt += "\nTeaching tools enabled. Use gym_skill_assess, gym_session_review and gym_intervention to tailor practice. gym_learning_plan with a track orders the skills to teach next; with a skill it previews that skill's next repetition. When asked, gym_activity_create starts a separate focused workspace for a skill on fresh data. Tell the learner its path and question; gymctl learn --check grades it from a shell. Check or probe only after a learner submission. Reset only on request with gym_workspace_reset."
+					}
+					// Skill-labelled exercises give the coach the pack's tutor
+					// notes and read-only learner evidence without --teach.
+					learnerTools := teach
+					if entry, err := backend.resolveExercise(curEx.Metadata.Name); err == nil {
+						knowledge := coachKnowledge(askCtx, entry)
+						if file, ok := coachLearnerFile(entry.Exercise); ok && !teach {
+							learnerPath, learnerTools = file, true
+						}
+						knowledge.LearnerTools = learnerTools && !teach
+						sysPrompt = agent.WithCoachKnowledge(sysPrompt, knowledge)
 					}
 					userPrompt := agent.BuildCoachUserPrompt(curCtx, sum, snap, question)
 					if evidence {
@@ -398,6 +409,7 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 						CustomCommand: res.Coach.CustomCommand,
 						GymctlBin:     exePath,
 						Teaching:      teach,
+						Learner:       learnerTools,
 						ProgressFile:  learnerPath,
 						TasksDir:      tasksDir,
 						SystemPrompt:  sysPrompt,

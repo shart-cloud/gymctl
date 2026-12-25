@@ -122,6 +122,42 @@ count, your fastest pass, hints used, and the highest coach tier. It never
 includes answers, answer keys, seeds, exam IDs, other exercises, or earlier
 coach conversations. It's off unless you pass the flag.
 
+## What the coach knows about an exercise
+
+Before each question, `gymctl coach` and the cockpit Coach tab add these to
+the coach's instructions. The Socratic rules still come first: the coach
+uses this to ask better questions, not to hand over answers.
+
+- **Skills.** The skills labelled on the exercise's answer fields (and listed
+  under `spec.skills`), with the title and description from the pack's
+  `skills.yaml` and a one-line summary of your practice evidence for each.
+- **Tutor notes.** Each of those skills' `coachNotes` from `skills.yaml`:
+  facts and classic traps written for the tutor. One skill's notes are cut
+  at 1,200 bytes and the whole section at 6,000, with a
+  `[… truncated by gymctl]` marker. A pack without `skills.yaml` still works;
+  the coach then gets the skill ids only.
+- **Unproven prerequisites.** Prerequisite skills from the catalog in which
+  you have no first-try pass on record. During an exam, learner evidence is
+  not read and the coach is told prerequisites are unverified.
+- **Packet tools.** When the workspace has a `PCAP` or `CAPTURE_FILE`
+  variable, or a skill's `tool` is `tcpdump` or `tshark`, the coach gets
+  gymctl's guidance for tutoring command-line packet analysis and the
+  versions of `tcpdump` and `tshark` found on your `PATH`. They are detected
+  once per run with a two-second limit; a missing tool is reported as not
+  found.
+- **Hex preview bytes.** When the coach deck pins a hex preview, the coach
+  gets the same bytes (at most the first 128 of frame 1) so it can name
+  offsets. The preview appears for exercises tagged `hex` or `hex-decode` and
+  for those practising `hex-decode`, `header-ip`, `header-tcp`, `header-ipv6`
+  or `bpf-byte-offsets`.
+- **Learner tools.** For an exercise with skill labels, the coach's own MCP
+  server starts with `--learner`, so it can read per-skill evidence
+  (`gym_skill_assess`, `gym_learner`, `gym_session_review`,
+  `gym_intervention`). These are read-only and stay off during an exam.
+  `gymctl cockpit --teach` still adds the guided-activity tools.
+- **Your shell.** The recent screen of the embedded shell, unless you start
+  the coach with `--private-shell`. See the [cockpit guide](COCKPIT.md).
+
 ## Existing configs
 
 Existing `config.yaml` files work unchanged. `agent.backend`, `agent.model`,
