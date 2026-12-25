@@ -96,6 +96,18 @@ and calculating weighted totals. Both work offline.
 See [guided practice](docs/LESSONS.md#start-with-a-goal) for checkpoints,
 optional coach assistance and delayed reviews.
 
+With an exercise pack installed, `learn` also takes a pack skill:
+
+```sh
+gymctl lesson --plan --track gx-ia   # which skill to practise next, and why
+gymctl learn tshark-fields           # a fresh capture and one question
+gymctl learn --check
+```
+
+The plan follows the pack's skill catalog (`skills.yaml`): prerequisites,
+your evidence per skill, due reviews and weak topics. See
+[practise a pack skill](docs/LESSONS.md#practise-a-pack-skill).
+
 ### Try an adaptive lesson
 
 Run `gymctl lesson --plan` to preview the next step, then `gymctl lesson` to
@@ -114,6 +126,9 @@ Use the printed workspace to calculate the shipped weight, put the number
 alone in its `answer.txt`, then run `gymctl focus shipping-audit --check`.
 A first-try pass schedules a [delayed review](docs/FOCUS.md) with a different
 manifest layout. No container runtime or AI subscription is required.
+Pack drills that generate a capture per attempt work the same way once
+their answer fields carry a `skill`, and `gymctl learn "read header fields
+with tshark"` points at the matching focus command.
 
 ### Set up daily practice
 

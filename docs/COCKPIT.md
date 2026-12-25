@@ -128,18 +128,27 @@ Press **F2** and choose **Demo · Filter rows** or **Demo · Weighted totals**.
 You can also use `:demo row-filtering` or `:demo weighted-totals` in normal
 mode. Local demos work without a provider or flags outside exams.
 
+When the exercise practises a skill whose pack catalog has a `demo`, that
+worked example is listed first, under the skill's title, and **F8** opens
+it by default. `:demo <skill-id>` opens any installed pack demo. Its steps
+run the pack author's commands against the pack's demo capture, which is
+exported as `$DEMO_CAPTURE` and `$CAPTURE_FILE`. See
+[worked examples from a pack](LESSONS.md#worked-examples-from-a-pack).
+
 Jerry opens a second terminal in the left pane. Read the command and
 predict its output. Press **Enter** to run it and verify its output on a
 fictional rental ledger. After the last step, try the technique yourself
 at the `[practice]` Bash prompt.
 
 - **F8** switches between the two terminals. With no demo open, it starts
-  the example Jerry is offering, or filtering by default.
+  the example Jerry is offering, or the first one in the palette.
 - **Shift+PgUp** and **Shift+PgDn** scroll the focused demo.
 - **F9** while focused closes the demo and deletes its temporary files.
   Quitting the cockpit also removes them.
 
-The demo uses a separate directory and a minimal environment. Its practice
+A built-in demo uses a separate directory and a minimal environment. A
+pack demo runs with your own `HOME` and `PATH` so it can find `tshark` and
+`tcpdump`, in a private directory that holds a copy of the capture. Its practice
 shell runs with your local permissions. Keep anything you want to save
 outside the temporary directory. Your exercise snapshot and command
 timeline exclude demo terminal input and output.
@@ -147,8 +156,10 @@ timeline exclude demo terminal input and output.
 With `--agent-hooks`, a connected agent can call `gym_demo_run` with
 `hooks.session` as `session` and a supported `skill`. Jerry starts the
 example in the background. Press **F8** when ready. A second request
-cannot replace an open demo. The agent chooses a built-in example and
-cannot send arbitrary commands to this shell.
+cannot replace an open demo. The agent chooses a built-in example or a
+skill whose demo an installed pack defines, and cannot send arbitrary
+commands to this shell: only the skill id is sent, and the commands are
+read from gymctl or the pack's `skills.yaml`.
 
 Use `--teach` for the full [teaching toolkit](LESSONS.md#managing-guided-practice).
 It also enables learner reports, guided activity changes and agent hooks

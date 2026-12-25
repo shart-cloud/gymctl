@@ -8,6 +8,24 @@
   tool, prerequisites, coach notes, references and a worked example.
   `gymctl author verify <pack>` checks ids, prerequisites, cycles, demo
   captures and every skill id used by a task or question.
+- `gymctl learn <skill-id>` starts a focused repetition on fresh data for
+  any skill an installed pack teaches, with `--check`, `--probe`, `--demo`
+  and `--plan`. The MCP tools `gym_learning_plan`, `gym_activity_create`,
+  `gym_activity_check`, `gym_activity_probe` and `gym_workspace_reset` do
+  the same for agents and return the workspace, question and capture path.
+  An agent may name the exercise or field.
+- `gymctl lesson --plan [--track <track>]`, `gymctl skills`,
+  `gym_learning_plan` with a track and `gym_lesson` with a track list the
+  skills to teach next, ordered by catalog prerequisites, per-skill
+  evidence, due reviews and weak telemetry topics.
+- `gym_demo_run`, the cockpit's **F8** key and its palette run a skill's
+  pack-authored demo against the demo capture (`$DEMO_CAPTURE`). Only
+  commands from an installed pack's catalog can run; an agent sends a skill
+  id, never a command.
+- Focused practice, lessons and skill reports work for exercises that create
+  their data with a command generator, such as packet captures. Label answer
+  fields with `skill`; `buildsOn` may name a skill taught by another exercise
+  in the pack. `gymctl learn` sends packet goals to matching pack skills.
 - Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
   every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
   `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch
@@ -41,11 +59,17 @@
   value. The integer message no longer cites example values.
 - `gymctl start`, `reset` and `practice` always print the command to enter
   the workspace, also when the shell integration is active.
+- `gymctl learn <skill>` prints the command to practise the first unmet
+  prerequisite before the repetition.
 - `gymctl clean` also removes focused-practice workspaces and closes
   unfinished repetitions.
+- `gym_learning_plan` and `gym_activity_create` accept any taught skill, plus
+  `track`, `exercise` and `field`. Theme, layout and rows are optional for
+  the built-in CSV skills.
 
 ### Fixed
 
+- A missed `gym_activity_check` is recorded in telemetry as a failed check.
 - `gymctl watch` shows a check blocked by an earlier one as blocked, and an
   answer whose grader could not run as "could not grade".
 - Grader commands, script checks, generators, setup scripts and demos run in

@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -71,5 +72,66 @@ func TestPublicRowsAgreeWithGrading(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPacketGoalsAreNotRowFiltering(t *testing.T) {
+	for _, tc := range []struct {
+		goal   string
+		packet bool
+		skill  string
+	}{
+		{"filter packets in a pcap with tcpdump", true, ""},
+		{"count SYN packets with a BPF filter", true, ""},
+		{"select fields with tshark", true, ""},
+		{"filter a Wireshark capture", true, ""},
+		{"aggregate bytes per host in a PCAPNG", true, ""},
+		{"filter CSV rows", false, "row-filtering"},
+		{"calculate weighted totals from CSV files", false, "weighted-totals"},
+		{"count matching rows in tabular data", false, "row-filtering"},
+		{"learn the piano", false, ""},
+	} {
+		t.Run(tc.goal, func(t *testing.T) {
+			if got := PacketGoal(tc.goal); got != tc.packet {
+				t.Fatalf("packet goal %t, want %t", got, tc.packet)
+			}
+			d, err := Match(tc.goal)
+			if tc.skill == "" {
+				if !errors.Is(err, ErrNoActivity) {
+					t.Fatalf("matched %+v, %v", d, err)
+				}
+				return
+			}
+			if err != nil || d.Skill != tc.skill {
+				t.Fatalf("got %+v, %v", d, err)
+			}
+		})
+	}
+}
+
+func TestBuiltinSkillsAndDemos(t *testing.T) {
+	skills := BuiltinSkills()
+	if len(skills) != 2 || skills[0].ID != SkillRowFiltering || skills[1].ID != SkillWeightedTotals || BuiltinSkillChoices() != "row-filtering or weighted-totals" {
+		t.Fatal(skills)
+	}
+	skills[0].ID = "changed"
+	if !IsBuiltinSkill(SkillRowFiltering) || IsBuiltinSkill("changed") || IsBuiltinSkill("bpf-tcpflags") {
+		t.Fatal("built-in skill list is not the single source")
+	}
+	if d, ok := BuiltinDemo(SkillWeightedTotals); !ok || len(d.Steps) != 4 || d.Steps[3].Want != "33" || d.UserEnv || d.Capture != "" {
+		t.Fatal(d)
+	}
+	if _, ok := BuiltinDemo("bpf-tcpflags"); ok {
+		t.Fatal("built a demo for a pack skill")
+	}
+	if _, err := (Demo{Skill: "empty"}).Run(t.Context()); err == nil {
+		t.Fatal("ran a demo without steps")
+	}
+	if d := (Design{Skill: SkillRowFiltering}).WithDefaults(); d.Validate() != nil || d.Rows != 7 {
+		t.Fatal(d)
+	}
+	script := Demo{Steps: []DemoStep{{Say: "it's quoted", Command: "echo 'a b'"}}, Capture: "/x/demo.pcap"}.script()
+	if !strings.Contains(script, `'1/1  it'\''s quoted'`) || !strings.Contains(script, `bash --noprofile --norc -c 'echo '\''a b'\'''`) || !strings.Contains(script, "IFS= read -r || exit") {
+		t.Fatal(script)
 	}
 }

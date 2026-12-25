@@ -4,6 +4,7 @@ package instruction
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -20,7 +21,47 @@ type Design struct {
 	Rows   int    `json:"rows"`
 }
 
-const PlannerPrompt = `Design one terminal data practice activity. Return only a JSON object with exactly these keys: skill ("row-filtering" for selecting and summing quantities or "weighted-totals" for multiplying before summing), theme ("bakery", "garden" or "printing"), layout ("comma", "pipe" or "space"), rows (integer 4 to 16). For an unrelated goal return {}. Do not use tools or provide commands. The learner will practice prerequisites, then transfer the skill to another setting.`
+// The built-in generated activities teach two skills on delimited text. Every
+// other skill comes from an installed pack's skill catalog.
+const (
+	SkillRowFiltering   = "row-filtering"
+	SkillWeightedTotals = "weighted-totals"
+)
+
+// BuiltinSkill describes a skill that the generated CSV activities teach.
+type BuiltinSkill struct {
+	ID string
+	// Label names the worked example in menus.
+	Label string
+	// Summary completes "<id> for ..." in prompts and tool descriptions.
+	Summary string
+}
+
+var builtinSkills = []BuiltinSkill{
+	{SkillRowFiltering, "Filter rows", "selecting and summing quantities"},
+	{SkillWeightedTotals, "Weighted totals", "multiplying before summing"},
+}
+
+// BuiltinSkills lists the skills of the generated activities, prerequisite
+// first. It is the only list of these ids.
+func BuiltinSkills() []BuiltinSkill { return slices.Clone(builtinSkills) }
+
+// IsBuiltinSkill reports whether a generated CSV activity teaches the skill.
+func IsBuiltinSkill(id string) bool {
+	return slices.ContainsFunc(builtinSkills, func(s BuiltinSkill) bool { return s.ID == id })
+}
+
+// BuiltinSkillChoices renders the ids for prose, e.g. "row-filtering or
+// weighted-totals".
+func BuiltinSkillChoices() string {
+	ids := make([]string, len(builtinSkills))
+	for i, s := range builtinSkills {
+		ids[i] = s.ID
+	}
+	return strings.Join(ids, " or ")
+}
+
+const PlannerPrompt = `Design one terminal data practice activity. Return only a JSON object with exactly these keys: skill ("` + SkillRowFiltering + `" for selecting and summing quantities or "` + SkillWeightedTotals + `" for multiplying before summing), theme ("bakery", "garden" or "printing"), layout ("comma", "pipe" or "space"), rows (integer 4 to 16). For an unrelated goal return {}. Do not use tools or provide commands. The learner will practice prerequisites, then transfer the skill to another setting.`
 
 func Decode(raw string) (Design, error) {
 	var d Design
@@ -35,15 +76,54 @@ func Decode(raw string) (Design, error) {
 	return d, d.Validate()
 }
 
+// WithDefaults fills in an omitted theme, layout or row count.
+func (d Design) WithDefaults() Design {
+	if d.Theme == "" {
+		d.Theme = "bakery"
+	}
+	if d.Layout == "" {
+		d.Layout = "comma"
+	}
+	if d.Rows == 0 {
+		d.Rows = 7
+	}
+	return d
+}
+
 func (d Design) Validate() error {
-	if (d.Skill != "row-filtering" && d.Skill != "weighted-totals") || !slices.Contains([]string{"bakery", "garden", "printing"}, d.Theme) || !slices.Contains([]string{"comma", "pipe", "space"}, d.Layout) || d.Rows < 4 || d.Rows > 16 {
+	if !IsBuiltinSkill(d.Skill) || !slices.Contains([]string{"bakery", "garden", "printing"}, d.Theme) || !slices.Contains([]string{"comma", "pipe", "space"}, d.Layout) || d.Rows < 4 || d.Rows > 16 {
 		return fmt.Errorf("unsupported activity design; try a goal about filtering rows or calculating weighted totals")
 	}
 	return nil
 }
 
+// ErrNoActivity means no generated activity fits the goal. Exercises from an
+// installed pack may still teach it.
+var ErrNoActivity = errors.New("no matching activity; try 'filter CSV rows' or 'calculate weighted totals'")
+
+// Words lowercases a goal and splits it into its alphabetic words.
+func Words(goal string) []string {
+	return strings.FieldsFunc(strings.ToLower(goal), func(r rune) bool { return !unicode.IsLetter(r) })
+}
+
+// PacketGoal reports whether a goal is about packet tooling. Generated
+// activities only build delimited text, so "filter packets in a pcap" must not
+// be read as a request to filter rows.
+func PacketGoal(goal string) bool {
+	return slices.ContainsFunc(Words(goal), func(word string) bool {
+		switch word {
+		case "pcap", "pcaps", "pcapng", "tcpdump", "tshark", "wireshark", "bpf", "capture", "captures", "packet", "packets":
+			return true
+		}
+		return false
+	})
+}
+
 func Match(goal string) (Design, error) {
-	words := strings.FieldsFunc(strings.ToLower(goal), func(r rune) bool { return !unicode.IsLetter(r) })
+	if PacketGoal(goal) {
+		return Design{}, ErrNoActivity
+	}
+	words := Words(goal)
 	has := func(options ...string) bool {
 		for _, word := range options {
 			if slices.Contains(words, word) {
@@ -55,11 +135,11 @@ func Match(goal string) (Design, error) {
 	d := Design{Theme: "bakery", Layout: "comma", Rows: 7}
 	switch {
 	case has("weight", "weights", "weighted", "revenue", "cost", "costs", "prices", "price", "receipts", "multiply", "totals", "aggregation", "aggregate", "sales"):
-		d.Skill = "weighted-totals"
+		d.Skill = SkillWeightedTotals
 	case has("filter", "filters", "filtering", "grep", "matching", "rows", "count", "select", "selecting", "csv", "awk", "delimited", "tabular") || has("data") && has("terminal", "shell"):
-		d.Skill = "row-filtering"
+		d.Skill = SkillRowFiltering
 	default:
-		return Design{}, fmt.Errorf("no matching activity; try 'filter CSV rows' or 'calculate weighted totals'")
+		return Design{}, ErrNoActivity
 	}
 	if has("garden", "plants", "nursery") {
 		d.Theme = "garden"
@@ -121,8 +201,8 @@ func (d Design) Exercise() (*scenario.Exercise, error) {
 	}
 	v.AnswerKey = map[string]any{"units": "{{ sum " + strings.Join(quantities, " ") + " }}", "amount": "{{ sum " + strings.Join(amounts, " ") + " }}"}
 	fields := []scenario.AnswerField{
-		{Key: "units", Skill: "row-filtering", Type: "int", Prompt: "Read artifacts/request.txt and artifacts/orders.txt. How many units match the request?", FocusCue: "Which two columns decide if a batch belongs?", Expect: &scenario.AnswerExpect{FromKey: ".units"}},
-		{Key: "amount", Skill: "weighted-totals", BuildsOn: "units", Type: "int", Prompt: "Read artifacts/request.txt and artifacts/orders.txt. What is the matching revenue in whole dollars?", FocusCue: "Do all matching batches have the same unit price?", Expect: &scenario.AnswerExpect{FromKey: ".amount"}},
+		{Key: "units", Skill: SkillRowFiltering, Type: "int", Prompt: "Read artifacts/request.txt and artifacts/orders.txt. How many units match the request?", FocusCue: "Which two columns decide if a batch belongs?", Expect: &scenario.AnswerExpect{FromKey: ".units"}},
+		{Key: "amount", Skill: SkillWeightedTotals, BuildsOn: "units", Type: "int", Prompt: "Read artifacts/request.txt and artifacts/orders.txt. What is the matching revenue in whole dollars?", FocusCue: "Do all matching batches have the same unit price?", Expect: &scenario.AnswerExpect{FromKey: ".amount"}},
 	}
 	ex := &scenario.Exercise{Metadata: scenario.ExerciseMeta{Name: d.Name(), Track: "data-ops"}, Spec: scenario.ExerciseSpec{Environment: scenario.EnvironmentSpec{Type: "local"}, Generator: &scenario.GeneratorSpec{Variants: v}, Answers: &scenario.AnswerSpec{Fields: fields}}}
 	if err := scenario.ValidateAnswerSpec(ex.Spec.Answers); err != nil {

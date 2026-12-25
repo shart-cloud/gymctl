@@ -3,6 +3,10 @@ package learner
 import (
 	"fmt"
 	"slices"
+	"strings"
+
+	"gymctl/internal/instruction"
+	"gymctl/internal/pack"
 )
 
 // PromptCounts holds aggregate results for one kind of intervention. An
@@ -35,7 +39,7 @@ func (t Teaching) validate() error {
 		case "filter", "shell":
 			valid = p.Move == "predict" || p.Move == "isolate" || (p.Context == "filter" && p.Move == "match")
 		case "checks":
-			valid = p.Move == "offer-demo" || p.Move == "compare" || p.Move == "isolate" || p.Move == "demo-row-filtering" || p.Move == "demo-weighted-totals"
+			valid = p.Move == "offer-demo" || p.Move == "compare" || p.Move == "isolate" || demoMove(p.Move)
 		}
 		key := [2]string{p.Context, p.Move}
 		if !valid || seen[key] || p.Shown < 1 || p.Shown > 1_000_000 || p.Progress < 0 || p.Setbacks < 0 || p.Progress > p.Shown || p.Setbacks > p.Shown-p.Progress {
@@ -44,6 +48,13 @@ func (t Teaching) validate() error {
 		seen[key] = true
 	}
 	return nil
+}
+
+// demoMove reports whether a move records a worked example: "demo-" and the
+// id of a built-in skill or of a skill in a pack's catalog.
+func demoMove(move string) bool {
+	skill, ok := strings.CutPrefix(move, "demo-")
+	return ok && (instruction.IsBuiltinSkill(skill) || pack.ValidSkillID(skill))
 }
 
 type Pattern struct {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -40,11 +41,13 @@ func newLearnCmd() *cobra.Command {
 	var o learnOptions
 	cmd := &cobra.Command{
 		Use:   "learn [goal]",
-		Short: "Turn a terminal data goal into a guided lesson, or resume one",
+		Short: "Turn a terminal data goal into a guided lesson, or practise a pack skill on fresh data",
 		Args:  cobra.MaximumNArgs(1),
 		RunE:  o.run,
 		Example: `  gymctl learn "calculate weighted totals from CSV files" --plan
   gymctl learn "filter rows in a pipe-delimited file" --live
+  gymctl learn "filter packets in a pcap with tcpdump"
+  gymctl learn bpf-tcpflags
   gymctl learn --demo
   gymctl learn --check`,
 	}
@@ -139,11 +142,29 @@ func (o *learnOptions) run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 0 {
+		// A pack skill started here stays the current lesson until its
+		// repetition is checked.
+		if exercise, ok := guidedPackExercise(b); ok && !o.coach {
+			return o.runSkillLesson(cmd, path, b, "", exercise)
+		}
+	}
 	if len(args) > 0 {
 		if strings.TrimSpace(args[0]) == "" {
 			return fmt.Errorf("provide a nonempty learning goal")
 		}
+		if packSkillTaught(path, b, args[0]) {
+			return o.runSkillLesson(cmd, path, b, strings.TrimSpace(args[0]), "")
+		}
+		// Packet goals never reach the activity designer or the coach: neither
+		// can build a capture, and both would settle for a row-filtering lesson.
+		if instruction.PacketGoal(args[0]) {
+			return routeGoal(cmd, path, b, args[0], true)
+		}
 		d, err := designGoal(cmd.Context(), args[0], o.coach)
+		if errors.Is(err, instruction.ErrNoActivity) {
+			return routeGoal(cmd, path, b, args[0], false)
+		}
 		if err != nil {
 			return err
 		}
@@ -186,7 +207,7 @@ func goalPlan(path string, b *focus.Book, sessions []learner.Session) (*learner.
 	}
 	var primary, other []learner.Field
 	for _, f := range r.Fields {
-		if f.Skill != "row-filtering" && f.Skill != b.Goal.Skill {
+		if f.Skill != instruction.SkillRowFiltering && f.Skill != b.Goal.Skill {
 			continue
 		}
 		if active := b.For(f.Exercise).Active; active != nil && (!active.Guided || b.GuidedExercise != f.Exercise) {
