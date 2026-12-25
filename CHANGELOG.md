@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Progress, focus history and tutor state are updated under a lock file
+  beside each file and written atomically, so the CLI, the cockpit and the
+  MCP server no longer overwrite each other's updates.
 ## 2.1.0 (2026-12-16)
 
 ### Added

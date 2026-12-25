@@ -283,6 +283,11 @@ func markStarted(exercise *scenario.Exercise) (bool, error) {
 		return false, err
 	}
 
+	unlock, err := progress.Lock(path)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	progressFile, err := progress.Load(path)
 	if err != nil {
 		return false, err
@@ -295,10 +300,10 @@ func markStarted(exercise *scenario.Exercise) (bool, error) {
 		entry.HintsUsed = 0
 		entry.Resets = 0
 		if gymDir, err := resolveGymDir(); err == nil {
-			if ts, err := questions.LoadTutorState(gymDir); err == nil {
+			_ = questions.UpdateTutorState(gymDir, func(ts *questions.TutorStateFile) error {
 				delete(ts.CoachTiers, exercise.Metadata.Name)
-				_ = questions.SaveTutorState(gymDir, ts)
-			}
+				return nil
+			})
 		}
 	}
 	entry.Status = "in_progress"

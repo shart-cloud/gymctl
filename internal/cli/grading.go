@@ -113,6 +113,13 @@ func markCompleted(exercise *scenario.Exercise, report checks.Report, elapsedSec
 		return 0, nil, err
 	}
 
+	// Held for the load-modify-save cycle: the CLI and the MCP server grade
+	// from separate processes.
+	unlock, err := progress.Lock(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer unlock()
 	progressFile, err := progress.Load(path)
 	if err != nil {
 		return 0, nil, err
