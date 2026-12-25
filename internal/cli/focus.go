@@ -64,21 +64,23 @@ func observeFocus(ex *scenario.Exercise, r checks.Report) string {
 	if err != nil {
 		return "Could not locate focus history."
 	}
-	b, err := focus.Load(path)
+	// One locked cycle: the learner's own `gymctl focus --check` may be
+	// saving the same history from another process right now.
+	var key string
+	err = focus.Update(path, func(b *focus.Book) error {
+		h := b.For(ex.Metadata.Name)
+		now := practiceNow()
+		for _, missedKey := range missed {
+			h.Miss(missedKey, now)
+		}
+		key = h.Next(keys, now)
+		if h.Active != nil {
+			key = h.Active.Field
+		}
+		return nil
+	})
 	if err != nil {
-		return "Could not read focus history. Run gymctl focus --status for details."
-	}
-	h := b.For(ex.Metadata.Name)
-	now := practiceNow()
-	for _, key := range missed {
-		h.Miss(key, now)
-	}
-	if err := b.Save(path); err != nil {
-		return "Could not save focus history."
-	}
-	key := h.Next(keys, now)
-	if h.Active != nil {
-		key = h.Active.Field
+		return "Could not save focus history: " + err.Error()
 	}
 	return fmt.Sprintf("Practice %s separately with gymctl focus %s", key, ex.Metadata.Name)
 }

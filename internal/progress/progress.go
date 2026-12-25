@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"gymctl/internal/statefile"
 )
 
 const CurrentVersion = 2
@@ -58,6 +60,34 @@ type AttemptRecord struct {
 // backend (explicit *.db file path). All other paths preserve YAML behavior.
 func IsSQLitePath(path string) bool {
 	return strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".db")
+}
+
+// Lock takes the cross-process lock of the progress file for one
+// load-modify-save cycle and returns the function that releases it. The CLI,
+// the cockpit and the MCP server update the same file from separate
+// processes; without the lock the later Save silently drops the other's
+// change. The lock is not reentrant: do not call Lock or Update for the same
+// file while holding it.
+func Lock(path string) (unlock func(), err error) {
+	return statefile.Lock(path)
+}
+
+// Update runs one load-modify-save cycle under the file's lock. A fn that
+// returns an error saves nothing.
+func Update(path string, fn func(*File) error) error {
+	unlock, err := Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	file, err := Load(path)
+	if err != nil {
+		return err
+	}
+	if err := fn(file); err != nil {
+		return err
+	}
+	return Save(path, file)
 }
 
 func Load(path string) (*File, error) {
@@ -145,27 +175,7 @@ func saveYAML(path string, file *File) error {
 		return fmt.Errorf("marshal progress: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create progress dir: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".progress-*.yaml")
-	if err != nil {
-		return fmt.Errorf("write progress: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write progress: %w", err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write progress: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write progress: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := statefile.WriteAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf("write progress: %w", err)
 	}
 	return nil

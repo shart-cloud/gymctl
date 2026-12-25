@@ -13,6 +13,7 @@ import (
 
 	"gymctl/internal/exam"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 )
 
 const StateFilename = "tutor-state.yaml"
@@ -239,6 +240,32 @@ func matchesMode(t QuestionType, mode string) bool {
 	}
 }
 
+// LockTutorState takes the cross-process lock of the tutor state for one
+// load-modify-save cycle and returns the function that releases it. The
+// coach, the CLI and the MCP server all update the file. The lock is not
+// reentrant.
+func LockTutorState(gymDir string) (unlock func(), err error) {
+	return statefile.Lock(filepath.Join(gymDir, StateFilename))
+}
+
+// UpdateTutorState runs one load-modify-save cycle under the state's lock.
+// A fn that returns an error saves nothing.
+func UpdateTutorState(gymDir string, fn func(*TutorStateFile) error) error {
+	unlock, err := LockTutorState(gymDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := LoadTutorState(gymDir)
+	if err != nil {
+		return err
+	}
+	if err := fn(st); err != nil {
+		return err
+	}
+	return SaveTutorState(gymDir, st)
+}
+
 func LoadTutorState(gymDir string) (*TutorStateFile, error) {
 	path := filepath.Join(gymDir, StateFilename)
 	data, err := os.ReadFile(path)
@@ -272,22 +299,8 @@ func SaveTutorState(gymDir string, st *TutorStateFile) error {
 	if err != nil {
 		return fmt.Errorf("marshal tutor state: %w", err)
 	}
-	path := filepath.Join(gymDir, StateFilename)
-	tmp, err := os.CreateTemp(gymDir, ".tutor-state-*.yaml")
-	if err != nil {
+	if err := statefile.WriteAtomic(filepath.Join(gymDir, StateFilename), data, 0o644); err != nil {
 		return fmt.Errorf("write tutor state: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write tutor state: %w", err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write tutor state: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write tutor state: %w", err)
-	}
-	return os.Rename(tmp.Name(), path)
+	return nil
 }

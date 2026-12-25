@@ -307,10 +307,10 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	resetTier := func() int {
 		tier = 1
 		ec.CoachTier = 1
-		if st, err := questions.LoadTutorState(gymDir); err == nil {
+		_ = questions.UpdateTutorState(gymDir, func(st *questions.TutorStateFile) error {
 			st.CoachTiers[ec.Name] = 1
-			_ = questions.SaveTutorState(gymDir, st)
-		}
+			return nil
+		})
 		return tier
 	}
 	checkNow := func() (int, int, error) {

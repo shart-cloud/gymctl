@@ -81,6 +81,12 @@ func newHintCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Held for the load-modify-save cycle; see progress.Lock.
+			unlock, err := progress.Lock(progressPath)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			progressFile, err := progress.Load(progressPath)
 			if err != nil {
 				return err

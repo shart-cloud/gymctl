@@ -153,6 +153,12 @@ func (b liveMCPBackend) hintLadder(_ context.Context, exerciseName string, unloc
 	if err != nil {
 		return nil, err
 	}
+	// Held for the load-modify-save cycle; see progress.Lock.
+	unlock, err := progress.Lock(progressPath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	pf, err := progress.Load(progressPath)
 	if err != nil {
 		return nil, err
@@ -335,6 +341,11 @@ func (b liveMCPBackend) RecordCoachTier(_ context.Context, exerciseName string, 
 	if err != nil {
 		return err
 	}
+	unlock, err := questions.LockTutorState(gymDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := questions.LoadTutorState(gymDir)
 	if err != nil {
 		return err
@@ -350,6 +361,11 @@ func (b liveMCPBackend) RecordQuizResult(_ context.Context, rec questions.QuizAt
 	if err != nil {
 		return err
 	}
+	unlock, err := questions.LockTutorState(gymDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := questions.LoadTutorState(gymDir)
 	if err != nil {
 		return err

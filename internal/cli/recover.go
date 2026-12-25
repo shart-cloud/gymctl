@@ -217,18 +217,16 @@ func recoverExercise(cmd *cobra.Command, exerciseName, backupPath string, force 
 		spinner.Fail("Resetting progress")
 		return fmt.Errorf("resolve progress file: %w", err)
 	}
-	progressFile, err := progress.Load(progressPath)
+	err = progress.Update(progressPath, func(progressFile *progress.File) error {
+		status := progressFile.Exercises[exerciseName]
+		status.Status = "not_started"
+		status.HintsUsed = 0
+		progressFile.Exercises[exerciseName] = status
+		return nil
+	})
 	if err != nil {
 		spinner.Fail("Resetting progress")
-		return fmt.Errorf("load progress (fix or move %s): %w", progressPath, err)
-	}
-	status := progressFile.Exercises[exerciseName]
-	status.Status = "not_started"
-	status.HintsUsed = 0
-	progressFile.Exercises[exerciseName] = status
-	if err := progress.Save(progressPath, progressFile); err != nil {
-		spinner.Fail("Resetting progress")
-		return err
+		return fmt.Errorf("reset progress (fix or move %s): %w", progressPath, err)
 	}
 	spinner.Success("Progress reset")
 

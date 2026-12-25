@@ -2,13 +2,16 @@
 package focus
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
+	"sort"
 	"time"
 
 	"gymctl/internal/instruction"
+	"gymctl/internal/statefile"
 )
 
 const ReviewDelay = 24 * time.Hour
@@ -19,6 +22,9 @@ type Book struct {
 	Designs        []instruction.Design `json:"designs,omitempty"`
 	Version        int                  `json:"version"`
 	Exercises      map[string]*History  `json:"exercises"`
+	// base is the file as this book last read or wrote it. Save compares it
+	// with the file on disk to notice another process's update.
+	base []byte
 }
 
 type History struct {
@@ -54,13 +60,29 @@ type Rep struct {
 	Retries      int    `json:"retries"`
 }
 
+func historyFile(progressPath string) string { return progressPath + ".focus.json" }
+
+// Lock takes the cross-process lock of the focus history for one
+// load-modify-save cycle. Update is the usual way to hold it.
+func Lock(progressPath string) (unlock func(), err error) {
+	return statefile.Lock(historyFile(progressPath))
+}
+
 func Load(progressPath string) (*Book, error) {
-	data, err := os.ReadFile(progressPath + ".focus.json")
+	data, err := os.ReadFile(historyFile(progressPath))
 	if os.IsNotExist(err) {
-		return &Book{Version: 1, Exercises: make(map[string]*History)}, nil
+		return decode(nil)
 	}
 	if err != nil {
 		return nil, err
+	}
+	return decode(data)
+}
+
+// decode reads a history file; nil data is a history nobody has written yet.
+func decode(data []byte) (*Book, error) {
+	if data == nil {
+		return &Book{Version: 1, Exercises: make(map[string]*History)}, nil
 	}
 	var b Book
 	if err := json.Unmarshal(data, &b); err != nil {
@@ -79,33 +101,169 @@ func Load(progressPath string) (*Book, error) {
 			}
 		}
 	}
+	b.base = data
 	return &b, nil
 }
 
+// Update runs one load-modify-save cycle on the focus history under its
+// cross-process lock: fn sees the history as it is on disk and no other
+// gymctl process can change it until the result is saved. A fn that returns
+// an error saves nothing.
+func Update(progressPath string, fn func(*Book) error) error {
+	unlock, err := Lock(progressPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	b, err := Load(progressPath)
+	if err != nil {
+		return err
+	}
+	before, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	if err := fn(b); err != nil {
+		return err
+	}
+	if after, err := json.Marshal(b); err == nil && bytes.Equal(before, after) {
+		// Nothing changed: leave the file, or its absence, as it is.
+		return nil
+	}
+	return b.write(progressPath)
+}
+
+// Save writes the book under the history's cross-process lock.
+//
+// A command may keep a book in memory for a long time between Load and Save:
+// a generator, a grader or the coach runs in between, far too long to hold a
+// lock. So when another process has saved the history since this book read
+// it, Save does not overwrite that update. It carries the other process's
+// changes into this book first (see adopt) and then writes the result.
 func (b *Book) Save(progressPath string) error {
+	unlock, err := Lock(progressPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	disk, err := os.ReadFile(historyFile(progressPath))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if !bytes.Equal(disk, b.base) {
+		theirs, err := decode(disk)
+		if err != nil {
+			return err
+		}
+		old, err := decode(b.base)
+		if err != nil {
+			return err
+		}
+		b.adopt(old, theirs)
+	}
+	return b.write(progressPath)
+}
+
+func (b *Book) write(progressPath string) error {
 	data, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(progressPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := statefile.WriteAtomic(historyFile(progressPath), data, 0o600); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".focus-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, err = f.Write(data)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), progressPath+".focus.json")
+	b.base = data
+	return nil
 }
+
+func sameJSON(a, b any) bool {
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
+}
+
+// adopt carries into b what another process changed between old (the file
+// this book read) and theirs (the file now on disk). Counters add up, new
+// timeline events are merged in by time, and a setting this book did not
+// touch takes the other process's value. Objects are updated in place, so
+// histories and evidence the caller already holds stay valid.
+func (b *Book) adopt(old, theirs *Book) {
+	if b.GuidedExercise == old.GuidedExercise {
+		b.GuidedExercise = theirs.GuidedExercise
+	}
+	if sameJSON(b.Goal, old.Goal) {
+		b.Goal = theirs.Goal
+	}
+	for _, d := range theirs.Designs {
+		if !slices.ContainsFunc(b.Designs, func(mine instruction.Design) bool { return mine.Name() == d.Name() }) {
+			b.Designs = append(b.Designs, d)
+		}
+	}
+	for name, th := range theirs.Exercises {
+		ol := old.Exercises[name]
+		if ol == nil {
+			ol = &History{Fields: map[string]*Evidence{}}
+		}
+		if sameJSON(th, ol) {
+			continue
+		}
+		b.For(name).adopt(ol, th)
+	}
+}
+
+func (h *History) adopt(old, theirs *History) {
+	if sameJSON(h.Active, old.Active) && !sameJSON(theirs.Active, old.Active) {
+		h.Active = theirs.Active
+	}
+	// Events they recorded are the ones the old file did not have.
+	type eventKey struct {
+		at             int64
+		field, outcome string
+	}
+	keyOf := func(ev Event) eventKey { return eventKey{ev.At.UnixNano(), ev.Field, ev.Outcome} }
+	known := map[eventKey]int{}
+	for _, ev := range old.Timeline {
+		known[keyOf(ev)]++
+	}
+	added := false
+	for _, ev := range theirs.Timeline {
+		if known[keyOf(ev)] > 0 {
+			known[keyOf(ev)]--
+			continue
+		}
+		h.Timeline = append(h.Timeline, ev)
+		added = true
+	}
+	if added {
+		sort.SliceStable(h.Timeline, func(i, j int) bool { return h.Timeline[i].At.Before(h.Timeline[j].At) })
+		if len(h.Timeline) > timelineLimit {
+			h.Timeline = h.Timeline[len(h.Timeline)-timelineLimit:]
+		}
+	}
+	for key, te := range theirs.Fields {
+		oe := old.Fields[key]
+		if oe == nil {
+			oe = &Evidence{}
+		}
+		me := h.Fields[key]
+		if me == nil {
+			copied := *te
+			h.Fields[key] = &copied
+			continue
+		}
+		me.ProbeMisses += te.ProbeMisses - oe.ProbeMisses
+		me.ProbePasses += te.ProbePasses - oe.ProbePasses
+		me.Misses += te.Misses - oe.Misses
+		me.Corrections += te.Corrections - oe.Corrections
+		me.FirstTry += te.FirstTry - oe.FirstTry
+		if me.Stage == oe.Stage && sameJSON(me.Due, oe.Due) {
+			me.Stage, me.Due = te.Stage, te.Due
+		}
+	}
+}
+
+// timelineLimit is how many events a history keeps.
+const timelineLimit = 30
 
 func (b *Book) For(name string) *History {
 	if b.Exercises[name] == nil {
@@ -116,8 +274,8 @@ func (b *Book) For(name string) *History {
 
 func (h *History) record(key, outcome string, now time.Time) {
 	h.Timeline = append(h.Timeline, Event{now, key, outcome})
-	if len(h.Timeline) > 30 {
-		h.Timeline = h.Timeline[len(h.Timeline)-30:]
+	if len(h.Timeline) > timelineLimit {
+		h.Timeline = h.Timeline[len(h.Timeline)-timelineLimit:]
 	}
 }
 

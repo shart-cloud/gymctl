@@ -230,6 +230,11 @@ func markReset(exercise *scenario.Exercise) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := progress.Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	progressFile, err := progress.Load(path)
 	if err != nil {
 		return err

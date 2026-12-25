@@ -25,7 +25,9 @@ If any are added later, treat them as required constraints and update this file.
 
 ## Canonical Commands
 
-Run commands from repo root: `/home/jg/git/shart-cloud-gh/containers/gymctl`.
+Run commands from the repository root: the directory that contains this
+`AGENTS.md` (and `go.mod`, `Makefile`). `git rev-parse --show-toplevel` prints
+it from anywhere in the checkout.
 
 ### Build
 
