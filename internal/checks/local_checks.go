@@ -2,10 +2,12 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,7 +28,27 @@ func runScriptCheckWithRunner(ctx context.Context, commands checkCommandRunner, 
 	}
 
 	output, err := commands.RunInDir(ctx, workDir, "bash", "-c", check.Script)
-	return evaluateCommandResult(output, err, check, result)
+	result = evaluateCommandResult(output, err, check, result)
+	if err != nil && !result.Passed && result.Message == err.Error() {
+		// The runner's error starts with the whole `bash -c <script>` line.
+		// Keep that for --verbose and lead with what the script said.
+		result.Detail = result.Message
+		result.Message = scriptFailureReason(output, err)
+	}
+	return result
+}
+
+// scriptFailureReason is what a learner should read when a script check
+// fails: the first line the script printed, or its exit status.
+func scriptFailureReason(output string, err error) string {
+	if reason := reasonLine(output); reason != "" {
+		return reason
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return fmt.Sprintf("check script exited with status %d", exit.ExitCode())
+	}
+	return "check script could not run"
 }
 
 func runHTTPCheck(ctx context.Context, check scenario.Check) Result {

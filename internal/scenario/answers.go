@@ -2,7 +2,10 @@ package scenario
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 // AnswerEnvPrefix starts the environment variable that answers one field:
@@ -97,8 +100,96 @@ func (f AnswerField) ChoiceKeys() []string {
 	return keys
 }
 
+// Environment variables a field grader command runs with, next to
+// GYM_WORKDIR and GYM_ANSWER_KEY, which script checks also receive.
+const (
+	GraderValueEnv     = "GYM_ANSWER_VALUE"
+	GraderFieldEnv     = "GYM_ANSWER_FIELD"
+	GraderArtifactsEnv = "GYM_ARTIFACTS"
+)
+
+const (
+	defaultGraderTimeout = 30 * time.Second
+	maxGraderTimeout     = 5 * time.Minute
+)
+
+// TimeoutDuration returns how long the grader may run.
+func (g *AnswerGrader) TimeoutDuration() time.Duration {
+	if g == nil || strings.TrimSpace(g.Timeout) == "" {
+		return defaultGraderTimeout
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(g.Timeout))
+	if err != nil || d <= 0 || d > maxGraderTimeout {
+		return defaultGraderTimeout
+	}
+	return d
+}
+
+// Validate checks a grader's shape. It runs nothing.
+func (g *AnswerGrader) Validate() error {
+	if len(g.Command) == 0 || strings.TrimSpace(g.Command[0]) == "" {
+		return fmt.Errorf("grader.command needs a program to run")
+	}
+	if t := strings.TrimSpace(g.Timeout); t != "" {
+		d, err := time.ParseDuration(t)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("grader.timeout %q is not a positive duration such as 30s", g.Timeout)
+		}
+		if d > maxGraderTimeout {
+			return fmt.Errorf("grader.timeout %q is longer than %s", g.Timeout, maxGraderTimeout)
+		}
+	}
+	return nil
+}
+
 var answerFieldTypes = map[string]bool{
 	"string": true, "int": true, "number": true, "set": true, "choice": true, "file_sha256": true,
+	TypeUTCTimestamp: true, TypeHostname: true,
+}
+
+var skillIDPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// BuildsOnSkill returns the skill a field builds on when buildsOn does not
+// name another field of the same exercise, which always takes precedence.
+func (spec *AnswerSpec) BuildsOnSkill(f AnswerField) string {
+	if spec == nil || f.BuildsOn == "" {
+		return ""
+	}
+	for _, other := range spec.Fields {
+		if other.Key == f.BuildsOn {
+			return ""
+		}
+	}
+	return f.BuildsOn
+}
+
+// UnresolvedBuildsOn reports, by exercise name, every field whose buildsOn
+// names a skill that no answer field in the given exercises teaches. A single
+// exercise cannot be checked alone: the skill may live anywhere in its pack.
+func UnresolvedBuildsOn(exercises []*Exercise) map[string][]string {
+	taught := map[string]bool{}
+	for _, ex := range exercises {
+		if ex == nil || ex.Spec.Answers == nil {
+			continue
+		}
+		for _, f := range ex.Spec.Answers.Fields {
+			if skill := strings.TrimSpace(f.Skill); skill != "" {
+				taught[skill] = true
+			}
+		}
+	}
+	issues := map[string][]string{}
+	for _, ex := range exercises {
+		if ex == nil || ex.Spec.Answers == nil {
+			continue
+		}
+		for _, f := range ex.Spec.Answers.Fields {
+			if skill := ex.Spec.Answers.BuildsOnSkill(f); skill != "" && !taught[skill] {
+				issues[ex.Metadata.Name] = append(issues[ex.Metadata.Name], fmt.Sprintf("field %s builds on %q, which is neither an earlier field nor a skill taught in this pack", f.Key, skill))
+			}
+		}
+	}
+	return issues
 }
 
 // ValidateAnswerSpec checks the rules JSON schema cannot express: unique keys,
@@ -118,7 +209,17 @@ func ValidateAnswerSpec(spec *AnswerSpec) error {
 			return fmt.Errorf("answers.fields[%d]: duplicate key %q", i, key)
 		}
 		if f.BuildsOn != "" && !seenKeys[f.BuildsOn] {
-			return fmt.Errorf("field %s must build on an earlier field, got %q", key, f.BuildsOn)
+			// Anything that is not an earlier field is read as a skill taught
+			// elsewhere in the pack. UnresolvedBuildsOn checks that it exists.
+			if f.BuildsOn == key || slices.ContainsFunc(spec.Fields[i:], func(later AnswerField) bool { return strings.TrimSpace(later.Key) == f.BuildsOn }) {
+				return fmt.Errorf("field %s must build on an earlier field, got %q", key, f.BuildsOn)
+			}
+			if !skillIDPattern.MatchString(f.BuildsOn) {
+				return fmt.Errorf("field %s must build on an earlier field or a skill id such as tshark-fields, got %q", key, f.BuildsOn)
+			}
+			if f.BuildsOn == strings.TrimSpace(f.Skill) {
+				return fmt.Errorf("field %s cannot build on its own skill %q", key, f.BuildsOn)
+			}
 		}
 		seenKeys[key] = true
 		if other, ok := seenEnv[f.EnvVar()]; ok {
@@ -130,11 +231,38 @@ func ValidateAnswerSpec(spec *AnswerSpec) error {
 		if !answerFieldTypes[t] {
 			return fmt.Errorf("answers.fields[%d] (%s): unknown type %q", i, key, f.Type)
 		}
+		if f.Grader != nil {
+			if f.Expect != nil {
+				return fmt.Errorf("answers.fields[%d] (%s): use either expect or grader, not both", i, key)
+			}
+			if t != "string" {
+				return fmt.Errorf("answers.fields[%d] (%s): grader only applies to text fields", i, key)
+			}
+			if f.Contains || f.CaseInsensitive {
+				return fmt.Errorf("answers.fields[%d] (%s): contains and caseInsensitive do not apply to a graded field; the grader decides", i, key)
+			}
+			if err := f.Grader.Validate(); err != nil {
+				return fmt.Errorf("answers.fields[%d] (%s): %w", i, key, err)
+			}
+		}
 		if f.Contains && t != "string" {
 			return fmt.Errorf("answers.fields[%d] (%s): contains only applies to text fields", i, key)
 		}
 		if (f.Tolerance != nil || f.TolerancePercent != nil) && t != "number" {
 			return fmt.Errorf("answers.fields[%d] (%s): tolerance only applies to number fields", i, key)
+		}
+		if f.Expect != nil && f.Expect.FromKey == "" && f.Expect.Value != nil {
+			literal := fmt.Sprint(f.Expect.Value)
+			switch t {
+			case TypeUTCTimestamp:
+				if _, err := ParseUTCTime(literal); err != nil {
+					return fmt.Errorf("answers.fields[%d] (%s): expected value is not a UTC time such as 2025-11-02T02:30:14Z", i, key)
+				}
+			case TypeHostname:
+				if _, err := NormalizeHostname(literal); err != nil {
+					return fmt.Errorf("answers.fields[%d] (%s): expected value is not a host name", i, key)
+				}
+			}
 		}
 		if t != "choice" {
 			if len(f.Choices) > 0 || f.Distractors != nil {

@@ -12,7 +12,24 @@ type Result struct {
 	SubmittedField string `json:"-" yaml:"-"`
 	Name           string
 	Passed         bool
-	Message        string
+	// Message is the reason a learner reads. It never includes the command
+	// line that produced it.
+	Message string
+	// Detail is the full command and its output, for --verbose.
+	Detail string `json:"-" yaml:"-"`
+	// Shape marks a failure whose Message is about how the answer is written
+	// (not an integer, not a time, quoted) rather than about its value.
+	Shape bool `json:"-" yaml:"-"`
+	// BlockedBy names an earlier failed check that reported the same reason,
+	// so the reason is shown once. Empty for the first check to report it.
+	BlockedBy string `json:"-" yaml:"-"`
+	// Ungraded marks an answer whose grader could not run. It is not passed,
+	// and it is not evidence that the learner got it wrong.
+	Ungraded bool `json:"-" yaml:"-"`
+	// Stderr is the last line an ungraded answer's grader wrote to standard
+	// error. It is for the person at the terminal; it is kept out of Message
+	// because a crashing grader may print values from the answer key.
+	Stderr string `json:"-" yaml:"-"`
 }
 
 type MCQResult struct {

@@ -93,12 +93,49 @@ or in the `gymctl grade --form` window.
 
 | `type` | Learner types | Grading options |
 | --- | --- | --- |
-| `text` (or `string`) | free text | `caseInsensitive`; `contains: true` passes when the expected text appears in the answer |
+| `text` (or `string`) | free text | `caseInsensitive`; `contains: true` passes when the expected text appears in the answer; or a `grader` command instead of `expect` (see below) |
 | `int` | a whole number | exact |
 | `number` | a number | `tolerance` (absolute) or `tolerancePercent` (of the expected value) |
 | `set` | comma-separated items | order ignored |
 | `choice` | the letter of one option | the chosen option must match `expect` |
+| `utc_timestamp` | a UTC time in any usual spelling | the same instant, to the precision of the expected value |
+| `hostname` | a host name | letter case and one trailing dot ignored |
 | `file_sha256` | nothing; grades a file in the workspace | hash of `path` |
+
+`text` compares the answer exactly as written. Use the two tolerant types
+when several spellings are the same answer, so a correct value is not failed
+for its format:
+
+- `utc_timestamp` accepts `2025-11-02T02:30:14Z`,
+  `2025-11-02T02:30:14+0000` (what `zeek-cut -u` prints),
+  `2025-11-02T02:30:14+00:00`, `2025-11-02 02:30:14` (no zone is read as UTC),
+  any of them with fractional seconds, and epoch seconds
+  (`1762050614.532`). A value with another offset is converted to UTC, so
+  `2025-11-01T21:30:14-05:00` is the same answer. The comparison stops at the
+  precision of the expected value: with `...:14Z` expected, `...:14.987Z`
+  passes; with `...:14.532Z` expected, the answer needs those milliseconds.
+  When the expected value is a time of day only (`02:30:14`), the answer may
+  be a time of day or a full date and time; when it has a date, a time of
+  day alone is rejected with a note to add the date. The expected value, from
+  `expect.value` or `expect.fromKey`, may use any accepted spelling.
+- `hostname` compares names after lower-casing both and dropping one
+  trailing dot, so `Update.Example.NET.` matches `update.example.net`. An
+  answer with a scheme, a port, a path, a space or quotes is rejected as not
+  a host name, without being graded.
+
+Both are checked when the answer is saved (`gymctl grade`, the form,
+`gymctl answer --set`): a value that cannot be read is refused with the
+accepted forms, as a malformed integer is. They work with `expect.value` and
+`expect.fromKey`, in focused practice and in `gymctl author verify`, which
+also rejects an expected value that is not a time or a host name. `contains`,
+`choices`, `tolerance` and `grader` do not apply to them.
+
+When an answer is wrong only in how it is written, the reason says so and
+never gives the expected value: `not an integer`, `not one of the choices`,
+`not a UTC time`, or for a `text` field `leave out the quotation marks`,
+`upper and lower case matter for this field`, `leave out the trailing dot`
+and, when the expected text is a date and time, `the time is right but it is
+compared as text`. Prefer `utc_timestamp` to a `text` field for times.
 
 A `choice` field lists at least two `choices`, each with a `key` (the letter)
 and `text`. Add `value` when the answer key stores something other than the
@@ -126,6 +163,86 @@ answers:
       expect:
         fromKey: ".scan_type"
 ```
+
+The answer form and the cockpit answers panel list every input a choice
+accepts: the letter, the text and, when it differs, the `value` (`A  TCP
+connect scan  (or connect)`).
+
+### Grade an answer with a command
+
+Some answers are right because of what they do, not how they are spelled: a
+capture filter, a display filter, a detection rule. Give such a field a
+`grader` instead of `expect`, and gymctl runs your command on the learner's
+value wherever a field is graded: `gymctl check`, `gymctl grade` and its form,
+the cockpit, exam scoring, the MCP `gym_check` tool, and single-field practice
+with `gymctl focus`. Put `skill`, `focusCue` and `buildsOn` on this field, not
+on a count beside it, so focused practice grades the method itself.
+
+```yaml
+    - key: syn_filter
+      skill: bpf-tcpflags
+      focusCue: "Are you comparing the whole flags byte or testing one bit?"
+      prompt: "BPF filter: SYN and no other flag bit"
+      type: text
+      grader:
+        command: ["python3", "${PACK_DIR}/scenario-gen/grade.py", "filter", "syn_only"]
+        timeout: 30s        # optional; default 30s, at most 5m
+```
+
+`command` is an argument list. It is run directly, without a shell, from the
+task directory. `${PACK_DIR}`, `${TASK_DIR}`, `${GYM_WORKDIR}` and
+`${GYM_ARTIFACTS}` are replaced in each argument; nothing else is, and the
+learner's value never appears on the command line. The command reads
+everything else from its environment:
+
+| Variable | Holds |
+| --- | --- |
+| `GYM_ANSWER_VALUE` | the learner's answer for this field, trimmed, exactly as typed |
+| `GYM_ANSWER_FIELD` | the field's `key` |
+| `GYM_ANSWER_KEY` | path of this attempt's private answer key (unset when the exercise has none) |
+| `GYM_WORKDIR` | the learner's workspace; in focused practice, the repetition's workspace |
+| `GYM_ARTIFACTS` | `$GYM_WORKDIR/artifacts`, the files the learner was given |
+| `PACK_DIR`, `TASK_DIR` | the pack root and the exercise directory |
+
+`GYM_WORKDIR` and `GYM_ANSWER_KEY` mean the same as they do for script checks.
+They point at the right files whether the generator ran or the exercise fell
+back to its static artifacts, so use them and never a path of your own.
+
+The contract for the command:
+
+- **Exit status decides.** `0` passes. `1` means the answer is wrong. Any
+  other status, a timeout, or a command that cannot start means the answer
+  could not be graded: the field is not passed, and it is not recorded as a
+  miss either (focused practice refuses to count the repetition).
+- **The first line of standard output is the reason the learner reads**, on
+  the field's own line, in `gymctl focus` and in `gym_check`. Say what is wrong
+  with the answer they gave ("selects 12 packets, which is not the right set",
+  "that is display-filter syntax; write a BPF filter"). **Never print a value
+  from the answer key**: not the expected filter, not an address, not which
+  option is right. A leading `<key>:` is dropped. Later lines are ignored.
+- Standard error and the command line are shown only with
+  `gymctl check --verbose`. Keep answer-key values out of standard error too.
+- Treat `GYM_ANSWER_VALUE` as hostile text. Pass it to a tool as one argument
+  (`subprocess.run(["tcpdump", "-r", cap, value])`), never through a shell,
+  `eval` or string formatting into a command. Reject a value that starts with
+  `-` if the tool would read it as an option.
+- gymctl does not run the command for a blank answer, a value over 8 KB or
+  one that contains a NUL byte.
+- The same command grades a full exercise and a focused repetition, where the
+  answer file holds only the value. Read the answer from `GYM_ANSWER_VALUE`,
+  not from `answer.txt`.
+
+A field has `expect` or `grader`, never both. `grader` needs `type: text` and
+does not combine with `contains` or `caseInsensitive`. `gymctl author verify`
+checks the shape, the timeout, that the program is on `PATH` or exists, and
+that every `${PACK_DIR}` or `${TASK_DIR}` file the command names exists. It
+does not run the command, so the exercise is reported as needing a runtime
+test: start it, then confirm that a correct answer passes, an equivalent one
+passes, and a wrong answer that happens to give the right count fails.
+
+Keep a script check for work the learner leaves in the workspace (a carved
+capture, a rule file). When a script check fails, the first line it prints is
+shown as the reason; the `bash -c` command line appears only with `--verbose`.
 
 ### Generated choices
 
@@ -218,7 +335,8 @@ have a unique name. Drafts and scaffolds skip the remaining checks.
 
 For ready exercises, verification checks setup paths, hints, practical
 check configuration, and quiz questions against their answer hashes.
-It uses Bash's parse-only mode for script checks. Static answer keys and
+It uses Bash's parse-only mode for script checks. A field `grader` is
+checked for shape and for the files it names, and is never run. Static answer keys and
 declarative variants go through the field grader with blank and reference
 answers. Choices are tested by key. Declarative variants use seeds 1, 2,
 and 3 so a failed seed can be reproduced.
