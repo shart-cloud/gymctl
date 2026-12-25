@@ -36,6 +36,8 @@ type examSession struct {
 	DomainBalanced  bool     `yaml:"domainBalanced"`
 	GeneratedAt     string   `yaml:"generatedAt"`
 	Exercises       []string `yaml:"exercises"`
+	// PaceSeconds is each exercise's share of the clock, in Exercises order.
+	PaceSeconds []int64 `yaml:"paceSeconds,omitempty"`
 }
 
 func newExamCmd() *cobra.Command {
@@ -87,7 +89,8 @@ func newExamCmd() *cobra.Command {
 				seed = time.Now().UnixNano()
 			}
 
-			selected := selectExamExercises(candidates, def, opts.count, durationMinutes, seed, opts.domainBalanced)
+			plan := planExam(candidates, def, opts.count, durationMinutes, seed, opts.domainBalanced)
+			selected := plan.Selected
 			if len(selected) == 0 {
 				return fmt.Errorf("failed to build exam run from available exercises")
 			}
@@ -108,6 +111,7 @@ func newExamCmd() *cobra.Command {
 				DomainBalanced:  opts.domainBalanced,
 				GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
 				Exercises:       names,
+				PaceSeconds:     plan.PaceSeconds,
 			}
 
 			sessionPath, err := writeExamSession(session)
@@ -115,12 +119,12 @@ func newExamCmd() *cobra.Command {
 				return err
 			}
 
-			printExamPlan(cmd, def, selected, sessionPath, session)
+			printExamPlan(cmd, def, plan, sessionPath, session)
 			return nil
 		},
 	}
 
-	cmd.Flags().IntVar(&opts.count, "count", 0, "Number of random tasks (0 = auto-fit by duration)")
+	cmd.Flags().IntVar(&opts.count, "count", 0, "Number of challenges (0 = the exam's targetChallenges, else auto-fit by duration)")
 	cmd.Flags().IntVar(&opts.durationMinutes, "duration-minutes", 0, "Exam duration in minutes (defaults by exam)")
 	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Random seed for reproducible task selection")
 	cmd.Flags().StringVar(&opts.backend, "backend", "", "Backend for this exam run (defaults by exam)")
@@ -271,7 +275,10 @@ func containsAnyLower(text string, needles []string) bool {
 	return false
 }
 
-func selectExamExercises(candidates []scenario.CatalogEntry, def internalexam.Definition, count, durationMinutes int, seed int64, domainBalanced bool) []scenario.CatalogEntry {
+// selectExamExercises fits a question set to the duration by each task's
+// estimatedTime. It serves exams that publish no challenge count; exams with
+// one are assembled by selectExamChallenges.
+func selectExamExercises(candidates []scenario.CatalogEntry, def internalexam.Definition, durationMinutes int, seed int64, domainBalanced bool) []scenario.CatalogEntry {
 	r := rand.New(rand.NewSource(seed))
 	shuffled := append([]scenario.CatalogEntry(nil), candidates...)
 	r.Shuffle(len(shuffled), func(i, j int) {
@@ -279,7 +286,7 @@ func selectExamExercises(candidates []scenario.CatalogEntry, def internalexam.De
 	})
 
 	if !domainBalanced {
-		return selectSimple(shuffled, count, durationMinutes)
+		return selectSimple(shuffled, durationMinutes)
 	}
 
 	buckets := make(map[string][]scenario.CatalogEntry)
@@ -291,42 +298,6 @@ func selectExamExercises(candidates []scenario.CatalogEntry, def internalexam.De
 	selected := make([]scenario.CatalogEntry, 0, 6)
 	used := map[string]bool{}
 	usedMinutes := 0
-
-	if count > 0 {
-		for _, domain := range def.DomainOrder {
-			if len(selected) >= count {
-				break
-			}
-			entry, ok, rest := popFitting(buckets[domain], durationMinutes-usedMinutes, used)
-			buckets[domain] = rest
-			if !ok {
-				continue
-			}
-			selected = append(selected, entry)
-			used[entry.Exercise.Metadata.Name] = true
-			usedMinutes += estimatedMinutes(entry.Exercise.Spec.EstimatedTime)
-		}
-
-		for len(selected) < count {
-			domain, ok := weightedDomainPick(r, buckets, def, durationMinutes-usedMinutes, used)
-			if !ok {
-				break
-			}
-			entry, ok, rest := popFitting(buckets[domain], durationMinutes-usedMinutes, used)
-			buckets[domain] = rest
-			if !ok {
-				continue
-			}
-			selected = append(selected, entry)
-			used[entry.Exercise.Metadata.Name] = true
-			usedMinutes += estimatedMinutes(entry.Exercise.Spec.EstimatedTime)
-		}
-
-		if len(selected) == 0 && len(shuffled) > 0 {
-			selected = append(selected, shuffled[0])
-		}
-		return selected
-	}
 
 	for _, domain := range def.DomainOrder {
 		entry, ok, rest := popFitting(buckets[domain], durationMinutes-usedMinutes, used)
@@ -361,14 +332,7 @@ func selectExamExercises(candidates []scenario.CatalogEntry, def internalexam.De
 	return selected
 }
 
-func selectSimple(shuffled []scenario.CatalogEntry, count, durationMinutes int) []scenario.CatalogEntry {
-	if count > 0 {
-		if count > len(shuffled) {
-			count = len(shuffled)
-		}
-		return shuffled[:count]
-	}
-
+func selectSimple(shuffled []scenario.CatalogEntry, durationMinutes int) []scenario.CatalogEntry {
 	selected := make([]scenario.CatalogEntry, 0, 6)
 	usedMinutes := 0
 	for _, entry := range shuffled {
@@ -598,26 +562,26 @@ func writeExamSession(session examSession) (string, error) {
 	return path, nil
 }
 
-func printExamPlan(cmd *cobra.Command, def internalexam.Definition, selected []scenario.CatalogEntry, sessionPath string, session examSession) {
+func printExamPlan(cmd *cobra.Command, def internalexam.Definition, plan examPlan, sessionPath string, session examSession) {
 	out := cmd.OutOrStdout()
+	selected := plan.Selected
 
 	ColorHeader.Fprintln(out, def.Name)
 	ColorDim.Fprintf(out, "Duration: %d minutes  |  Backend: %s  |  Seed: %d\n", session.DurationMinutes, session.Backend, session.Seed)
-	ColorDim.Fprintf(out, "Filters: domain-balanced=%t\n", session.DomainBalanced)
+	ColorDim.Fprintf(out, "Questions: %d  |  Average pace: %s  |  Filters: domain-balanced=%t\n", len(selected), averagePace(plan.PaceSeconds), session.DomainBalanced)
+	if plan.Shortfall != "" {
+		ColorWarning.Fprintf(out, "⚠ %s\n", capitalizeFirst(plan.Shortfall))
+	}
 	fmt.Fprintln(out)
 
-	totalMinutes := 0
-	domainCounts := map[string]int{}
+	domainCounts := examDomainCounts(selected, def)
 	for i, entry := range selected {
-		mins := estimatedMinutes(entry.Exercise.Spec.EstimatedTime)
-		totalMinutes += mins
-		domain := classifyDomain(entry.Exercise, def)
-		domainCounts[domain]++
-		fmt.Fprintf(out, "%2d. %s (%s, %dm, %s)\n", i+1, entry.Exercise.Metadata.Name, entry.Exercise.Spec.Difficulty, mins, domain)
+		fmt.Fprintf(out, "%2d. %s (%s, pace %s, %s)\n", i+1, entry.Exercise.Metadata.Name, entry.Exercise.Spec.Difficulty,
+			formatSecondsBrief(plan.PaceSeconds[i]), classifyDomain(entry.Exercise, def))
 	}
 
 	fmt.Fprintln(out)
-	ColorInfo.Fprintf(out, "Estimated task time: %d minutes\n", totalMinutes)
+	ColorInfo.Fprintf(out, "Pace targets fill the %d-minute clock; each is the question's share by estimated time.\n", session.DurationMinutes)
 	ColorInfo.Fprintf(out, "Session file: %s\n", sessionPath)
 	fmt.Fprintln(out)
 

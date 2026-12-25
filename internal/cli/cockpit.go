@@ -100,6 +100,12 @@ func resolveAnswerPath(ex *scenario.Exercise, workDir string) string {
 
 func computeCockpitTargetSec(ex *scenario.Exercise, sess *internalexam.Session) int64 {
 	if sess != nil && sess.Status == internalexam.StatusActive && sess.DurationMinutes > 0 && len(sess.Questions) > 0 {
+		// Each question has its own share of the exam clock.
+		if ex != nil {
+			if pace, ok := sess.PaceSecondsFor(ex.Metadata.Name); ok {
+				return pace
+			}
+		}
 		return int64(sess.DurationMinutes*60) / int64(len(sess.Questions))
 	}
 	if ex != nil {
