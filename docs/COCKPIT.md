@@ -237,6 +237,11 @@ Start a practice cockpit with an editable command queue and live completion even
 
 Connect an agent to `gymctl mcp` under the same local user account. The
 cockpit coach can also use these tools when its provider supports MCP.
+The server's MCP instructions tell the agent that these tools need a
+cockpit started with `--agent-hooks`; without one they return an error.
+The agent can open the exercise itself with `gym_exercise_start` and save
+your answers with `gym_answer_submit`. See
+[AI tutors over MCP](../README.md#ai-tutors-over-mcp) for every tool.
 
 1. Call `gym_terminal_snapshot` to see visible input, output and the
    current exercise. Copy `hooks.session` for subsequent calls.

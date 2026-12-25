@@ -20,7 +20,13 @@ import (
 
 // liveMCPBackend implements mcpserver.Backend against local gymctl state while
 // strictly refusing to expose raw answer keys or expected values.
-type liveMCPBackend struct{}
+type liveMCPBackend struct {
+	// deck is set when the server was launched by gymctl's own coach or
+	// cockpit, which render gym_ui components from the agent's tool calls.
+	deck bool
+}
+
+func (b liveMCPBackend) DeckAttached(context.Context) bool { return b.deck }
 
 func (liveMCPBackend) resolveExercise(name string) (*scenario.CatalogEntry, error) {
 	if strings.TrimSpace(name) == "" {
@@ -130,6 +136,45 @@ func (b liveMCPBackend) RunCheck(ctx context.Context, exerciseName string) (*mcp
 		return nil, err
 	}
 	return checkSummary(entry.Exercise.Metadata.Name, report), nil
+}
+
+// GradeCheck is gym_check: the same evaluation, completion, telemetry and
+// focus bookkeeping as `gymctl check`, including its rule that a check with
+// nothing of the learner's to grade is not a failed attempt. RunCheck above
+// stays a read-only evaluation for building coach prompts.
+func (b liveMCPBackend) GradeCheck(ctx context.Context, exerciseName string) (*mcpserver.CheckSummary, error) {
+	entry, err := b.resolveExercise(exerciseName)
+	if err != nil {
+		return nil, err
+	}
+	ex := entry.Exercise
+	// An exercise that belongs to the active practice session is recorded in
+	// that session's learner file, as the CLI does. The swap of the
+	// process-wide setting is safe because the MCP server runs every tool
+	// that touches learner state one at a time (mcpserver.guardTools).
+	previous := progressFile
+	defer func() { progressFile = previous }()
+	if err := usePracticeProgress(focusCommand(ctx), ex.Metadata.Name); err != nil {
+		return nil, err
+	}
+	report, err := evaluateExercise(ctx, ex, entry.Dir)
+	if err != nil {
+		return nil, err
+	}
+	completion, err := finishCheck(ex, report, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	sum := checkSummary(ex.Metadata.Name, report)
+	sum.NothingToGrade = completion.nothingToGrade
+	sum.CouldNotGrade = completion.couldNotGrade
+	sum.Recorded = !completion.exam && !completion.nothingToGrade && !completion.couldNotGrade
+	sum.Score = completion.score
+	sum.Note = completion.focusNote
+	if completion.exam {
+		sum.Note = "This exercise is a question of the active exam. Nothing is recorded until the exam is submitted."
+	}
+	return sum, nil
 }
 
 func (b liveMCPBackend) HintLadder(ctx context.Context, exerciseName string, unlockNext bool) (*mcpserver.HintSnapshot, error) {
@@ -291,35 +336,124 @@ func (b liveMCPBackend) Objectives(_ context.Context, track string) (*mcpserver.
 	return ov, nil
 }
 
-func (b liveMCPBackend) SelectQuestions(_ context.Context, opts questions.SelectOptions) ([]questions.Question, error) {
+func (b liveMCPBackend) SelectQuestions(_ context.Context, opts questions.SelectOptions) (*questions.Selection, error) {
 	pool, err := questions.LoadFromDirs(resolveActiveQuestionsDirs())
 	if err != nil {
 		return nil, err
 	}
-
-	selected := questions.Select(pool, opts)
-	if len(selected) > 0 {
-		return selected, nil
+	if opts.Seed == 0 {
+		opts.Seed = time.Now().UnixNano()
+	}
+	if strings.TrimSpace(opts.Skill) != "" && opts.ExerciseTopics == nil {
+		opts.ExerciseTopics = exerciseTopics()
 	}
 
-	// Synthesize exercise- or exam-grounded viva questions when no authored bank matches.
+	// Candidates are tried in order: authored banks first, then viva prompts
+	// synthesized from the exercise or exam when no authored question matches.
+	candidates := [][]questions.Question{pool}
 	if opts.Exercise != "" {
 		if entry, err := b.resolveExercise(opts.Exercise); err == nil {
-			synth := questions.SynthesizeFromExercise(entry.Exercise)
-			return questions.Select(synth, opts), nil
+			candidates = append(candidates, questions.SynthesizeFromExercise(entry.Exercise))
 		}
 	}
 	if opts.Track != "" {
 		if def, ok := internalexam.Resolve(opts.Track, resolveActiveExamsDirs()); ok {
-			synth := questions.SynthesizeFromExam(def)
-			return questions.Select(synth, opts), nil
+			candidates = append(candidates, questions.SynthesizeFromExam(def))
 		}
 	}
-	if entry, err := b.resolveExercise(""); err == nil {
-		synth := questions.SynthesizeFromExercise(entry.Exercise)
-		return questions.Select(synth, opts), nil
+	if opts.Exercise == "" && opts.Track == "" {
+		if entry, err := b.resolveExercise(""); err == nil {
+			candidates = append(candidates, questions.SynthesizeFromExercise(entry.Exercise))
+		}
 	}
-	return nil, fmt.Errorf("no questions found (add a pack with questions/*.yaml or start an exercise)")
+
+	sel := &questions.Selection{Seed: opts.Seed}
+	var known []questions.Question
+	for _, candidate := range candidates {
+		known = append(known, candidate...)
+		if sel.Questions = questions.Select(candidate, opts); len(sel.Questions) > 0 {
+			break
+		}
+	}
+	for i := range sel.Questions {
+		sel.Questions[i] = questions.ShuffleChoices(sel.Questions[i], opts.Seed)
+	}
+	if len(sel.Questions) == 0 {
+		sel.Available = questions.Describe(known, opts.Track)
+		sel.Reason = noQuestionsReason(opts, sel.Available, len(known))
+	}
+	return sel, nil
+}
+
+// FindQuestion looks id up in the installed question banks. Viva prompts
+// synthesized from an exercise or exam are not in a bank; they are always
+// rubric-judged, so not finding them is harmless.
+func (liveMCPBackend) FindQuestion(_ context.Context, id string) (questions.Question, bool, error) {
+	pool, err := questions.LoadFromDirs(resolveActiveQuestionsDirs())
+	if err != nil {
+		return questions.Question{}, false, err
+	}
+	id = strings.TrimSpace(id)
+	for _, q := range pool {
+		if strings.EqualFold(strings.TrimSpace(q.ID), id) {
+			return q, true, nil
+		}
+	}
+	return questions.Question{}, false, nil
+}
+
+// noQuestionsReason explains an empty draw in terms of the filters used.
+func noQuestionsReason(opts questions.SelectOptions, available questions.Availability, known int) string {
+	if known == 0 {
+		return "no questions are installed: add a pack with questions/*.yaml, or start an exercise for viva prompts"
+	}
+	var filters []string
+	add := func(name, value string) {
+		if v := strings.TrimSpace(value); v != "" {
+			filters = append(filters, name+"="+v)
+		}
+	}
+	add("track", opts.Track)
+	add("exercise", opts.Exercise)
+	add("objective", opts.Objective)
+	add("skill", opts.Skill)
+	add("type", opts.Type)
+	add("difficulty", opts.Difficulty)
+	if mode := strings.ToLower(strings.TrimSpace(opts.Mode)); mode != "" && mode != "mixed" && mode != "all" {
+		add("mode", mode)
+	}
+	reason := "no questions match " + strings.Join(filters, ", ")
+	if len(filters) == 0 {
+		reason = "no questions are available"
+	}
+	if track := strings.TrimSpace(opts.Track); track != "" {
+		covered := false
+		for _, t := range available.Tracks {
+			covered = covered || strings.EqualFold(t, track)
+		}
+		if !covered {
+			return fmt.Sprintf("%s: no question bank or exam covers track %q (tracks with questions: %s)", reason, track, strings.Join(available.Tracks, ", "))
+		}
+		return fmt.Sprintf("%s: track %q only has the objectives and types listed in available", reason, track)
+	}
+	return reason + ": see available for the values that do match"
+}
+
+// exerciseTopics maps each exercise to its skills and tags for skill filters.
+func exerciseTopics() map[string][]string {
+	entries, err := loadCatalogEntries()
+	if err != nil {
+		return nil
+	}
+	topics := make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		ex := entry.Exercise
+		if ex == nil {
+			continue
+		}
+		topics[ex.Metadata.Name] = append(exerciseSkills(ex), ex.Spec.Tags...)
+	}
+	return topics
 }
 
 func (b liveMCPBackend) RecordCoachTier(_ context.Context, exerciseName string, tier int) error {
@@ -356,6 +490,9 @@ func (b liveMCPBackend) RecordCoachTier(_ context.Context, exerciseName string, 
 	return questions.SaveTutorState(gymDir, st)
 }
 
+// RecordQuizResult appends the attempt to tutor state and emits the quiz
+// telemetry event that readiness and weak-topic reports are built from. The
+// CLI quiz and every MCP recording path go through it.
 func (b liveMCPBackend) RecordQuizResult(_ context.Context, rec questions.QuizAttemptRecord) error {
 	gymDir, err := resolveGymDir()
 	if err != nil {
@@ -373,8 +510,37 @@ func (b liveMCPBackend) RecordQuizResult(_ context.Context, rec questions.QuizAt
 	if rec.RecordedAt == "" {
 		rec.RecordedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	if rec.Type == "" {
+		rec.Type = questions.TypeViva
+	}
+	// A question the agent wrote itself may only name its exercise.
+	if rec.Exercise != "" && (rec.Track == "" || rec.Objective == "") {
+		if entry, err := b.resolveExercise(rec.Exercise); err == nil {
+			if rec.Track == "" {
+				rec.Track = entry.Exercise.Metadata.Track
+			}
+			if rec.Objective == "" {
+				rec.Objective = entry.Exercise.Metadata.GXObjective
+			}
+		}
+	}
 	st.History = append(st.History, rec)
-	return questions.SaveTutorState(gymDir, st)
+	if err := questions.SaveTutorState(gymDir, st); err != nil {
+		return err
+	}
+	kind := telemetry.EventQuizFail
+	if rec.Passed {
+		kind = telemetry.EventQuizPass
+	}
+	recordTelemetryEvent(telemetry.Event{
+		Kind:      kind,
+		Exercise:  rec.Exercise,
+		Track:     rec.Track,
+		Objective: rec.Objective,
+		Tags:      rec.Tags,
+		Note:      rec.QuestionID,
+	})
+	return nil
 }
 
 func (b liveMCPBackend) TerminalSnapshot(ctx context.Context, maxLines int) (termemu.Snapshot, error) {

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -31,7 +32,11 @@ func TestTerminalHooks(t *testing.T) {
 	}
 	id := state.Hooks.Session
 	srv := New("test", &fakeBackend{})
-	AddTerminalHooks(srv, func() (string, error) { return dir, nil })
+	var demonstrated []string
+	AddTerminalHooks(srv, func() (string, error) { return dir, nil }, func(_ context.Context, skill string) ([]string, error) {
+		demonstrated = append(demonstrated, skill)
+		return []string{"repetition csv/" + skill}, nil
+	})
 	a, b := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(ctx, a, nil); err != nil {
 		t.Fatal(err)
@@ -54,12 +59,18 @@ func TestTerminalHooks(t *testing.T) {
 		t.Helper()
 		call("gym_terminal_suggest", map[string]any{"session": session, "command": line}, fail)
 	}
-	demo := func(session, skill string, fail bool) {
-		call("gym_demo_run", map[string]any{"session": session, "skill": skill}, fail)
+	demo := func(session, skill string, fail bool) string {
+		return call("gym_demo_run", map[string]any{"session": session, "skill": skill}, fail)
 	}
 	demo("stale", "row-filtering", true)
 	demo(id, "unknown", true)
-	demo(id, "row-filtering", false)
+	if len(demonstrated) != 0 {
+		t.Fatalf("a refused demo was counted as assistance: %v", demonstrated)
+	}
+	// A demo that starts is assistance, and the agent is told what it marked.
+	if got := demo(id, "row-filtering", false); len(demonstrated) != 1 || demonstrated[0] != "row-filtering" || !strings.Contains(got, "countedAsAssisted") || !strings.Contains(got, "repetition csv/row-filtering") {
+		t.Fatalf("demo was not recorded as assistance: %v\n%s", demonstrated, got)
+	}
 	demo(id, "weighted-totals", true)
 	if h.Demo() != "row-filtering" {
 		t.Fatal("lost pending demo")

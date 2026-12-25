@@ -16,6 +16,7 @@ import (
 	"gymctl/internal/learner"
 	"gymctl/internal/mcpserver"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 	"gymctl/internal/termemu"
 )
 
@@ -309,6 +310,44 @@ func TestSkillDemoAllowList(t *testing.T) {
 		if _, err := resolveSkillDemo(h.gymDir, "tshark-fields"); err == nil {
 			t.Fatalf("staged %s", capture)
 		}
+	}
+}
+
+func TestMCPGradeCheck(t *testing.T) {
+	h, _ := newSkillPack(t)
+	ctx := t.Context()
+	backend := liveMCPBackend{}
+	if _, err := backend.StartExercise(ctx, "pkt-fields", false); err != nil {
+		t.Fatal(err)
+	}
+	failures := func() int {
+		t.Helper()
+		f, err := telemetry.Load(h.gymDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, ev := range f.Events {
+			if ev.Kind == telemetry.EventCheckFail {
+				n++
+			}
+		}
+		return n
+	}
+	sum, err := backend.GradeCheck(ctx, "pkt-fields")
+	if err != nil || !sum.NothingToGrade || sum.Recorded || sum.AllPassed || failures() != 0 {
+		t.Fatalf("%+v %v failures=%d", sum, err, failures())
+	}
+	if _, err := backend.SubmitAnswers(ctx, "pkt-fields", map[string]string{"port": "1", "unlabelled": "1", "flag": "A"}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = backend.GradeCheck(ctx, "pkt-fields")
+	if err != nil || sum.NothingToGrade || !sum.Recorded || sum.AllPassed || failures() != 1 || !strings.Contains(sum.Note, "gymctl focus pkt-fields") {
+		t.Fatalf("%+v %v failures=%d", sum, err, failures())
+	}
+	// The read-only evaluation behind coach prompts records nothing.
+	if _, err := backend.RunCheck(ctx, "pkt-fields"); err != nil || failures() != 1 {
+		t.Fatal(err, failures())
 	}
 }
 

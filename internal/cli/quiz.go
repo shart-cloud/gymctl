@@ -3,7 +3,9 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -15,17 +17,19 @@ import (
 	"gymctl/internal/config"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
-	"gymctl/internal/telemetry"
 	"gymctl/internal/ttyfx"
 )
 
 type quizOptions struct {
-	count   int
-	mode    string
-	seed    int64
-	backend string
-	model   string
-	noAI    bool
+	count      int
+	mode       string
+	objective  string
+	skill      string
+	difficulty string
+	seed       int64
+	backend    string
+	model      string
+	noAI       bool
 }
 
 var verdictScoreRe = regexp.MustCompile(`(?i)VERDICT:\s*(PASS|NEEDS\s+WORK)\s*\((\d+)\s*/\s*100\)`)
@@ -44,7 +48,13 @@ Examples:
   gymctl quiz                       # post-solve viva & twists for current exercise
   gymctl quiz gx-ia --count 3       # 3 stochastic GX-IA questions (mixed)
   gymctl quiz gx-ia --mode mcq      # instant deterministic MCQ sprint
-  gymctl quiz gx-ia --mode viva     # oral/counterfactual probes graded by coach`,
+  gymctl quiz gx-ia --mode viva     # oral/counterfactual probes graded by coach
+  gymctl quiz gx-ia --objective 7   # only domain 7 questions
+  gymctl quiz gx-ia --json < answers.txt   # one answer per line, JSON report
+
+Multiple-choice options are shuffled per round (reproducible with --seed).
+With --json nothing is prompted: answers are read one per line from stdin and
+a JSON report is printed. Unanswered questions are listed without answers.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuiz(cmd, args, opts)
@@ -53,7 +63,10 @@ Examples:
 
 	cmd.Flags().IntVarP(&opts.count, "count", "n", 3, "Number of questions in this round")
 	cmd.Flags().StringVarP(&opts.mode, "mode", "m", "mixed", "Question mode: mixed|mcq|viva|counterfactual|short_answer")
-	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Seed for reproducible question selection")
+	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Seed for reproducible question selection and choice order")
+	cmd.Flags().StringVar(&opts.objective, "objective", "", "Only questions on this objective (7.2) or domain (7)")
+	cmd.Flags().StringVar(&opts.skill, "skill", "", "Only questions on this skill or tag")
+	cmd.Flags().StringVar(&opts.difficulty, "difficulty", "", "Only questions of this difficulty")
 	cmd.Flags().StringVar(&opts.backend, "agent", "", "Override AI grading backend for viva/counterfactual questions")
 	cmd.Flags().StringVar(&opts.model, "model", "", "Override model for AI grading")
 	cmd.Flags().BoolVar(&opts.noAI, "no-ai", false, "Self-check mode (reveal rubric instead of calling an AI grader)")
@@ -68,9 +81,12 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 	}
 
 	selOpts := questions.SelectOptions{
-		Mode:  opts.mode,
-		Count: opts.count,
-		Seed:  opts.seed,
+		Mode:       opts.mode,
+		Count:      opts.count,
+		Seed:       opts.seed,
+		Objective:  opts.objective,
+		Skill:      opts.skill,
+		Difficulty: opts.difficulty,
 	}
 
 	if len(args) == 1 {
@@ -95,9 +111,22 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 	}
 
 	backend := liveMCPBackend{}
-	selected, err := backend.SelectQuestions(ctx, selOpts)
+	selection, err := backend.SelectQuestions(ctx, selOpts)
 	if err != nil {
 		return err
+	}
+	selected := selection.Questions
+	jsonMode := outputFormat == "json"
+	if len(selected) == 0 {
+		if jsonMode {
+			return writeQuizReport(cmd.OutOrStdout(), quizReport{
+				Mode:      opts.mode,
+				Questions: []quizReportQuestion{},
+				Reason:    selection.Reason,
+				Available: &selection.Available,
+			})
+		}
+		return fmt.Errorf("%s", selection.Reason)
 	}
 
 	var coach config.Coach
@@ -112,6 +141,11 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 	}
 
 	out := cmd.OutOrStdout()
+	if jsonMode {
+		// Only the JSON report goes to stdout; answers are read without prompts.
+		out = io.Discard
+	}
+	report := quizReport{Mode: opts.mode, Seed: selection.Seed, Total: len(selected)}
 	reader := bufio.NewReader(cmd.InOrStdin())
 	exePath, _ := os.Executable()
 
@@ -123,8 +157,18 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 	}
 	fmt.Fprintln(out)
 
-	passedTotal := 0
+	passedTotal, answeredTotal := 0, 0
 	for i, q := range selected {
+		report.Questions = append(report.Questions, quizReportQuestion{
+			ID:         q.ID,
+			Type:       q.Type,
+			Objective:  q.Objective,
+			Exercise:   q.Exercise,
+			Difficulty: q.Difficulty,
+			Prompt:     strings.TrimSpace(q.Prompt),
+			Choices:    q.Choices,
+		})
+		entry := &report.Questions[i]
 		headerMeta := string(q.Type)
 		if q.Objective != "" {
 			headerMeta += " · obj " + q.Objective
@@ -148,6 +192,11 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 		ans := strings.TrimSpace(line)
 		if strings.EqualFold(ans, "/quit") || strings.EqualFold(ans, "quit") {
 			fmt.Fprintln(out, "\nQuiz ended early.")
+			break
+		}
+		if readErr != nil && ans == "" {
+			// Input ended before this question was answered: it is not an attempt.
+			fmt.Fprintln(out, "\nInput ended; the remaining questions were not answered.")
 			break
 		}
 
@@ -186,6 +235,16 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 			if ans == "" {
 				ColorWarning.Fprintln(out, "◌ Skipped.")
 				fxLabel, fxDetail = "SKIPPED", "no answer submitted"
+			} else if jsonMode && resolvedAgent == nil {
+				// No grader and no prompt to self-check against: report the
+				// rubric and leave the answer ungraded and unrecorded.
+				entry.Answered, entry.Answer, entry.Rubric = true, ans, q.Rubric
+				entry.Explanation = strings.TrimSpace(q.Explanation)
+				answeredTotal++
+				if readErr != nil {
+					break
+				}
+				continue
 			} else if resolvedAgent != nil {
 				sysPrompt, userPrompt := agent.BuildVivaGradePrompts(q, ans)
 				fmt.Fprintln(out)
@@ -230,30 +289,30 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 			}
 		}
 
+		answeredTotal++
 		if passed {
 			passedTotal++
 		}
+		graded := passed
+		entry.Answered, entry.Answer, entry.Passed, entry.Score = true, ans, &graded, score
+		entry.Explanation = strings.TrimSpace(q.Explanation)
+		if q.Deterministic() {
+			entry.CorrectAnswer = q.CorrectAnswer()
+		} else {
+			entry.Rubric, entry.Feedback = q.Rubric, feedback
+		}
+		// RecordQuizResult saves tutor state and emits the quiz telemetry event.
 		_ = backend.RecordQuizResult(ctx, questions.QuizAttemptRecord{
 			QuestionID: q.ID,
 			Type:       q.Type,
 			Track:      q.Track,
 			Objective:  q.Objective,
+			Skill:      q.Skill,
+			Tags:       q.Tags,
 			Exercise:   q.Exercise,
 			Passed:     passed,
 			Score:      score,
 			Feedback:   feedback,
-		})
-		evKind := telemetry.EventQuizFail
-		if passed {
-			evKind = telemetry.EventQuizPass
-		}
-		recordTelemetryEvent(telemetry.Event{
-			Kind:      evKind,
-			Exercise:  q.Exercise,
-			Track:     q.Track,
-			Objective: q.Objective,
-			Tags:      q.Tags,
-			Note:      q.ID,
 		})
 		if ttyfx.Enabled(out) {
 			if !fxFlashed {
@@ -268,8 +327,57 @@ func runQuiz(cmd *cobra.Command, args []string, opts *quizOptions) error {
 		}
 	}
 
-	ColorHeader.Fprintf(out, "Session complete: %d/%d passed\n", passedTotal, len(selected))
+	if jsonMode {
+		report.Answered, report.Passed = answeredTotal, passedTotal
+		return writeQuizReport(cmd.OutOrStdout(), report)
+	}
+	ColorHeader.Fprintf(out, "Session complete: %d/%d passed", passedTotal, answeredTotal)
+	if unanswered := len(selected) - answeredTotal; unanswered > 0 {
+		ColorHeader.Fprintf(out, " (%d of %d not answered)", unanswered, len(selected))
+	}
+	fmt.Fprintln(out)
 	return nil
+}
+
+// quizReport is the `gymctl quiz --json` document.
+type quizReport struct {
+	Mode      string                  `json:"mode"`
+	Seed      int64                   `json:"seed,omitempty"`
+	Total     int                     `json:"total"`
+	Answered  int                     `json:"answered"`
+	Passed    int                     `json:"passed"`
+	Reason    string                  `json:"reason,omitempty"`
+	Available *questions.Availability `json:"available,omitempty"`
+	Questions []quizReportQuestion    `json:"questions"`
+}
+
+// quizReportQuestion carries the correct answer, explanation and rubric only
+// once the question has been answered.
+type quizReportQuestion struct {
+	ID            string                 `json:"id"`
+	Type          questions.QuestionType `json:"type"`
+	Objective     string                 `json:"objective,omitempty"`
+	Exercise      string                 `json:"exercise,omitempty"`
+	Difficulty    string                 `json:"difficulty,omitempty"`
+	Prompt        string                 `json:"prompt"`
+	Choices       []questions.Choice     `json:"choices,omitempty"`
+	Answered      bool                   `json:"answered"`
+	Answer        string                 `json:"answer,omitempty"`
+	Passed        *bool                  `json:"passed,omitempty"`
+	Score         int                    `json:"score,omitempty"`
+	Feedback      string                 `json:"feedback,omitempty"`
+	CorrectAnswer string                 `json:"correctAnswer,omitempty"`
+	Explanation   string                 `json:"explanation,omitempty"`
+	Rubric        []string               `json:"rubric,omitempty"`
+}
+
+func writeQuizReport(w io.Writer, report quizReport) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode quiz report: %w", err)
+	}
+	_, err = fmt.Fprintln(w, string(data))
+	return err
 }
 
 func printRubric(out interface{ Write([]byte) (int, error) }, q questions.Question) {

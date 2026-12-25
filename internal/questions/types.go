@@ -56,6 +56,38 @@ type SelectOptions struct {
 	Mode     string // "mixed" (default), "mcq", "viva", "counterfactual", "short_answer"
 	Count    int
 	Seed     int64
+
+	// Objective keeps questions on one objective ("7.2") or a whole domain ("7").
+	Objective string
+	// Skill keeps questions whose skill or tags name it, or whose linked
+	// exercise is listed under it in ExerciseTopics.
+	Skill string
+	// Type keeps exactly one question type; unlike Mode, "viva" excludes
+	// counterfactual questions.
+	Type string
+	// Difficulty keeps one authored difficulty level.
+	Difficulty string
+	// ExerciseTopics maps an exercise name to its skills and tags, so banks
+	// that only link questions to exercises can still be filtered by skill.
+	ExerciseTopics map[string][]string
+}
+
+// Availability lists the filter values a question pool can satisfy.
+type Availability struct {
+	Tracks       []string `json:"tracks"`
+	Objectives   []string `json:"objectives,omitempty"`
+	Types        []string `json:"types,omitempty"`
+	Difficulties []string `json:"difficulties,omitempty"`
+	Skills       []string `json:"skills,omitempty"`
+}
+
+// Selection is the outcome of drawing questions. When Questions is empty,
+// Reason says why and Available says what could be asked for instead.
+type Selection struct {
+	Questions []Question
+	Seed      int64
+	Reason    string
+	Available Availability
 }
 
 // TutorStateFile tracks Socratic coaching tiers and quiz/viva history under
@@ -71,6 +103,8 @@ type QuizAttemptRecord struct {
 	Type       QuestionType `yaml:"type" json:"type"`
 	Track      string       `yaml:"track,omitempty" json:"track,omitempty"`
 	Objective  string       `yaml:"objective,omitempty" json:"objective,omitempty"`
+	Skill      string       `yaml:"skill,omitempty" json:"skill,omitempty"`
+	Tags       []string     `yaml:"tags,omitempty" json:"tags,omitempty"`
 	Exercise   string       `yaml:"exercise,omitempty" json:"exercise,omitempty"`
 	Passed     bool         `yaml:"passed" json:"passed"`
 	Score      int          `yaml:"score,omitempty" json:"score,omitempty"`

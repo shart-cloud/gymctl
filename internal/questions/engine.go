@@ -2,9 +2,11 @@ package questions
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -98,7 +100,7 @@ func Select(pool []Question, opts SelectOptions) []Question {
 	var fallback []Question
 
 	for _, q := range pool {
-		if !matchesMode(q.Type, mode) {
+		if !matchesMode(q.Type, mode) || !matchesFilters(q, opts) {
 			continue
 		}
 		if opts.Exercise != "" && strings.EqualFold(q.Exercise, opts.Exercise) {
@@ -199,8 +201,10 @@ func SynthesizeFromExam(def exam.Definition) []Question {
 }
 
 // GradeDeterministic grades MCQ and deterministic short_answer questions locally.
+// An MCQ accepts the choice letter or the choice text. Short answers ignore
+// case and whitespace, so `ip.flags.rb==1` matches `ip.flags.rb == 1`.
 func GradeDeterministic(q Question, userAnswer string) (passed bool, detail string) {
-	got := strings.TrimSpace(userAnswer)
+	got := normalizeAnswer(userAnswer)
 	if got == "" {
 		return false, "no answer provided"
 	}
@@ -208,17 +212,25 @@ func GradeDeterministic(q Question, userAnswer string) (passed bool, detail stri
 	switch q.Type {
 	case TypeMCQ:
 		want := strings.TrimSpace(q.Answer)
-		if strings.EqualFold(got, want) {
+		if got == normalizeAnswer(want) {
 			return true, "correct"
+		}
+		for _, c := range q.Choices {
+			if got == normalizeAnswer(c.Text) {
+				if strings.EqualFold(strings.TrimSpace(c.Key), want) {
+					return true, "correct"
+				}
+				break
+			}
 		}
 		return false, fmt.Sprintf("expected %s", strings.ToUpper(want))
 
 	case TypeShortAnswer:
-		if q.Answer != "" && strings.EqualFold(got, strings.TrimSpace(q.Answer)) {
+		if q.Answer != "" && got == normalizeAnswer(q.Answer) {
 			return true, "correct"
 		}
 		for _, accepted := range q.Accept {
-			if strings.EqualFold(got, strings.TrimSpace(accepted)) {
+			if got == normalizeAnswer(accepted) {
 				return true, "correct"
 			}
 		}
@@ -227,6 +239,156 @@ func GradeDeterministic(q Question, userAnswer string) (passed bool, detail stri
 	default:
 		return false, "requires rubric evaluation"
 	}
+}
+
+// Deterministic reports whether gymctl can grade the question without a rubric.
+func (q Question) Deterministic() bool {
+	return q.Type == TypeMCQ || q.Type == TypeShortAnswer
+}
+
+// CorrectAnswer is the answer to show once a deterministic question has been
+// graded. It must never be sent before the learner has answered.
+func (q Question) CorrectAnswer() string {
+	want := strings.TrimSpace(q.Answer)
+	if q.Type == TypeMCQ {
+		for _, c := range q.Choices {
+			if strings.EqualFold(strings.TrimSpace(c.Key), want) {
+				return strings.ToUpper(want) + ": " + c.Text
+			}
+		}
+		return strings.ToUpper(want)
+	}
+	if want == "" && len(q.Accept) > 0 {
+		return strings.TrimSpace(q.Accept[0])
+	}
+	return want
+}
+
+func normalizeAnswer(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
+// positionalChoiceRe finds wording that depends on the authored choice order.
+var positionalChoiceRe = regexp.MustCompile(`(?i:\b(all|none|both|any|neither) of the (above|below)\b)|(?i:\b(options?|choices?|answers?)) [A-F]\b|\b[A-F] (and|or) [A-F]\b`)
+
+// ShuffleChoices reorders an MCQ's choices, relabels them A, B, C... and moves
+// the answer key with the correct choice. The same seed and question ID always
+// give the same order. Questions whose wording refers to choice positions
+// ("all of the above", "option B") keep their authored order.
+func ShuffleChoices(q Question, seed int64) Question {
+	if q.Type != TypeMCQ || len(q.Choices) < 2 || len(q.Choices) > 26 {
+		return q
+	}
+	if positionalChoiceRe.MatchString(q.Explanation) {
+		return q
+	}
+	correct := -1
+	for i, c := range q.Choices {
+		if positionalChoiceRe.MatchString(c.Text) {
+			return q
+		}
+		if strings.EqualFold(strings.TrimSpace(c.Key), strings.TrimSpace(q.Answer)) {
+			correct = i
+		}
+	}
+	if correct < 0 {
+		return q
+	}
+
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(q.ID))
+	r := rand.New(rand.NewSource(seed ^ int64(h.Sum64())))
+	order := r.Perm(len(q.Choices))
+	choices := make([]Choice, len(order))
+	for pos, from := range order {
+		key := string(rune('A' + pos))
+		choices[pos] = Choice{Key: key, Text: q.Choices[from].Text}
+		if from == correct {
+			q.Answer = key
+		}
+	}
+	q.Choices = choices
+	return q
+}
+
+// Describe lists the filter values the pool can satisfy. Objectives, types,
+// difficulties and skills are limited to track when it is set and present.
+func Describe(pool []Question, track string) Availability {
+	tracks := map[string]bool{}
+	for _, q := range pool {
+		if q.Track != "" {
+			tracks[strings.ToLower(q.Track)] = true
+		}
+	}
+	scoped := track != "" && tracks[strings.ToLower(track)]
+	objectives, types, difficulties, skills := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, q := range pool {
+		if scoped && !strings.EqualFold(q.Track, track) {
+			continue
+		}
+		types[string(q.Type)] = true
+		if q.Objective != "" {
+			objectives[q.Objective] = true
+		}
+		if q.Difficulty != "" {
+			difficulties[strings.ToLower(q.Difficulty)] = true
+		}
+		if q.Skill != "" {
+			skills[q.Skill] = true
+		}
+	}
+	return Availability{
+		Tracks:       sortedKeys(tracks),
+		Objectives:   sortedKeys(objectives),
+		Types:        sortedKeys(types),
+		Difficulties: sortedKeys(difficulties),
+		Skills:       sortedKeys(skills),
+	}
+}
+
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// MatchesObjective reports whether objective is want or lies in domain want,
+// so "7" matches "7.2" but not "17.2".
+func MatchesObjective(objective, want string) bool {
+	objective, want = strings.TrimSpace(objective), strings.TrimSuffix(strings.TrimSpace(want), ".")
+	if want == "" {
+		return true
+	}
+	return strings.EqualFold(objective, want) || strings.HasPrefix(strings.ToLower(objective), strings.ToLower(want)+".")
+}
+
+func matchesFilters(q Question, opts SelectOptions) bool {
+	if t := strings.TrimSpace(opts.Type); t != "" && !strings.EqualFold(string(q.Type), t) {
+		return false
+	}
+	if d := strings.TrimSpace(opts.Difficulty); d != "" && !strings.EqualFold(q.Difficulty, d) {
+		return false
+	}
+	if !MatchesObjective(q.Objective, opts.Objective) {
+		return false
+	}
+	skill := strings.TrimSpace(opts.Skill)
+	if skill == "" {
+		return true
+	}
+	topics := append([]string{q.Skill}, q.Tags...)
+	if q.Exercise != "" {
+		topics = append(topics, opts.ExerciseTopics[q.Exercise]...)
+	}
+	for _, topic := range topics {
+		if strings.EqualFold(strings.TrimSpace(topic), skill) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesMode(t QuestionType, mode string) bool {
