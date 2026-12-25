@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -17,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"gymctl/internal/pack"
+	"gymctl/internal/runner"
 	"gymctl/internal/scenario"
 	"gymctl/internal/variants"
 )
@@ -123,52 +125,11 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 		return runDeclarativeExerciseGenerator(exercise, taskDir, dstArtifactsDir, seed, typedHintLimit)
 	}
 
-	timeout := 90 * time.Second
-	if strings.TrimSpace(gen.Timeout) != "" {
-		if d, err := time.ParseDuration(gen.Timeout); err == nil && d > 0 {
-			timeout = d
-		}
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	packRoot, _ := pack.FindPackRoot(taskDir)
-	if packRoot == "" {
-		// Fall back to 2 levels up from tasks/<track>/<exercise> -> repo root.
-		if absTask, err := filepath.Abs(taskDir); err == nil {
-			packRoot = filepath.Dir(filepath.Dir(filepath.Dir(absTask)))
-		}
-	}
-
-	stagingDir, err := os.MkdirTemp("", "gymctl-gen-*")
+	stagingDir, err := runCommandGenerator(ctx, exercise, taskDir, seed)
 	if err != nil {
-		return nil, fmt.Errorf("create generator staging dir: %w", err)
+		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(stagingDir) }()
-
-	vars := map[string]string{
-		"PACK_DIR":    packRoot,
-		"TASK_DIR":    taskDir,
-		"GYM_SEED":    strconv.FormatInt(seed, 10),
-		"GYM_GEN_OUT": stagingDir,
-	}
-	argv := make([]string, len(gen.Command))
-	for i, arg := range gen.Command {
-		argv[i] = expandGeneratorTemplate(arg, vars)
-	}
-
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	cmd.Dir = packRoot
-	cmd.Env = append(os.Environ(),
-		"PACK_DIR="+packRoot,
-		"TASK_DIR="+taskDir,
-		"GYM_SEED="+strconv.FormatInt(seed, 10),
-		"GYM_GEN_OUT="+stagingDir,
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("generator failed (%s): %w\n%s", strings.Join(argv, " "), err, strings.TrimSpace(string(output)))
-	}
 
 	// Locate the generated answer key file and move it into private state.
 	stateDir, err := resolveAttemptStateDir(exercise.Metadata.Name)
@@ -212,6 +173,69 @@ func runExerciseGenerator(ctx context.Context, exercise *scenario.Exercise, task
 		return nil, err
 	}
 	return &st, nil
+}
+
+// runCommandGenerator runs a command generator for one seed and returns the
+// staging directory holding everything it wrote, answer key included. The
+// caller removes the directory. Nothing under ~/.gym is touched, so a focused
+// repetition can generate data without replacing the full exercise's attempt.
+func runCommandGenerator(ctx context.Context, exercise *scenario.Exercise, taskDir string, seed int64) (string, error) {
+	gen := exercise.Spec.Generator
+	if !gen.IsCommand() {
+		return "", fmt.Errorf("missing command generator")
+	}
+	if err := scenario.ValidateGeneratorSpec(gen, exercise.Spec.Environment.Type); err != nil {
+		return "", err
+	}
+	timeout := 90 * time.Second
+	if strings.TrimSpace(gen.Timeout) != "" {
+		if d, err := time.ParseDuration(gen.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	packRoot, _ := pack.FindPackRoot(taskDir)
+	if packRoot == "" {
+		// Fall back to 2 levels up from tasks/<track>/<exercise> -> repo root.
+		if absTask, err := filepath.Abs(taskDir); err == nil {
+			packRoot = filepath.Dir(filepath.Dir(filepath.Dir(absTask)))
+		}
+	}
+
+	stagingDir, err := os.MkdirTemp("", "gymctl-gen-*")
+	if err != nil {
+		return "", fmt.Errorf("create generator staging dir: %w", err)
+	}
+
+	vars := map[string]string{
+		"PACK_DIR":    packRoot,
+		"TASK_DIR":    taskDir,
+		"GYM_SEED":    strconv.FormatInt(seed, 10),
+		"GYM_GEN_OUT": stagingDir,
+	}
+	argv := make([]string, len(gen.Command))
+	for i, arg := range gen.Command {
+		argv[i] = expandGeneratorTemplate(arg, vars)
+	}
+
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	cmd.Dir = packRoot
+	cmd.Env = append(os.Environ(),
+		"PACK_DIR="+packRoot,
+		"TASK_DIR="+taskDir,
+		"GYM_SEED="+strconv.FormatInt(seed, 10),
+		"GYM_GEN_OUT="+stagingDir,
+	)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	// The generator is the pack's program: its timeout ends everything it started.
+	if err := runner.RunGroup(cmd, runner.GroupOptions{}); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return "", fmt.Errorf("generator failed (%s): %w\n%s", strings.Join(argv, " "), err, strings.TrimSpace(output.String()))
+	}
+	return stagingDir, nil
 }
 
 // runDeclarativeExerciseGenerator renders offline seeded variants without

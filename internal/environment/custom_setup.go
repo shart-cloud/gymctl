@@ -47,7 +47,9 @@ func RunCustomSetup(ctx context.Context, baseDir string, exercise *scenario.Exer
 				}
 				runCtx, cancel = context.WithTimeout(ctx, d)
 			}
-			_, err := runner.RunInDir(runCtx, baseDir, "bash", "-c", step.Script)
+			// A setup script may start a service that has to stay up, but a
+			// timeout or an interrupt ends everything it started.
+			_, err := runner.RunScriptInDir(runCtx, baseDir, runner.GroupOptions{KeepChildren: true}, "bash", "-c", step.Script)
 			cancel()
 			if err != nil {
 				return fmt.Errorf("customSetup[%d] script failed: %w", i, err)
@@ -100,7 +102,7 @@ func RunCustomSetup(ctx context.Context, baseDir string, exercise *scenario.Exer
 }
 
 func evaluateCondition(ctx context.Context, baseDir string, condition string) (bool, error) {
-	_, err := runner.RunInDir(ctx, baseDir, "bash", "-c", condition)
+	_, err := runner.RunScriptInDir(ctx, baseDir, runner.GroupOptions{}, "bash", "-c", condition)
 	if err != nil {
 		// Condition false should skip the step, not fail the exercise startup.
 		return false, nil

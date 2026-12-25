@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Grader commands, script checks, generators, setup scripts and demos run in
+  their own process group. A timeout, a cancelled check or Ctrl+C ends
+  everything they started, and a grader that leaves a background process
+  behind no longer hangs or outlives the check.
 - Progress, focus history and tutor state are updated under a lock file
   beside each file and written atomically, so the CLI, the cockpit and the
   MCP server no longer overwrite each other's updates.
