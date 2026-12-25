@@ -92,15 +92,25 @@
 - Progress, focus history and tutor state are updated under a lock file
   beside each file and written atomically, so the CLI, the cockpit and the
   MCP server no longer overwrite each other's updates.
+- Saving the answer form in the cockpit or the coach deck writes only the
+  fields edited in the form, onto the answers on disk at that moment.
+  Answers saved meanwhile from the shell or by the tutor are kept.
 - The cockpit's check panel names a reason shared by dependent checks once
   ("blocked by the same problem as ...") and shows an answer whose grader
   could not run as a harness problem, like `gymctl check` does.
+- Screen text and labels are never cut in the middle of a multi-byte
+  character.
 - A check with no answers or work files reports "nothing to grade yet" and is
   not recorded as a failed attempt.
 - Integer answers accept `0x` hex values.
 - `gymctl grade` and `gymctl answer --set` save the valid answers when one is
   rejected, and the error lists every accepted value.
 - `gymctl start` prints the brief once when its output is piped.
+- The answer form no longer replaces answers written from the shell with
+  older values. It re-reads the file when it opens and saves only real edits.
+- `/tutor` and `/answers` typed inside `vim`, `less` and other full-screen
+  programs reach that program.
+- Pasted text arrives as one paste, bracketed when the shell asks for it.
 - On Linux, capture exercises work where AppArmor stops `tcpdump` from reading
   hidden home directories. Workspaces move to `~/gymctl-workspaces`.
 

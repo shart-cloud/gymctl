@@ -77,6 +77,7 @@ type Config struct {
 	StrictLocked       bool
 	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
 	SaveAnswers        func(values map[string]string) error
+	LoadAnswers        func() map[string]string // re-reads the answer file; optional
 	RunCheck           func(ctx context.Context, elapsedSec int64) (*mcpserver.CheckSummary, string, error)
 	AskCoach           func(ctx context.Context, question string, snap *termemu.Snapshot, escalate bool, observations string) (string, int, error)
 	SwitchExamQuestion func(ctx context.Context, targetIndex int, cols, rows uint16) (*QuestionPayload, error)
@@ -112,6 +113,7 @@ type examSubmitMsg struct {
 }
 
 type Model struct {
+	shellShortcut     ShellShortcut
 	demo              *instruction.DemoTerminal
 	coaching          coaching
 	observation       observation
@@ -138,10 +140,7 @@ type Model struct {
 	modalOpen bool
 	modalHelp bool
 
-	// Inline answer form state
-	answerFields []scenario.AnswerField
-	answerValues map[string]string
-	answerCursor int
+	answers AnswerEditor
 
 	// Checks state
 	checkSummary *mcpserver.CheckSummary
@@ -201,27 +200,15 @@ func NewModel(cfg Config) Model {
 func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.ExerciseContext, initialKV map[string]string) {
 	m.palette = nil
 	m.generation++
+	m.shellShortcut = ShellShortcut{}
 	m.hints = hintPanel{}
 	m.briefLines = make(map[int][]string)
-	var fields []scenario.AnswerField
-	if ex != nil && ex.Spec.Answers != nil {
-		for _, f := range ex.Spec.Answers.Fields {
-			if f.TakesInput() {
-				fields = append(fields, f)
-			}
-		}
-	}
-	vals := map[string]string{}
-	for k, v := range initialKV {
-		vals[k] = v
-	}
+	m.answers = NewAnswerEditor(ex, initialKV, m.cfg.SaveAnswers)
+	m.answers.SetLoader(m.cfg.LoadAnswers)
 	tier := 1
 	if exCtx != nil && exCtx.CoachTier > 0 {
 		tier = exCtx.CoachTier
 	}
-	m.answerFields = fields
-	m.answerValues = vals
-	m.answerCursor = 0
 	m.briefScroll = 0
 	m.checkSummary = nil
 	m.checkDebrief = ""
@@ -476,6 +463,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case tea.PasteMsg:
+		if m.mode == ModePanel && m.activeTab == TabAnswers && m.palette == nil && !m.modalHelp {
+			m.statusNotice = m.answers.Paste(msg.Content)
+			return m, nil
+		}
+		if m.mode == ModeTerminal && m.palette == nil && !m.modalHelp {
+			return m.terminalPaste(msg.Content)
+		}
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
@@ -558,6 +553,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+a":
 		return m.openTab(TabAnswers, ModePanel)
 	case "ctrl+k":
+		if m.activeTab == TabAnswers && m.mode == ModePanel && len(m.answers.answerFields) > 0 {
+			if err := m.answers.Save(); err != nil {
+				m.statusNotice = err.Error()
+				return m, nil
+			}
+		}
 		if !m.drawerOpen {
 			m.modalOpen = true
 			m.modalHelp = false
@@ -567,6 +568,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.syncTermSize()
 		return m.triggerCheck()
 	case "ctrl+t":
+		if m.activeTab == TabCoach && m.mode == ModePanel && m.cfg.Terminal != nil {
+			m.modalOpen = false
+			m.mode = ModeTerminal
+			m.activeTab = TabBrief
+			return m, nil
+		}
 		return m.openTab(TabCoach, ModePanel)
 	}
 
@@ -591,6 +598,9 @@ func (m Model) openTab(tab Tab, targetMode InputMode) (tea.Model, tea.Cmd) {
 		m.modalOpen = true
 	} else {
 		m.modalOpen = false
+	}
+	if tab == TabAnswers {
+		m.reloadAnswers()
 	}
 	m.activeTab = tab
 	m.statusNotice = ""
@@ -653,6 +663,12 @@ func (m Model) handleTerminalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			_, _ = m.cfg.Terminal.WriteInput([]byte("\x1b[17~"))
 		}
 		return m, nil
+	case "shift+home":
+		_ = m.cfg.Terminal.ScrollTop()
+		return m, nil
+	case "shift+end":
+		_ = m.cfg.Terminal.ScrollBottom()
+		return m, nil
 	case "shift+pgup":
 		_ = m.cfg.Terminal.ScrollDelta(-half)
 		return m, nil
@@ -661,13 +677,7 @@ func (m Model) handleTerminalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if raw := encodeKey(msg); len(raw) > 0 {
-		if m.cfg.Terminal.IsScrolledUp() {
-			_ = m.cfg.Terminal.ScrollBottom()
-		}
-		_, _ = m.cfg.Terminal.WriteInput(raw)
-	}
-	return m, nil
+	return m.terminalText(EncodeKey(msg))
 }
 
 func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1202,8 +1212,11 @@ func (m Model) triggerExamSwitch(targetIdx int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Save any unsaved inline answers before leaving this question.
-	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
-		_ = m.cfg.SaveAnswers(m.answerValues)
+	if m.cfg.SaveAnswers != nil && len(m.answers.answerFields) > 0 {
+		if err := m.answers.Save(); err != nil {
+			m.statusNotice = "Save failed: " + err.Error()
+			return m, nil
+		}
 	}
 	m.examSwitching = true
 	m.statusNotice = fmt.Sprintf("Switching to Q%d/%d...", targetIdx+1, len(m.cfg.ExamSession.Questions))
@@ -1240,8 +1253,11 @@ func (m Model) triggerExamSubmit() (tea.Model, tea.Cmd) {
 	if m.examSubmitting || m.examSwitching {
 		return m, nil
 	}
-	if m.cfg.SaveAnswers != nil && len(m.answerFields) > 0 {
-		_ = m.cfg.SaveAnswers(m.answerValues)
+	if m.cfg.SaveAnswers != nil && len(m.answers.answerFields) > 0 {
+		if err := m.answers.Save(); err != nil {
+			m.statusNotice = "Save failed: " + err.Error()
+			return m, nil
+		}
 	}
 	m.examSubmitting = true
 	m.statusNotice = fmt.Sprintf("Grading all %d exam questions...", len(m.cfg.ExamSession.Questions))
@@ -1267,6 +1283,10 @@ func (m Model) triggerCheck() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
+	if IsAnswersCommand(q) {
+		m.coachInput = ""
+		return m.answerCommand(q)
+	}
 	if m.cfg.StrictLocked {
 		m.statusNotice = "Strict exam active — coach locked until `gymctl exam submit`"
 		return m, nil
@@ -1312,6 +1332,12 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	key := msg.String()
 	if key == "esc" {
+		if (m.activeTab == TabCoach || m.activeTab == TabAnswers) && m.cfg.Terminal != nil {
+			m.modalOpen = false
+			m.mode = ModeTerminal
+			m.activeTab = TabBrief
+			return m, nil
+		}
 		m.mode = ModeNormal
 		return m, nil
 	}
@@ -1338,48 +1364,8 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case TabAnswers:
-		if len(m.answerFields) == 0 {
-			return m, nil
-		}
-		curField := m.answerFields[m.answerCursor]
-		curKey := curField.Key
-		if curField.IsMultipleChoice() && msg.Text != "" && key != "space" {
-			// A multiple-choice answer is one pick: a key replaces the value.
-			if c, ok := curField.MatchChoice(msg.Text); ok {
-				m.answerValues[curKey] = c.Key
-			} else {
-				m.statusNotice = "pick one of " + strings.Join(curField.ChoiceKeys(), ", ")
-			}
-			return m, nil
-		}
-		switch key {
-		case "up":
-			if m.answerCursor > 0 {
-				m.answerCursor--
-			}
-		case "down", "tab":
-			m.answerCursor = (m.answerCursor + 1) % len(m.answerFields)
-		case "backspace":
-			val := m.answerValues[curKey]
-			if len(val) > 0 {
-				m.answerValues[curKey] = dropLastRune(val)
-			}
-		case "enter":
-			if m.cfg.SaveAnswers != nil {
-				if err := m.cfg.SaveAnswers(m.answerValues); err != nil {
-					m.statusNotice = "save error: " + err.Error()
-				} else {
-					m.statusNotice = "Saved answer.txt — run :check or Ctrl+K to grade"
-				}
-			}
-			m.answerCursor = (m.answerCursor + 1) % len(m.answerFields)
-		case "space":
-			m.answerValues[curKey] += " "
-		default:
-			if msg.Text != "" {
-				m.answerValues[curKey] += msg.Text
-			}
-		}
+		m.statusNotice = m.answers.Key(msg)
+		return m, nil
 
 	case TabChecks:
 		if key == "enter" || key == "r" {
@@ -1852,7 +1838,7 @@ func (m Model) renderHeader(width int) string {
 	}
 	scrollBadge := ""
 	if m.cfg.Terminal != nil && m.cfg.Terminal.IsScrolledUp() {
-		scrollBadge = "  |  [SCROLLBACK · G bottom]"
+		scrollBadge = "  |  [SCROLLBACK · Shift+End live]"
 	}
 	brand := selected.Render(" ◆ GYM ")
 	right := clock + checkBadge + scrollBadge
@@ -1893,7 +1879,7 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		t    Tab
 		name string
 	}{
-		{TabBrief, "Brief"},
+		{TabBrief, "Assignment"},
 		{TabAnswers, "Answers"},
 		{TabChecks, "Checks"},
 		{TabCoach, "Coach"},
@@ -1921,7 +1907,7 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 	for _, tl := range tabLabels {
 		if tl.t == m.activeTab {
 			tabs = append(tabs, selected.Render(" "+tl.name+" "))
-		} else if innerW >= 42 {
+		} else if innerW >= 48 {
 			tabs = append(tabs, muted.Render(tl.name))
 		}
 	}
@@ -2002,7 +1988,7 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 	case TabHints:
 		body = m.renderHints(innerW, innerH-2)
 	case TabAnswers:
-		body = m.answerPanel(innerW, innerH-2)
+		body = m.answers.View(innerW, innerH-2, m.mode == ModePanel)
 	case TabChecks:
 		if m.checkRunning {
 			body = "Running checks..."
@@ -2071,7 +2057,13 @@ func (m Model) renderFooter(width int) string {
 	switch m.mode {
 	case ModeTerminal:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" [TERMINAL] ")
-		help = "F2 Commands   Ctrl+A Answers   Ctrl+K Check   Ctrl+G Hints   Ctrl+T Coach   Ctrl+B Brief   Ctrl+Space Normal   Ctrl+Q Quit"
+		help = "/answers or Ctrl+A   Ctrl+K Check   Ctrl+B Brief   F2 Commands   Ctrl+Q Quit"
+		if !m.cfg.StrictLocked {
+			help = "/tutor or Ctrl+T   " + help
+		}
+		if pending := m.shellShortcut.Pending(); pending != "" {
+			help = tail(pending+"▏", width-lipgloss.Width(modeBadge))
+		}
 	case ModeNormal:
 		modeBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("220")).Render(" [NORMAL] ")
 		if m.hasActiveExam() {
@@ -2090,11 +2082,14 @@ func (m Model) renderFooter(width int) string {
 	if m.mode == ModePanel {
 		switch m.activeTab {
 		case TabAnswers:
-			help = "Tab Next   Enter Save   Ctrl+K Check   Esc Normal"
+			help = "Tab Next   Enter Save   Ctrl+K Grade   Esc Back"
 		case TabHints:
 			help = "↑↓ Read   Esc Back   Ctrl+Q Quit"
 		case TabCoach:
 			help = "Enter Ask   ↑↓ Scroll   Ctrl+O Details   Esc Normal"
+			if m.cfg.Terminal != nil {
+				help = "Enter Ask   Esc Terminal   ↑↓ Scroll   Ctrl+O Details"
+			}
 		}
 	}
 	if m.cfg.AutoCoach {
@@ -2108,7 +2103,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.cfg.Observe && m.activeTab != TabTimeline && !m.observation.quiet && m.observation.streak >= 3 && m.mode == ModeTerminal {
 		help = "Repeated nonzero exits · F2 Timeline   " + help
 	}
-	if m.statusNotice != "" && m.coaching.cue == "" {
+	if m.statusNotice != "" && m.coaching.cue == "" && m.shellShortcut.Pending() == "" {
 		help = m.statusNotice + "   ·   " + help
 	}
 	if m.cfg.Hooks != nil {
@@ -2133,14 +2128,16 @@ func dropLastRune(s string) string {
 	return s[:len(s)-size]
 }
 
+// trimRunes shortens s to at most maxLen characters, never inside one.
 func trimRunes(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	r := []rune(s)
+	if len(r) <= maxLen {
 		return s
 	}
 	if maxLen <= 1 {
-		return s[:maxLen]
+		return string(r[:max(0, maxLen)])
 	}
-	return s[:maxLen-1] + "…"
+	return string(r[:maxLen-1]) + "…"
 }
 
 func wrapLines(text string, width int) []string {
@@ -2172,7 +2169,8 @@ func wrapLines(text string, width int) []string {
 	return out
 }
 
-func encodeKey(msg tea.KeyPressMsg) []byte {
+// EncodeKey translates a Bubble Tea key press into terminal input.
+func EncodeKey(msg tea.KeyPressMsg) []byte {
 	switch msg.String() {
 	case "enter":
 		return []byte{'\r'}

@@ -55,7 +55,12 @@ type Snapshot struct {
 // When gymctl is built with `-tags ghostty`, this is backed by libghostty-vt;
 // pure-Go builds compile cleanly with Available() == false.
 type Terminal interface {
+	Done() <-chan struct{}
 	WriteInput(p []byte) (int, error)
+	// Paste writes pasted text, bracketed when the running program asked for it.
+	Paste(p []byte) (int, error)
+	// AltScreen reports a full-screen program such as vim or less.
+	AltScreen() bool
 	Resize(cols, rows uint16) error
 	ScrollDelta(delta int) error
 	ScrollTop() error
