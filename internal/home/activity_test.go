@@ -53,8 +53,10 @@ func TestDashboardHistoricalReadiness(t *testing.T) {
 		t.Fatal("other track established baseline")
 	}
 	progress.RecordAttempt(pf, progress.AttemptRecord{Exercise: "one", CompletedAt: now.AddDate(0, 0, -8).Format(time.RFC3339), Passed: true}, 900)
+	// A week ago the single cold solve was still waiting for its repeat (65);
+	// with the repeat now overdue it has gone rusty (55).
 	r := build()
-	if r.WeekAgoPct == nil || *r.WeekAgoPct != 100 || len(r.Domains) != 1 || r.Domains[0].Pct != 55 || len(r.Changes) != 1 || r.Changes[0].To != "rusty" {
+	if r.WeekAgoPct == nil || *r.WeekAgoPct != 65 || len(r.Domains) != 1 || r.Domains[0].Pct != 55 || len(r.Changes) != 1 || r.Changes[0].To != "rusty" {
 		t.Fatalf("decay: %+v", r)
 	}
 	if len(pf.AttemptLog) != 2 || pf.Exercises["one"].Attempts != 1 {

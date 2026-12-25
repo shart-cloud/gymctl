@@ -132,7 +132,12 @@ func Evaluate(in Input) Evaluation {
 			da.scoreSum += 55
 		case progress.ReadinessLearning:
 			da.learning++
-			da.scoreSum += 30
+			if progress.AwaitingRepeat(st, now, targetSec) {
+				// One on-pace cold solve: most of the way, pending its repeat.
+				da.scoreSum += 65
+			} else {
+				da.scoreSum += 30
+			}
 		default:
 			da.unseen++
 		}
@@ -253,9 +258,16 @@ func Evaluate(in Input) Evaluation {
 
 		priority := 0.0
 		var reasons []string
+		awaitingRepeat := !m.inProgress && progress.AwaitingRepeat(m.status, now, m.targetSec)
 
-		switch m.readiness {
-		case progress.ReadinessRusty:
+		switch {
+		case awaitingRepeat:
+			// Solved once, cold and on pace. The repeat that makes it
+			// exam-ready is scheduled, so it ranks just above maintenance.
+			priority = 150 + (1.0-m.retrievability)*40
+			reasons = append(reasons, awaitingRepeatReason(m.status))
+
+		case m.readiness == progress.ReadinessRusty:
 			priority = 400 + (1.0-m.retrievability)*100 + domWeakness*25 + domWeightBonus
 			if m.inProgress {
 				priority += 15
@@ -271,7 +283,7 @@ func Evaluate(in Input) Evaluation {
 				reasons = append(reasons, formatFoundationReason(info.foundationFor))
 			}
 
-		case progress.ReadinessLearning:
+		case m.readiness == progress.ReadinessLearning:
 			priority = 300 + domWeakness*40 + domWeightBonus
 			subBoost, subReason := diagnoseLearningState(m.status, m.inProgress, hasLastAtt, lastAtt, m.estMin, m.targetSec, pf, name)
 			priority += subBoost
@@ -281,7 +293,7 @@ func Evaluate(in Input) Evaluation {
 				reasons = append(reasons, subReason)
 			}
 
-		case progress.ReadinessUnseen:
+		case m.readiness == progress.ReadinessUnseen:
 			priority = 200 + domWeakness*60 + domWeightBonus
 			if in.Scope.Exam != nil {
 				if domainCoverage[m.domain] < 50 {
@@ -335,6 +347,7 @@ func Evaluate(in Input) Evaluation {
 			Domain:                m.domain,
 			EstimatedMinutes:      m.estMin,
 			Readiness:             m.readiness,
+			AwaitingRepeat:        awaitingRepeat,
 			Retrievability:        m.retrievability,
 			Priority:              priority,
 			InProgress:            m.inProgress,
@@ -424,8 +437,9 @@ func (eval Evaluation) Next(pf *progress.File) NextDecision {
 	}
 
 	// 2. Otherwise recommend the highest-priority actionable exercise (rusty, learning, or unseen).
+	// One awaiting its scheduled repeat is not actionable until that repeat is due.
 	for i := range eval.Recommendations {
-		if eval.Recommendations[i].Readiness != progress.ReadinessExamReady {
+		if eval.Recommendations[i].Actionable() {
 			rec := eval.Recommendations[i]
 			dec.Action = NextActionStart
 			dec.Recommendation = &rec
@@ -469,6 +483,15 @@ func indexLastAttempts(log []progress.AttemptRecord) map[string]progress.Attempt
 		}
 	}
 	return out
+}
+
+// awaitingRepeatReason explains why a once-solved exercise is not exam-ready
+// yet and when its confirming repeat falls due.
+func awaitingRepeatReason(st progress.ExerciseStatus) string {
+	if due, err := time.Parse(time.RFC3339, st.NextReviewAt); err == nil {
+		return fmt.Sprintf("solved once · repeat due %s to confirm exam-ready", due.Format("2006-01-02"))
+	}
+	return "solved once · one more cold solve confirms exam-ready"
 }
 
 func diagnoseLearningState(

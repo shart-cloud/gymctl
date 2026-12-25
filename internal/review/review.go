@@ -648,7 +648,7 @@ func addCatalogNextStep(sess *practice.Session, in Input, now time.Time, seenExe
 		IncludeScaffold: sess.IncludeScaffold,
 	})
 	for _, rec := range eval.Recommendations {
-		if rec.Readiness == progress.ReadinessExamReady {
+		if !rec.Actionable() {
 			continue
 		}
 		name := rec.Entry.Exercise.Metadata.Name

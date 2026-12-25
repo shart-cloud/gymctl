@@ -69,7 +69,11 @@ func (eval Evaluation) Mastery(in Input) []Skill {
 		cold := attempted && rec.Passed && rec.ColdSolve && rec.HintsUsed == 0 && rec.CoachTierUsed == 0
 		target := int64(EstimatedMinutes(ex.Spec.EstimatedTime)) * 60
 		state := progress.ReadinessAt(pf.Exercises[name], in.Now, target)
-		current[name] = cold && rec.DurationSeconds > 0 && rec.DurationSeconds <= target && state == progress.ReadinessExamReady
+		// A skill is demonstrated by distinct exercises, so one fresh on-pace
+		// cold pass per exercise is current evidence here even though that
+		// exercise alone is not exam-ready until it is repeated.
+		fresh := state == progress.ReadinessExamReady || progress.AwaitingRepeat(pf.Exercises[name], in.Now, target)
+		current[name] = cold && rec.DurationSeconds > 0 && rec.DurationSeconds <= target && fresh
 		for _, label := range Skills(ex) {
 			s := groups[label]
 			if s == nil {

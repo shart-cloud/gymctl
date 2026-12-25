@@ -40,7 +40,7 @@ func TestCheckPracticeDebrief(t *testing.T) {
 					}
 					continue
 				}
-				if d == nil || d.Domain == nil || d.Domain.Name != item.Domain || d.Domain.Before != 0 || d.Domain.After != 50 || d.NextCommand != "gymctl practice --next" || d.SolveMode != "independent" || d.NextReviewAt == "" {
+				if d == nil || d.Domain == nil || d.Domain.Name != item.Domain || d.Domain.Before != 0 || d.Domain.After != 33 || d.NextCommand != "gymctl practice --next" || d.SolveMode != "independent" || d.NextReviewAt == "" {
 					t.Fatalf("unexpected debrief: %s", out)
 				}
 				if strings.Contains(d.text(), "Time ") || strings.Contains(d.text(), "previous") {
