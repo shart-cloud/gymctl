@@ -374,6 +374,12 @@ builds a workspace at `~/.gym/workdir/<exercise>`:
   stopped drill keeps them. A fresh attempt (`start` after completing, or
   `reset`) moves them into `previous-attempt/`, so stale answers can't pass.
 
+On Linux systems where the installed AppArmor profile blocks `tcpdump` from
+reading hidden home directories, opening a capture exercise moves the workspace
+tree to `~/gymctl-workspaces/workdir`. The parent directory is private (0700).
+A link at `~/.gym/workdir` keeps existing paths working. Progress and private
+answer keys stay in `~/.gym`. Include the workspace tree in backups separately.
+
 Exercises with typed answers list them in `QUESTION.md` and `gymctl q`. Answer
 each one with a variable and grade:
 

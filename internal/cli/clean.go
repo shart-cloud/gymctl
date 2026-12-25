@@ -99,7 +99,9 @@ func newCleanCmd() *cobra.Command {
 
 			gymDir, err := resolveGymDir()
 			if err == nil {
-				_ = os.RemoveAll(filepath.Join(gymDir, "workdir"))
+				if err := cleanWorkspaces(gymDir); err != nil {
+					return fmt.Errorf("clean workspaces: %w", err)
+				}
 				_ = os.RemoveAll(filepath.Join(gymDir, "state"))
 			}
 
