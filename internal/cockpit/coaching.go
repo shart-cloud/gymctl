@@ -3,6 +3,7 @@ package cockpit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func (m *Model) considerMove(s CoachingSignal) tea.Cmd {
 		choices = []string{"compare", "isolate"}
 		if m.demo == nil && m.canDemo() && m.cfg.Exercise != nil && m.cfg.Exercise.Spec.Answers != nil && c.lastMove != "offer-demo" {
 			for _, f := range m.cfg.Exercise.Spec.Answers.Fields {
-				if f.Skill == "row-filtering" || f.Skill == "weighted-totals" {
+				if m.offersDemo(f.Skill) && !slices.Contains(choices, "demo-"+f.Skill) {
 					choices = append(choices, "demo-"+f.Skill)
 				}
 			}

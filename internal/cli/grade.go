@@ -358,3 +358,18 @@ func writeAnswerValues(path, format string, fields []scenario.AnswerField, value
 	}
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
+
+func loadExerciseAnswers(ex *scenario.Exercise, dir string) map[string]string {
+	if ex.Spec.Answers == nil {
+		return nil
+	}
+	return readAnswerValues(resolveAnswerPath(ex, dir), ex.Spec.Answers.Format)
+}
+
+func saveExerciseAnswers(ex *scenario.Exercise, dir string, values map[string]string) error {
+	a := ex.Spec.Answers
+	if a == nil {
+		return fmt.Errorf("this exercise uses checks only")
+	}
+	return writeAnswerValues(resolveAnswerPath(ex, dir), a.Format, a.Fields, values)
+}

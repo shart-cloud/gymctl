@@ -5,6 +5,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"gymctl/internal/agent"
 	internalexam "gymctl/internal/exam"
@@ -286,6 +289,105 @@ func TestCheckDebriefPanel(t *testing.T) {
 	next, _ = m.Update(checkResultMsg{summary: &mcpserver.CheckSummary{AllPassed: false}})
 	if panel := next.(Model).renderLeftPanel(80, 20); strings.Contains(panel, "Score") {
 		t.Fatalf("stale feedback: %s", panel)
+	}
+}
+
+// The check panel reads like `gymctl check`: a reason shared by dependent
+// checks is given once, and a grader that could not run is a harness
+// problem, not a failed answer.
+func TestCheckPanelMatchesCLIWording(t *testing.T) {
+	const reason = "artifacts/capture.pcap is missing"
+	blocked := &mcpserver.CheckSummary{PassedCount: 1, TotalCount: 5, Checks: []mcpserver.SafeCheckOutcome{
+		{Name: "capture exists", Message: reason},
+		{Name: "syn count", Message: reason, BlockedBy: "capture exists"},
+		{Name: "top talker", Message: reason, BlockedBy: "capture exists"},
+		{Name: "notes written", Passed: true, Message: "found notes.md"},
+		{Name: "syn_filter", Ungraded: true, Message: "could not grade syn_filter: tcpdump is not installed"},
+	}}
+	m := NewModel(Config{})
+	m.activeTab = TabChecks
+	next, _ := m.Update(checkResultMsg{summary: blocked})
+	m = next.(Model)
+	panel := ansi.Strip(m.renderLeftPanel(100, 30))
+	if got := strings.Count(panel, reason); got != 1 {
+		t.Fatalf("the shared reason is shown %d times:\n%s", got, panel)
+	}
+	for _, want := range []string{
+		"✗  capture exists — " + reason,
+		`✗  syn count — blocked by the same problem as "capture exists"`,
+		`✗  top talker — blocked by the same problem as "capture exists"`,
+		"✓  notes written",
+		"!  syn_filter — could not grade syn_filter: tcpdump is not installed",
+		"TRY AGAIN",
+	} {
+		if !strings.Contains(panel, want) {
+			t.Fatalf("panel lacks %q:\n%s", want, panel)
+		}
+	}
+	if strings.Contains(panel, "✗  syn_filter") {
+		t.Fatalf("an ungraded answer is shown as a failure:\n%s", panel)
+	}
+	_, yank := m.yankContext()
+	if yank == nil {
+		t.Fatal("no yank command")
+	}
+
+	// Nothing wrong except a grader that could not run: not a failed check.
+	harness := &mcpserver.CheckSummary{PassedCount: 1, TotalCount: 2, CouldNotGrade: true, Checks: []mcpserver.SafeCheckOutcome{
+		{Name: "notes written", Passed: true},
+		{Name: "syn_filter", Ungraded: true, Message: "could not grade syn_filter: the grader did not finish within 30s"},
+	}}
+	m.vtFlashState = ""
+	next, _ = m.Update(checkResultMsg{summary: harness})
+	m = next.(Model)
+	panel = ansi.Strip(m.renderLeftPanel(100, 30))
+	if !strings.Contains(panel, "COULD NOT GRADE") || strings.Contains(panel, "TRY AGAIN") || strings.Contains(panel, "✗") {
+		t.Fatalf("harness problem shown as a failure:\n%s", panel)
+	}
+	if !strings.Contains(m.statusNotice, "Could not grade") || m.vtFlashState == "fail" {
+		t.Fatalf("status = %q flash = %q", m.statusNotice, m.vtFlashState)
+	}
+	// The flag is not required: the outcomes alone say the same.
+	harness.CouldNotGrade = false
+	if !onlyUngraded(harness) || onlyUngraded(blocked) || onlyUngraded(nil) {
+		t.Fatal("onlyUngraded misreads the outcomes")
+	}
+}
+
+func TestDescribeCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   mcpserver.SafeCheckOutcome
+		kind checkOutcomeKind
+		text string
+	}{
+		{"passed", mcpserver.SafeCheckOutcome{Passed: true, Message: "ok"}, checkPassed, "ok"},
+		{"failed", mcpserver.SafeCheckOutcome{Message: "wrong value"}, checkFailed, "wrong value"},
+		{"blocked", mcpserver.SafeCheckOutcome{Message: "no file", BlockedBy: "first"}, checkFailed, `blocked by the same problem as "first"`},
+		{"passed check never reads as blocked", mcpserver.SafeCheckOutcome{Passed: true, BlockedBy: "first"}, checkPassed, ""},
+		{"ungraded", mcpserver.SafeCheckOutcome{Ungraded: true, Message: "could not grade x: y", BlockedBy: "first"}, checkUngraded, "could not grade x: y"},
+	} {
+		if kind, text := describeCheck(tc.in); kind != tc.kind || text != tc.text {
+			t.Errorf("%s: %v %q", tc.name, kind, text)
+		}
+	}
+}
+
+func TestTrimRunesKeepsCharactersWhole(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{"héllo wörld", 6, "héllo…"},
+		{"日本語のテキスト", 4, "日本語…"},
+		{"short", 10, "short"},
+		{"日本", 1, "日"},
+		{"abc", 0, ""},
+	} {
+		if got := trimRunes(tc.in, tc.max); got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("trimRunes(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+		}
 	}
 }
 

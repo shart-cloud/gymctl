@@ -50,9 +50,6 @@ func (m Model) brief(width int) []string {
 	if ex != nil && ex.Spec.Points > 0 {
 		meta = append(meta, fmt.Sprintf("%d pts", ex.Spec.Points))
 	}
-	if len(meta) > 0 {
-		b.WriteString(amber.Render(ansi.Wrap(strings.Join(meta, "  ·  "), width, "")) + "\n\n")
-	}
 	b.WriteString(accent.Render(ansi.Wrap(title, width, "")) + "\n\n")
 	b.WriteString(ui.Markdown(description, width))
 	if len(ctx.WorkspaceFiles) > 0 {
@@ -67,12 +64,15 @@ func (m Model) brief(width int) []string {
 			b.WriteString(accent.Render("◇ ") + strings.ReplaceAll(ui.Markdown(goal, width-2), "\n", "\n  ") + "\n")
 		}
 	}
+	if len(meta) > 0 {
+		b.WriteString("\n\n" + amber.Render(ansi.Wrap(strings.Join(meta, "  ·  "), width, "")))
+	}
 	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
 	m.briefLines[width] = lines
 	return lines
 }
 
-func (m Model) answerPanel(width, height int) string {
+func (m AnswerEditor) View(width, height int, focused bool) string {
 	if len(m.answerFields) == 0 {
 		return ansi.Wrap("Write your solution in the terminal, then press Ctrl+K to check.", width, "")
 	}
@@ -86,6 +86,8 @@ func (m Model) answerPanel(width, height int) string {
 		prompt := f.Prompt
 		if prompt == "" {
 			prompt = f.Key
+		} else {
+			prompt = f.Key + " · " + prompt
 		}
 		label := fmt.Sprintf("%02d  ", i+1)
 		row := muted.Render(label)
@@ -96,7 +98,7 @@ func (m Model) answerPanel(width, height int) string {
 		lines = append(lines, strings.Split(row+strings.ReplaceAll(ansi.Wrap(prompt, width-4, ""), "\n", "\n    "), "\n")...)
 		if active {
 			focus = len(lines)
-			if m.mode == ModePanel {
+			if focused {
 				value += "▏"
 			}
 			lines = append(lines, accent.Render("  › ")+tail(value, width-4))
@@ -110,7 +112,7 @@ func (m Model) answerPanel(width, height int) string {
 			if strings.EqualFold(m.answerValues[f.Key], c.Key) {
 				mark = accent.Render("  ● ")
 			}
-			lines = append(lines, strings.Split(mark+ansi.Wrap(c.Key+"  "+c.Text, width-4, ""), "\n")...)
+			lines = append(lines, strings.Split(mark+ansi.Wrap(c.Line(), width-4, ""), "\n")...)
 		}
 		lines = append(lines, "")
 	}

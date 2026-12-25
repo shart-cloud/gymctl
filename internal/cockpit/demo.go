@@ -145,7 +145,7 @@ func (m Model) demoKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "shift+pgdown":
 		_ = m.demo.ScrollDelta(5)
 	default:
-		if raw := encodeKey(msg); len(raw) > 0 {
+		if raw := EncodeKey(msg); len(raw) > 0 {
 			_ = m.demo.ScrollBottom()
 			if _, err := m.demo.WriteInput(raw); err != nil {
 				m.statusNotice = "Demo ended · F9 closes"

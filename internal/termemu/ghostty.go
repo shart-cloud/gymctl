@@ -20,6 +20,7 @@ import (
 func Available() bool { return true }
 
 type ghosttyTerm struct {
+	done        chan struct{}
 	mu          sync.Mutex
 	term        *lg.Terminal
 	rs          *lg.RenderState
@@ -59,6 +60,7 @@ func Start(opts Options) (Terminal, error) {
 	}
 
 	gt := &ghosttyTerm{
+		done:    make(chan struct{}),
 		cols:    cols,
 		rows:    rows,
 		onDirty: opts.OnDirty,
@@ -168,7 +170,10 @@ func Start(opts Options) (Terminal, error) {
 	return gt, nil
 }
 
+func (gt *ghosttyTerm) Done() <-chan struct{} { return gt.done }
+
 func (gt *ghosttyTerm) readLoop() {
+	defer close(gt.done)
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := gt.ptmx.Read(buf)
@@ -238,6 +243,29 @@ func (gt *ghosttyTerm) WriteInput(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	return gt.ptmx.Write(p)
+}
+
+// Paste follows xterm: line breaks become carriage returns, and the text is
+// bracketed when the program enabled bracketed paste so a shell does not run
+// each pasted line as it arrives.
+func (gt *ghosttyTerm) Paste(p []byte) (int, error) {
+	gt.mu.Lock()
+	bracketed := false
+	if !gt.closed && gt.term != nil {
+		bracketed, _ = gt.term.Mode(lg.ModeBracketedPaste)
+	}
+	gt.mu.Unlock()
+	return gt.WriteInput(encodePaste(p, bracketed))
+}
+
+func (gt *ghosttyTerm) AltScreen() bool {
+	gt.mu.Lock()
+	defer gt.mu.Unlock()
+	if gt.closed || gt.term == nil {
+		return false
+	}
+	screen, err := gt.term.ActiveScreen()
+	return err == nil && screen == lg.ScreenAlternate
 }
 
 func (gt *ghosttyTerm) Resize(cols, rows uint16) error {

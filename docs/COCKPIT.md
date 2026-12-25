@@ -27,6 +27,10 @@ failures. The brief shows the time budget, available points, files and learning
 objectives. Use the mouse wheel over the brief or the arrow keys in normal
 mode to read longer exercises.
 
+Scroll over the terminal with the mouse wheel or use **Shift+PgUp/PgDn**
+in terminal mode. **Shift+Home** jumps to the oldest available output and
+**Shift+End** returns to live output.
+
 Press **Ctrl+G** to see unlocked hints and the cost of the next hint. Opening
 the drawer is free. Press **Enter** to review the cost and **y** to spend the
 points. **Esc** cancels the confirmation or returns to your previous pane.
@@ -36,13 +40,13 @@ Press **F2** or type **/** in normal mode to search commands. Try typing
 your focus. In terminal mode, **/** still goes to the shell. Set
 `GYMCTL_REDUCED_MOTION=1` to skip the palette transition.
 
-Press **Ctrl+T** to ask the coach a question. The recording uses a scripted
+Type `/tutor` on an empty shell line and press **Enter**, or press **Ctrl+T**.
+The tutor waits for your question. The recording uses a scripted
 offline reply. In a live session, gymctl uses your [configured coach](PROFILES.md).
 Use the arrow keys to review earlier lines and **End** to follow the reply again.
 Strict exams lock both hints and coaching.
 
-Press **Ctrl+B** to return from the coach to the brief, then **i** to type in
-the shell. Group the failed entries by the account in column six.
+Press **Esc** to return to the assignment and type in the same shell. Group the failed entries by the account in column six.
 
 ```bash
 awk '/Failed/ {print $6}' artifacts/auth.log | sort | uniq -c
@@ -52,6 +56,14 @@ Add the counts for the first answer. Use the account with the largest count
 for the second. Press **Ctrl+A**, type the total, press **Tab**, then type
 the account name. Press **Enter** to save and **Ctrl+K** to grade. The Checks
 tab shows each result, your score and the next review date.
+
+To stay at the shell prompt, save one field with `/answers key=value`.
+Use the key shown in the form. The value may contain spaces. Type
+`/answers check` to grade the saved answers.
+
+The form picks up answers you wrote from the shell each time it opens. It
+keeps edits you have not saved yet, and it only writes the file after you
+change a field.
 
 | Key | Action |
 |---|---|
