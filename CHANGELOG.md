@@ -26,6 +26,10 @@
   their data with a command generator, such as packet captures. Label answer
   fields with `skill`; `buildsOn` may name a skill taught by another exercise
   in the pack. `gymctl learn` sends packet goals to matching pack skills.
+- In the Ghostty build, `gymctl coach` opens the assignment above a live
+  shell. Type `/tutor` at the prompt to chat and `/answers` to fill in, save
+  and grade answers. Both also work in the cockpit.
+- With no active exercise, `gymctl coach` offers a searchable picker.
 - The coach knows the exercise's skills. For a pack exercise it gets the
   skills its answer fields practise, their `coachNotes` from the pack's
   `skills.yaml` (bounded, with a truncation marker), the prerequisite skills
@@ -33,6 +37,11 @@
   applies to `gymctl coach` and the cockpit Coach tab.
 - Packet exercises give the coach tcpdump and tshark tutoring guidance and
   the tool versions installed on your machine.
+- The coach is given the bytes of the pinned hex preview, which now also
+  appears for exercises practising `hex-decode`, `header-ip`, `header-tcp`,
+  `header-ipv6` or `bpf-byte-offsets`.
+- Scroll the embedded shell with the mouse wheel, **PgUp/PgDn**,
+  **Shift+Home** and **Shift+End**.
 - Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
   every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
   `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch
@@ -73,6 +82,11 @@
 - `gym_learning_plan` and `gym_activity_create` accept any taught skill, plus
   `track`, `exercise` and `field`. Theme, layout and rows are optional for
   the built-in CSV skills.
+- The standalone `gymctl coach` now shares its embedded shell with the coach
+  by default, as the cockpit does: each question includes a snapshot of the
+  recent screen and `gym_terminal_snapshot` can read it. The footer shows
+  whether the shell is shared. `gymctl coach --private-shell` keeps the
+  shell's output local, which was the previous behaviour.
 - Terminal snapshots sent to the coach are labelled as untrusted screen
   text, limited to the most recent 8,000 bytes and cannot close the fence
   they are quoted in.

@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -29,6 +32,10 @@ type coachOptions struct {
 	profile  string
 	as       string
 	evidence bool
+	// privateShell keeps the embedded shell's screen out of coach questions.
+	privateShell bool
+	// printPrompt prints the assembled prompts instead of asking a model.
+	printPrompt bool
 }
 
 // Non-interactive tasks share the selected provider but keep their own prompts.
@@ -59,7 +66,10 @@ func newCoachCmd() *cobra.Command {
 		Short:   "Socratic coaching and post-solve debrief for the active drill",
 		Long: `Ask a Socratic coach about your active exercise without spoiling answers.
 
+With no active exercise, interactive coaching lets you choose one for this session.
+
 Examples:
+  gymctl coach -e jerry-broken-layers
   gymctl coach "why is my tshark http filter empty?"
   gymctl coach --deeper
   gymctl coach                      # interactive session
@@ -80,6 +90,10 @@ Examples:
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Use this practice profile for one run")
 	cmd.Flags().StringVar(&opts.as, "as", "", "Use this named coach definition for one run (see `gymctl agent list`)")
 	cmd.Flags().BoolVar(&opts.evidence, "evidence", false, "Share remembered patterns, focus field and practice counts on this exercise with the coach")
+
+	cmd.Flags().BoolVar(&opts.privateShell, "private-shell", false, "Keep the embedded shell's output local: no terminal snapshot in questions or for gym_terminal_snapshot")
+	cmd.Flags().BoolVar(&opts.printPrompt, "print-prompt", false, "Print the system and user prompts for the question instead of asking a model")
+	_ = cmd.Flags().MarkHidden("print-prompt")
 
 	cmd.AddCommand(newCoachUseCmd(), newCoachStatusCmd())
 	return cmd
@@ -190,10 +204,31 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	if err != nil {
 		return err
 	}
+	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	exerciseName := strings.TrimSpace(opts.exercise)
 	if exerciseName == "" {
 		if current, err := loadCurrentExercise(); err == nil {
 			exerciseName = current
+		} else if interactive && len(args) == 0 && !opts.deeper && !isJSONOutput() {
+			entries, err := loadCatalogEntries()
+			if err != nil {
+				return err
+			}
+			entries = filterScaffoldEntries(entries, false)
+			if opts.plain {
+				var names []string
+				for _, entry := range entries {
+					names = append(names, entry.Exercise.Metadata.Name)
+				}
+				exerciseName, err = choosePlainCoachExercise(cmd.InOrStdin(), cmd.OutOrStdout(), names)
+			} else {
+				exerciseName, err = pickCoachExercise(ctx, entries)
+			}
+			if err != nil || exerciseName == "" {
+				return err
+			}
+		} else {
+			return fmt.Errorf("no active exercise set (use `gymctl coach -e <name>` or `gymctl start <name>`)")
 		}
 	}
 	// Precedence: --agent/--model > --as > profile's coach > selected coach > legacy agent block.
@@ -225,17 +260,30 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		_ = backend.RecordCoachTier(ctx, ec.Name, tier)
 	}
 
+	useTUI := len(args) == 0 && !opts.deeper && !opts.printPrompt && (opts.tui || (!opts.plain && interactive))
+	var packet coachPacket
+	if useTUI {
+		if entry, err := backend.resolveExercise(ec.Name); err == nil {
+			if dir, err := resolveWorkDir(ec.Name); err == nil {
+				packet = loadCoachPacket(entry, dir)
+			}
+		}
+	}
+
 	var checkSummary *mcpserver.CheckSummary
-	if !opts.noCheck {
+	if !opts.noCheck && !useTUI {
 		checkSummary, _ = backend.RunCheck(ctx, ec.Name)
 	}
 
 	exePath, _ := os.Executable()
 	out := cmd.OutOrStdout()
+	// The coach deck fills this in once it knows what became of its shell's
+	// snapshot bridge. Without a deck there is no shell of the coach's own.
+	share := newCoachShare(shareNone)
 
 	// runAgentTurn re-reads coach settings, checks the strict exam lock and
 	// runs one question. onSettings reports warnings, recovery and switches.
-	runAgentTurn := func(question string, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error) {
+	runAgentTurn := func(question string, packet coachPacket, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error) {
 		res, err := coaches.ForTurn()
 		if err != nil {
 			return "", tier, err
@@ -243,18 +291,56 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		if onSettings != nil {
 			onSettings(res)
 		}
-		if !ec.Solved {
+		entry, entryErr := backend.resolveExercise(ec.Name)
+		if !ec.Solved && !opts.printPrompt {
 			_ = backend.RecordCoachTier(ctx, ec.Name, tier)
-			if entry, err := backend.resolveExercise(ec.Name); err == nil {
+			if entryErr == nil {
 				recordExerciseTelemetry(entry.Exercise, telemetry.EventCoachUsed, nil, question, tier, 0)
 			}
 		}
+		// The embedded shell is shared with the coach unless the learner
+		// asked for a private one.
 		var termSnap *termemu.Snapshot
-		if snap, err := backend.TerminalSnapshot(ctx, 80); err == nil && snap.Active {
-			termSnap = &snap
+		if !opts.privateShell {
+			if snap, err := backend.TerminalSnapshot(ctx, 80); err == nil {
+				// The prompt below describes what this very read found.
+				share.observe(snap)
+				if share.readable(snap) {
+					termSnap = &snap
+				}
+			}
 		}
-		sysPrompt := agent.WithCoachInstructions(agent.BuildSocraticSystemPrompt(ec, tier), res.Coach.Instructions)
-		userPrompt := agent.BuildCoachUserPrompt(ec, checkSummary, termSnap, question)
+		// The TUI prepares the workspace after launch. Check the current
+		// artifacts only when the learner actually asks for help.
+		current := ec
+		summary := checkSummary
+		if useTUI {
+			if fresh, err := backend.ExerciseContext(ctx, ec.Name); err == nil {
+				fresh.CoachTier = tier
+				current = fresh
+			}
+			if !opts.noCheck {
+				summary, _ = backend.RunCheck(ctx, ec.Name)
+			}
+		}
+		turn := coachTurn{
+			context:      current,
+			tier:         tier,
+			instructions: res.Coach.Instructions,
+			packet:       packet,
+			checks:       summary,
+			terminal:     termSnap,
+			share:        share.state(),
+			question:     question,
+		}
+		var learnerFile string
+		var learnerTools bool
+		if entryErr == nil {
+			turn.knowledge = coachKnowledge(ctx, entry)
+			learnerFile, learnerTools = coachLearnerFile(entry.Exercise)
+			turn.knowledge.LearnerTools = learnerTools
+		}
+		sysPrompt, userPrompt := buildCoachPrompts(turn)
 		if opts.evidence {
 			if ev, err := loadCoachEvidence(ctx, ec.Name); err == nil {
 				userPrompt = agent.WithAttemptEvidence(userPrompt, ev)
@@ -266,10 +352,16 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 			CustomCommand: res.Coach.CustomCommand,
 			GymctlBin:     exePath,
 			TasksDir:      tasksDir,
+			Learner:       learnerTools,
+			ProgressFile:  learnerFile,
 			SystemPrompt:  sysPrompt,
 			UserPrompt:    userPrompt,
 			OnChunk:       onChunk,
 			OnEvent:       onEvent,
+		}
+		if opts.printPrompt {
+			fmt.Fprintf(out, "=== MCP SERVER ===\ngymctl %s\n\n=== SYSTEM PROMPT ===\n%s\n\n=== USER PROMPT ===\n%s", strings.Join(req.MCPArgs(), " "), sysPrompt, userPrompt)
+			return "", tier, nil
 		}
 		// CLI backends that cannot emit structured events stream via OnChunk;
 		// synthesize message events so the TUI deck still streams live.
@@ -291,7 +383,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 			printCoachResolution(out, res)
 			ColorDim.Fprintf(out, "[%s · %s · %s]\n", ec.Name, modeLabel, res.Label())
 		}
-		_, _, err := runAgentTurn(question, onSettings, nil, func(chunk string) { fmt.Fprint(out, chunk) })
+		_, _, err := runAgentTurn(question, packet, onSettings, nil, func(chunk string) { fmt.Fprint(out, chunk) })
 		fmt.Fprintln(out)
 		return err
 	}
@@ -313,7 +405,20 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 		})
 		return tier
 	}
+	started := time.Now()
 	checkNow := func() (int, int, error) {
+		if useTUI {
+			entry, err := backend.resolveExercise(ec.Name)
+			if err != nil {
+				return 0, 0, err
+			}
+			report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
+			if err != nil {
+				return 0, 0, err
+			}
+			_, err = finishCheck(entry.Exercise, report, int64(time.Since(started).Seconds()), nil)
+			return report.PassedCount, len(report.Results), err
+		}
 		sum, err := backend.RunCheck(ctx, ec.Name)
 		if err != nil {
 			return 0, 0, err
@@ -323,7 +428,7 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	}
 
 	// Single-turn mode when a question (or --deeper) is provided on the command line.
-	if len(args) > 0 || opts.deeper {
+	if len(args) > 0 || opts.deeper || opts.printPrompt {
 		q := strings.TrimSpace(strings.Join(args, " "))
 		if q == "" {
 			if ec.Solved {
@@ -336,9 +441,8 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 	}
 
 	// Interactive TUI deck (default on a real terminal) or plain REPL.
-	useTUI := opts.tui || (!opts.plain && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())))
 	if useTUI {
-		return runCoachTUI(cmd, ec, start.Label(), tier, runAgentTurn, escalateTier, resetTier, checkNow)
+		return runCoachTUI(cmd, ec, packet, start.Label(), tier, !opts.privateShell, share, runAgentTurn, escalateTier, resetTier, checkNow)
 	}
 
 	ColorHeader.Fprintf(out, "Coach — %s (%s)\n", ec.Title, ec.Name)
@@ -397,6 +501,47 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 
 		if readErr != nil {
 			return nil
+		}
+	}
+}
+
+func choosePlainCoachExercise(in io.Reader, out io.Writer, names []string) (string, error) {
+	if len(names) == 0 {
+		return "", fmt.Errorf("no exercises available for coaching")
+	}
+	fmt.Fprintln(out, "No active exercise. Choose one for this coach session only.")
+	scanner := bufio.NewScanner(in)
+	matches := names
+	for {
+		shown := matches[:min(10, len(matches))]
+		for i, name := range shown {
+			fmt.Fprintf(out, "  %2d  %s\n", i+1, name)
+		}
+		if len(matches) > len(shown) {
+			fmt.Fprintf(out, "  … %d more\n", len(matches)-len(shown))
+		}
+		fmt.Fprint(out, "Number or search text (Enter to quit)> ")
+		if !scanner.Scan() {
+			return "", scanner.Err()
+		}
+		query := strings.ToLower(strings.TrimSpace(scanner.Text()))
+		if query == "" {
+			return "", nil
+		}
+		if n, err := strconv.Atoi(query); err == nil && n >= 1 && n <= len(shown) {
+			return shown[n-1], nil
+		}
+		matches = nil
+		for _, name := range names {
+			if strings.EqualFold(name, query) {
+				return name, nil
+			}
+			if strings.Contains(strings.ToLower(name), query) {
+				matches = append(matches, name)
+			}
+		}
+		if len(matches) == 0 {
+			fmt.Fprintln(out, "No matches. Try another search.")
 		}
 	}
 }

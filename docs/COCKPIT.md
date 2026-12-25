@@ -130,6 +130,22 @@ coach request can still include a **live terminal snapshot** with visible
 commands and output even without `--evidence`. The existing local snapshot
 bridge is also separate from the timeline.
 
+The standalone `gymctl coach` deck uses the same snapshot bridge for its own
+embedded shell. Its questions include the recent screen and
+`gym_terminal_snapshot` reads it, labelled as untrusted screen text. The
+footer shows `◉ shell shared with coach`. `gymctl coach --private-shell`
+turns this off: nothing from the shell leaves the deck and the footer shows
+`○ shell private`. The coach deck and a cockpit each listen on a socket of
+their own, so they can start and exit in any order without disturbing each
+other. While both run, readers get the cockpit's terminal and the deck's
+footer shows `○ shell private · coach reads the running cockpit`; when the
+cockpit exits, the deck's shell is shared again. A second coach deck for the
+same gym directory keeps its shell local and says so in its footer. The
+footer, the help panel and the coach's instructions always describe the
+state in effect, including a bridge that could not start. The coach deck's
+bridge has no agent hooks: the coach can read the screen but cannot queue
+suggestions or run demos there.
+
 ## Jerry’s terminal
 
 ```sh
