@@ -171,7 +171,19 @@ func verifyExercise(ctx context.Context, path string) verification {
 	v.Issues = ready.Issues
 	v.Issues = append(v.Issues, checks.VerifyDefinition(ctx, dir, ex)...)
 	gen := ex.Spec.Generator
-	v.NeedsRuntime = len(ex.Spec.Checks) > 0 || gen.IsCommand() || len(ex.Spec.Environment.CustomSetup) > 0 || ex.Spec.Environment.Type != "local"
+	if ex.Spec.Answers != nil {
+		// A grader command is never run here, but what it names must exist.
+		for _, f := range ex.Spec.Answers.Fields {
+			if f.Grader == nil {
+				continue
+			}
+			v.NeedsRuntime = true
+			if err := checks.VerifyFieldGrader(f, dir, packRootFor(dir)); err != nil {
+				v.Issues = append(v.Issues, f.Key+": "+err.Error())
+			}
+		}
+	}
+	v.NeedsRuntime = v.NeedsRuntime || len(ex.Spec.Checks) > 0 || gen.IsCommand() || len(ex.Spec.Environment.CustomSetup) > 0 || ex.Spec.Environment.Type != "local"
 	if gen.IsDeclarative() {
 		for _, seed := range []int64{1, 2, 3} {
 			v.Seeds = append(v.Seeds, seed)

@@ -164,17 +164,13 @@ func newStartCmd() *cobra.Command {
 				return fmt.Errorf("unsupported environment type: %s", exercise.Spec.Environment.Type)
 			}
 
-			ui.RenderBrief(cmd.OutOrStdout(), exercise.Spec.Brief, exercise.Metadata.DisplayTitle(), exercise.Spec.Description)
-			fmt.Fprintln(cmd.OutOrStdout())
+			showBrief, description := startBriefPlan(exercise, ui.MarkdownWidth(cmd.OutOrStdout(), 88) > 0)
+			if showBrief {
+				ui.RenderBrief(cmd.OutOrStdout(), exercise.Spec.Brief, exercise.Metadata.DisplayTitle(), exercise.Spec.Description)
+				fmt.Fprintln(cmd.OutOrStdout())
+			}
 			pet.RenderCLI(cmd.OutOrStdout(), exercise.Spec.JerryDialog, "onStart", exercise.Metadata.Name)
 			fmt.Fprintln(cmd.OutOrStdout())
-			description := exercise.Spec.Description
-			if brief := exercise.Spec.Brief; brief == nil || brief.Description == "" || brief.Description == description {
-				// The interactive brief already includes the full description.
-				if ui.MarkdownWidth(cmd.OutOrStdout(), 88) > 0 {
-					description = ""
-				}
-			}
 			printExerciseIntro(cmd, exercise, description)
 
 			fresh, err := markStarted(exercise)
@@ -244,6 +240,25 @@ func newStartCmd() *cobra.Command {
 	return cmd
 }
 
+// startBriefPlan decides how start shows the exercise text so it appears
+// exactly once. The brief card and the intro both carry the description unless
+// the brief has its own. On a terminal the card renders it as Markdown and the
+// intro drops it; without one (a pipe, a log, NO_COLOR) the card could only
+// re-wrap the same text, so the card is skipped and the intro prints the
+// description as written. A brief with its own description is always shown
+// alongside the full description, since the two differ.
+func startBriefPlan(exercise *scenario.Exercise, interactive bool) (showBrief bool, introDescription string) {
+	description := exercise.Spec.Description
+	brief := exercise.Spec.Brief
+	if brief != nil && brief.Description != "" && brief.Description != description {
+		return true, description
+	}
+	if interactive {
+		return true, ""
+	}
+	return false, description
+}
+
 func printExerciseIntro(cmd *cobra.Command, exercise *scenario.Exercise, description string) {
 	out := cmd.OutOrStdout()
 
@@ -299,6 +314,7 @@ func markStarted(exercise *scenario.Exercise) (bool, error) {
 		entry.StartedAt = time.Now().UTC().Format(time.RFC3339)
 		entry.HintsUsed = 0
 		entry.Resets = 0
+		clearFailedChecks(exercise.Metadata.Name)
 		if gymDir, err := resolveGymDir(); err == nil {
 			_ = questions.UpdateTutorState(gymDir, func(ts *questions.TutorStateFile) error {
 				delete(ts.CoachTiers, exercise.Metadata.Name)
@@ -336,17 +352,32 @@ func printWorkspaceFooter(cmd *cobra.Command, exercise *scenario.Exercise, workD
 		}
 		ColorDim.Fprintln(out, "Lost the question? `gymctl q` or `cat QUESTION.md`.")
 	}
-	if !shellIntegrationActive() {
-		fmt.Fprintln(out)
+	// The command to enter the workspace is printed every time, on a terminal
+	// and in a pipe. The shell integration only moves the shell that ran this
+	// command, and only when gymctl was called through its shell function, so
+	// a script, another terminal or a tool that starts a new shell per command
+	// still needs the line.
+	fmt.Fprintln(out)
+	if shellIntegrationActive() {
+		fmt.Fprintln(out, "Shell integration moves this shell there. In any other shell, run:")
+	} else {
 		fmt.Fprintln(out, "To work there, run:")
-		fmt.Fprintf(out, "  cd %s", shellQuoteValue(workDir))
-		if exercise.Spec.Environment.Type == "local" {
-			fmt.Fprint(out, " && eval \"$(gymctl env)\"")
-		}
-		fmt.Fprintln(out)
+	}
+	fmt.Fprintf(out, "  %s\n", workspaceEnterCommand(exercise, workDir))
+	if !shellIntegrationActive() {
 		ColorDim.Fprintln(out, "Tip: add eval \"$(gymctl shell-init)\" to your shell rc to do this automatically.")
 	}
 	fmt.Fprintln(out)
+}
+
+// workspaceEnterCommand is the one line that puts a shell in the workspace
+// with the exercise's environment ($CAPTURE_FILE, $GYM_WORKDIR, ...) loaded.
+func workspaceEnterCommand(exercise *scenario.Exercise, workDir string) string {
+	enter := "cd " + shellQuoteValue(workDir)
+	if exercise.Spec.Environment.Type == "local" {
+		enter += ` && eval "$(gymctl env)"`
+	}
+	return enter
 }
 
 // enterWorkspace asks the shell integration (if active) to cd into the

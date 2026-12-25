@@ -399,3 +399,34 @@ func TestBuildOverPaceIndependentSolve(t *testing.T) {
 		t.Fatalf("expected practice_pace step, got %+v", d.NextSteps)
 	}
 }
+
+func TestBuildReportsCorrectedSolves(t *testing.T) {
+	sess := &practice.Session{
+		Version: practice.SchemaVersion, ID: "practice-20261214-090000.000", Target: "gx-ia", Minutes: 20,
+		Status: practice.StatusCompleted, StartedAt: ts(0), EndedAt: ts(20 * time.Minute), Cursor: 2,
+		Items: []practice.Item{
+			{Exercise: "ex-first", EstimatedMinutes: 10, LaunchedAt: ts(0), AdvancedAt: ts(6 * time.Minute)},
+			{Exercise: "ex-fixed", EstimatedMinutes: 10, LaunchedAt: ts(6 * time.Minute), AdvancedAt: ts(18 * time.Minute)},
+		},
+	}
+	pf := &progress.File{Version: progress.CurrentVersion, Exercises: map[string]progress.ExerciseStatus{}}
+	progress.RecordAttempt(pf, progress.AttemptRecord{Exercise: "ex-first", CompletedAt: ts(5 * time.Minute), DurationSeconds: 270, Passed: true}, 600)
+	progress.RecordAttempt(pf, progress.AttemptRecord{Exercise: "ex-fixed", CompletedAt: ts(17 * time.Minute), DurationSeconds: 400, Passed: true, FailedChecks: 3}, 600)
+
+	d := Build(Input{Session: sess, Progress: pf, Now: baseTime.Add(time.Hour)})
+	if d.IndependentSolves != 1 || d.CorrectedSolves != 1 || d.AssistedSolves != 0 {
+		t.Fatalf("independent=%d corrected=%d assisted=%d", d.IndependentSolves, d.CorrectedSolves, d.AssistedSolves)
+	}
+	if d.Items[0].SolveMode != SolveModeIndependent || d.Items[1].SolveMode != SolveModeCorrected || d.Items[1].ColdSolve {
+		t.Fatalf("solve modes: %+v", d.Items)
+	}
+	redo := false
+	for _, step := range d.NextSteps {
+		if step.Exercise == "ex-fixed" && step.Kind == NextKindRedoCold && strings.Contains(step.Reason, "first try") {
+			redo = true
+		}
+	}
+	if !redo {
+		t.Fatalf("a corrected solve should be queued for a first-try repeat: %+v", d.NextSteps)
+	}
+}

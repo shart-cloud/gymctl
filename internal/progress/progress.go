@@ -54,6 +54,24 @@ type AttemptRecord struct {
 	ChecksPassed    int    `yaml:"checksPassed,omitempty" json:"checksPassed,omitempty"`
 	ChecksTotal     int    `yaml:"checksTotal,omitempty" json:"checksTotal,omitempty"`
 	ColdSolve       bool   `yaml:"coldSolve" json:"coldSolve"`
+	// FailedChecks is how many check submissions failed before this result.
+	// RecordAttempt reads it to decide ColdSolve; it is not stored, because a
+	// pass without hints or coaching that is not a cold solve can only be a
+	// corrected one (see Corrected).
+	FailedChecks int `yaml:"-" json:"-"`
+}
+
+// FirstTry reports a pass with no hints, no coaching and no failed check
+// before it: the full-exercise counterpart of a focused "first-try" outcome.
+func (r AttemptRecord) FirstTry() bool {
+	return r.Passed && r.ColdSolve && r.HintsUsed == 0 && r.CoachTierUsed == 0
+}
+
+// Corrected reports a pass without hints or coaching that came after at
+// least one failed check: the counterpart of a focused "corrected" outcome.
+// It is not a cold solve and does not count towards exam readiness.
+func (r AttemptRecord) Corrected() bool {
+	return r.Passed && !r.ColdSolve && r.HintsUsed == 0 && r.CoachTierUsed == 0
 }
 
 // IsSQLitePath reports whether path selects the opt-in SQLite learner state

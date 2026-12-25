@@ -24,6 +24,10 @@ const (
 	SolveModeIndependent = "independent"
 	// SolveModeAssisted marks a passing solve completed with hints and/or coach assistance.
 	SolveModeAssisted = "assisted"
+	// SolveModeCorrected marks a passing solve without hints or coaching that
+	// came after one or more failed checks. Like a corrected focused
+	// repetition it is not an independent (first-try) solve.
+	SolveModeCorrected = "corrected"
 
 	NextKindAdvance           = "advance"
 	NextKindResume            = "resume"
@@ -53,7 +57,7 @@ type ItemDebrief struct {
 	Domain           string `json:"domain,omitempty"`
 	EstimatedMinutes int    `json:"estimatedMinutes"`
 	State            string `json:"state"`               // passed | open | pending | skipped
-	SolveMode        string `json:"solveMode,omitempty"` // independent | assisted
+	SolveMode        string `json:"solveMode,omitempty"` // independent | corrected | assisted
 	ColdSolve        bool   `json:"coldSolve,omitempty"`
 	DurationSeconds  int64  `json:"durationSeconds,omitempty"`
 	DurationRecorded bool   `json:"durationRecorded,omitempty"`
@@ -99,6 +103,7 @@ type Debrief struct {
 	Passed                 int           `json:"passed"`
 	IndependentSolves      int           `json:"independentSolves"`
 	AssistedSolves         int           `json:"assistedSolves"`
+	CorrectedSolves        int           `json:"correctedSolves"`
 	Unfinished             int           `json:"unfinished"`
 	RecordedSolveSeconds   int64         `json:"recordedSolveSeconds"`
 	TimedSolves            int           `json:"timedSolves"`
@@ -154,6 +159,7 @@ type HistoryEntry struct {
 	Passed                 int    `json:"passed"`
 	IndependentSolves      int    `json:"independentSolves"`
 	AssistedSolves         int    `json:"assistedSolves"`
+	CorrectedSolves        int    `json:"correctedSolves"`
 	RecordedSolveSeconds   int64  `json:"recordedSolveSeconds"`
 	TimedSolves            int    `json:"timedSolves"`
 	SessionElapsedSeconds  int64  `json:"sessionElapsedSeconds,omitempty"`
@@ -207,9 +213,12 @@ func Build(in Input) Debrief {
 		d.RecordedFailedAttempts += it.FailedAttempts
 		if it.State == practice.ResultPassed {
 			d.Passed++
-			if it.SolveMode == SolveModeIndependent {
+			switch it.SolveMode {
+			case SolveModeIndependent:
 				d.IndependentSolves++
-			} else {
+			case SolveModeCorrected:
+				d.CorrectedSolves++
+			default:
 				d.AssistedSolves++
 			}
 			if it.DurationRecorded {
@@ -269,9 +278,12 @@ func SummarizeHistoryEntry(sess *practice.Session, pf *progress.File, stateFound
 		entry.RecordedFailedAttempts += it.FailedAttempts
 		if it.State == practice.ResultPassed {
 			entry.Passed++
-			if it.SolveMode == SolveModeIndependent {
+			switch it.SolveMode {
+			case SolveModeIndependent:
 				entry.IndependentSolves++
-			} else {
+			case SolveModeCorrected:
+				entry.CorrectedSolves++
+			default:
 				entry.AssistedSolves++
 			}
 			if it.DurationRecorded {
@@ -402,9 +414,12 @@ func applyAttemptLogEvidence(res *ItemDebrief, item practice.Item, log []progres
 
 	independent := pass.ColdSolve && pass.HintsUsed == 0 && pass.CoachTierUsed == 0
 	res.ColdSolve = independent
-	if independent {
+	switch {
+	case independent:
 		res.SolveMode = SolveModeIndependent
-	} else {
+	case pass.Corrected():
+		res.SolveMode = SolveModeCorrected
+	default:
 		res.SolveMode = SolveModeAssisted
 	}
 }
@@ -533,7 +548,7 @@ func buildNextSteps(sess *practice.Session, d Debrief, in Input, now time.Time) 
 
 		// Surface one earlier assisted solve to redo cold after finishing the session.
 		for _, it := range d.Items {
-			if it.State == practice.ResultPassed && it.SolveMode == SolveModeAssisted {
+			if it.State == practice.ResultPassed && (it.SolveMode == SolveModeAssisted || it.SolveMode == SolveModeCorrected) {
 				add(NextStep{
 					Kind:     NextKindRedoCold,
 					Exercise: it.Exercise,
@@ -561,7 +576,7 @@ func buildNextSteps(sess *practice.Session, d Debrief, in Input, now time.Time) 
 
 	// 2. Assisted solves that need an independent (cold) solve.
 	for _, it := range d.Items {
-		if it.State == practice.ResultPassed && it.SolveMode == SolveModeAssisted {
+		if it.State == practice.ResultPassed && (it.SolveMode == SolveModeAssisted || it.SolveMode == SolveModeCorrected) {
 			add(NextStep{
 				Kind:     NextKindRedoCold,
 				Exercise: it.Exercise,
@@ -664,13 +679,15 @@ func addCatalogNextStep(sess *practice.Session, in Input, now time.Time, seenExe
 		add(NextStep{
 			Kind:    NextKindCheckReadiness,
 			Command: "gymctl readiness " + sess.Target,
-			Reason:  fmt.Sprintf("All %d in-scope exercise(s) are currently exam-ready", eval.Total),
+			Reason:  fmt.Sprintf("All %d in-scope exercise(s) are exam-ready or waiting for a scheduled repeat", eval.Total),
 		})
 	}
 }
 
 func assistedRedoReason(it ItemDebrief) string {
 	switch {
+	case it.SolveMode == SolveModeCorrected:
+		return "passed after a failed check; redo it and pass on the first try"
 	case it.HintsUsed > 0 && it.CoachTierUsed > 0:
 		return fmt.Sprintf("solved with %d hint(s) and coach tier %d; redo cold without assistance", it.HintsUsed, it.CoachTierUsed)
 	case it.HintsUsed > 0:

@@ -389,6 +389,24 @@ can set one variable at a time; it lists what is still unanswered. Run
 answer in a form instead. `start` and `stop` clear leftover `ANSWER_*`
 variables when the shell integration is loaded.
 
+A variable that is not set keeps the saved answer. A variable that is set
+but empty (`export ANSWER_C2_DOMAIN=`) clears the saved answer, and `grade`
+says which one it cleared; `gymctl answer --set c2_domain=` does the same.
+
+`gymctl check` grades the saved `answer.txt` and does not read `ANSWER_*`
+variables. It prints the file it graded, and warns when a variable holds
+something other than the saved answer, so run `gymctl grade` after changing
+a variable. Both commands print the reason for every failed check; a check
+that failed for the same reason as an earlier one is shown as blocked by it.
+`gymctl grade --verbose` and `gymctl check --verbose` add the command behind
+each check and everything it printed. An answer whose grader could not run
+is marked `could not grade` with the grader's last error line. It is a
+problem with the exercise, not a wrong answer, and is never recorded as a
+failed attempt.
+
+`gymctl start` ends with the workspace path and the command to enter it with
+the exercise's variables loaded: `cd <workspace> && eval "$(gymctl env)"`.
+
 Checks still run from the task directory, so they can read answer keys there.
 They find your files through `$GYM_WORKDIR`, which gymctl sets for check
 scripts. Use `"${GYM_WORKDIR:-$HOME}/answer.txt"` in `task.yaml`. `file`

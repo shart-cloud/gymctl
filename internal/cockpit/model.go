@@ -378,7 +378,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checkDebrief = msg.debrief
 		m.checkScroll = 0
 		if msg.summary != nil {
-			if msg.err == nil {
+			// A grader that could not run says nothing about the learner:
+			// it is neither a setback to coach on nor a failed check.
+			harness := onlyUngraded(msg.summary)
+			if msg.err == nil && !harness {
 				auto = m.coachCheck(msg.summary.PassedCount, msg.summary.TotalCount, msg.summary.AllPassed)
 			}
 			m.checkSummary = msg.summary
@@ -390,6 +393,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.summary.AllPassed {
 				m.statusNotice = fmt.Sprintf("All %d/%d checks passed!", msg.summary.PassedCount, msg.summary.TotalCount)
 				m.triggerVTDrama("pass", fmt.Sprintf("✓ %d/%d checks passed", msg.summary.PassedCount, msg.summary.TotalCount))
+			} else if harness {
+				m.statusNotice = "Could not grade: a grader failed to run · not counted as a failed attempt"
 			} else {
 				m.statusNotice = fmt.Sprintf("Checks: %d/%d passing", msg.summary.PassedCount, msg.summary.TotalCount)
 				m.triggerVTDrama("fail", fmt.Sprintf("✗ %d/%d checks passing", msg.summary.PassedCount, msg.summary.TotalCount))
@@ -1111,11 +1116,9 @@ func (m Model) yankContext() (tea.Model, tea.Cmd) {
 	case m.activeTab == TabChecks && m.checkSummary != nil:
 		var lines []string
 		for _, c := range m.checkSummary.Checks {
-			mark := "FAIL"
-			if c.Passed {
-				mark = "PASS"
-			}
-			lines = append(lines, fmt.Sprintf("[%s] %s %s", mark, c.Name, c.Message))
+			kind, reason := describeCheck(c)
+			mark := map[checkOutcomeKind]string{checkFailed: "FAIL", checkPassed: "PASS", checkUngraded: "NOT GRADED"}[kind]
+			lines = append(lines, strings.TrimSpace(fmt.Sprintf("[%s] %s %s", mark, c.Name, reason)))
 		}
 		text = strings.Join(lines, "\n")
 		label = "check results"
@@ -2008,18 +2011,24 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 			verdict := amber.Render("TRY AGAIN")
 			if m.checkSummary.AllPassed {
 				verdict = accent.Render("PASSED")
+			} else if onlyUngraded(m.checkSummary) {
+				verdict = amber.Render("COULD NOT GRADE")
 			}
 			fmt.Fprintf(&b, "%s   %d/%d checks\n%s\n", verdict, m.checkSummary.PassedCount, m.checkSummary.TotalCount, meter(m.checkSummary.PassedCount, m.checkSummary.TotalCount, innerW))
 			if m.checkDebrief != "" {
 				fmt.Fprintln(&b, m.checkDebrief)
 			}
 			for _, c := range m.checkSummary.Checks {
+				kind, reason := describeCheck(c)
 				mark := amber.Render("✗")
-				if c.Passed {
+				switch kind {
+				case checkPassed:
 					mark = accent.Render("✓")
+				case checkUngraded:
+					mark = amber.Render("!")
 				}
-				if c.Message != "" {
-					fmt.Fprintf(&b, "%s  %s — %s\n", mark, c.Name, c.Message)
+				if reason != "" {
+					fmt.Fprintf(&b, "%s  %s — %s\n", mark, c.Name, reason)
 				} else {
 					fmt.Fprintf(&b, "%s  %s\n", mark, c.Name)
 				}

@@ -73,7 +73,12 @@ recorded within that exercise's session window count:
 - **Independent:** passed with `coldSolve: true`, `hintsUsed: 0`, and
   `coachTierUsed: 0` (or, for legacy v1 YAML files without an attempt log,
   `status: completed` with `hintsUsed: 0`).
-- **Assisted:** passed with hints, coach assistance, or `coldSolve: false`.
+- **Corrected:** passed with `hintsUsed: 0` and `coachTierUsed: 0` but
+  `coldSolve: false`, which means at least one check failed earlier in the
+  same attempt. It is the full-exercise counterpart of a corrected focused
+  repetition: not independent, and queued for a first-try repeat. The
+  history table counts it in the `AST` column.
+- **Assisted:** passed with hints or coach assistance.
 
 ### Recorded duration and failure data
 

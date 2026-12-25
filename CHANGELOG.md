@@ -10,15 +10,38 @@
   seconds, or a time of day when the expected value is one) and compares to
   the precision of the expected value. A host name ignores letter case and
   one trailing dot. `text` fields compare exactly as before.
+- `gymctl grade --verbose`, with the same output as `gymctl check --verbose`.
 
 ### Changed
 
+- A pass that follows a failed check in the same attempt is recorded as
+  **corrected**, not as an independent first-try pass. It still completes
+  the exercise with full points, but it is not a cold solve, so it does not
+  count towards exam-ready or skill mastery. The debrief and `gymctl review`
+  name it.
+- An answer whose grader command could not run (a timeout, or an exit status
+  other than 0 or 1) is reported as `could not grade`, with the grader's last
+  stderr line, and is never a failed check in telemetry, readiness, weak
+  topics or an exam's attempt log.
+- A failed check always prints its reason and never the command behind it;
+  a reason shared by several checks is printed once and the others are
+  marked as blocked by the first.
+- `gymctl check` names the answer file it graded and warns when an
+  `ANSWER_*` variable holds a different value, which only `gymctl grade`
+  reads.
+- An `ANSWER_<KEY>` variable that is set but empty, and
+  `gymctl answer --set key=`, clear the saved answer and say so. An empty
+  variable used to keep the old answer silently.
 - Wrong-format answers say what is wrong with the format (not an integer,
   not a UTC time, quoted, wrong letter case) without giving the expected
   value. The integer message no longer cites example values.
+- `gymctl start`, `reset` and `practice` always print the command to enter
+  the workspace, also when the shell integration is active.
 
 ### Fixed
 
+- `gymctl watch` shows a check blocked by an earlier one as blocked, and an
+  answer whose grader could not run as "could not grade".
 - Grader commands, script checks, generators, setup scripts and demos run in
   their own process group. A timeout, a cancelled check or Ctrl+C ends
   everything they started, and a grader that leaves a background process
@@ -26,7 +49,15 @@
 - Progress, focus history and tutor state are updated under a lock file
   beside each file and written atomically, so the CLI, the cockpit and the
   MCP server no longer overwrite each other's updates.
+- The cockpit's check panel names a reason shared by dependent checks once
+  ("blocked by the same problem as ...") and shows an answer whose grader
+  could not run as a harness problem, like `gymctl check` does.
+- A check with no answers or work files reports "nothing to grade yet" and is
+  not recorded as a failed attempt.
 - Integer answers accept `0x` hex values.
+- `gymctl grade` and `gymctl answer --set` save the valid answers when one is
+  rejected, and the error lists every accepted value.
+- `gymctl start` prints the brief once when its output is piped.
 ## 2.1.0 (2026-12-16)
 
 ### Added

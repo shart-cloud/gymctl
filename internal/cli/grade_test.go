@@ -61,8 +61,8 @@ func newGradeHarness(t *testing.T) *practiceHarness {
 	prevInteractive, prevForm := gradeIsInteractive, gradeRunForm
 	t.Cleanup(func() { gradeIsInteractive, gradeRunForm = prevInteractive, prevForm })
 	gradeIsInteractive = func(*cobra.Command) bool { return false }
-	t.Setenv("ANSWER_C2_DOMAIN", "")
-	t.Setenv("ANSWER_SCAN_TYPE", "")
+	unsetEnv(t, "ANSWER_C2_DOMAIN")
+	unsetEnv(t, "ANSWER_SCAN_TYPE")
 	return h
 }
 
@@ -104,7 +104,7 @@ func TestGradeOneAnswerAtATime(t *testing.T) {
 		t.Errorf("missing unanswered note:\n%s", out)
 	}
 
-	t.Setenv("ANSWER_SCAN_TYPE", "")
+	unsetEnv(t, "ANSWER_SCAN_TYPE")
 	t.Setenv("ANSWER_C2_DOMAIN", "evil.example")
 	out, err := h.run(newGradeCmd(), "grade-me")
 	if err != nil || !strings.Contains(out, "2/2") {
@@ -116,11 +116,48 @@ func TestGradeRejectsUnknownChoice(t *testing.T) {
 	h := newGradeHarness(t)
 	t.Setenv("ANSWER_SCAN_TYPE", "Z")
 	_, err := h.run(newGradeCmd(), "grade-me")
-	if err == nil || !strings.Contains(err.Error(), "ANSWER_SCAN_TYPE=\"Z\" is not one of the choices") {
-		t.Fatalf("err = %v", err)
+	if err == nil {
+		t.Fatal("expected an error for an unknown choice")
+	}
+	for _, want := range []string{`scan_type: "Z" is not one of the choices`, "A (TCP connect scan)", "B (SYN scan)", "ANSWER_SCAN_TYPE"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error is missing %q: %v", want, err)
+		}
 	}
 	if got := gradeAnswerFile(t); got != "" {
 		t.Fatalf("a rejected answer must not be saved, got %q", got)
+	}
+}
+
+func TestGradeSavesValidAnswersBesideAnInvalidOne(t *testing.T) {
+	h := newGradeHarness(t)
+	t.Setenv("ANSWER_C2_DOMAIN", "evil.example")
+	t.Setenv("ANSWER_SCAN_TYPE", "Z")
+	out, err := h.run(newGradeCmd(), "grade-me", "--no-check")
+	if err == nil || !strings.Contains(err.Error(), "1 answer not saved") {
+		t.Fatalf("err = %v, want the rejected answer reported", err)
+	}
+	if got := gradeAnswerFile(t); got != "c2_domain=evil.example\n" {
+		t.Fatalf("answer.txt = %q, want only the valid answer", got)
+	}
+	if !strings.Contains(out, "Recorded 1 answer from ANSWER_C2_DOMAIN") || !strings.Contains(out, "Not saved: scan_type") {
+		t.Errorf("output should report both outcomes:\n%s", out)
+	}
+}
+
+func TestAnswerSetSavesValidPairsAndListsAcceptedValues(t *testing.T) {
+	h := newGradeHarness(t)
+	_, err := h.run(newAnswerCmd(), "grade-me", "--set", "scan_type=nope", "--set", "c2_domain=evil.example", "--set", "bogus=1")
+	if err == nil {
+		t.Fatal("expected the invalid pairs to be reported")
+	}
+	for _, want := range []string{"2 answers not saved", "A (TCP connect scan), B (SYN scan)", "bogus: not an answer key", "keys: c2_domain, scan_type"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error is missing %q: %v", want, err)
+		}
+	}
+	if got := gradeAnswerFile(t); got != "c2_domain=evil.example\n" {
+		t.Fatalf("answer.txt = %q, want only the valid answer", got)
 	}
 }
 
@@ -170,5 +207,15 @@ func TestLeftoverAnswerEnv(t *testing.T) {
 	got := strings.Join(leftoverAnswerEnv(), ",")
 	if !strings.Contains(got, "ANSWER_OLD_KEY") || strings.Contains(got, "ANSWERS_NOT_OURS") {
 		t.Fatalf("leftoverAnswerEnv = %q", got)
+	}
+}
+
+// unsetEnv removes a variable for the rest of the test. An empty ANSWER_<KEY>
+// is not the same as an unset one: it clears the saved answer.
+func unsetEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "placeholder")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
 	}
 }
