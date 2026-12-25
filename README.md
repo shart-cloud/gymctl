@@ -191,7 +191,13 @@ gymctl exam cka --backend vagrant --duration-minutes 120
 
 # Reproduce same randomized set (seeded)
 gymctl exam cka --backend vagrant --duration-minutes 120 --seed 42
+
+# Rehearse a pack exam: 25 questions in 240 minutes for GX-IA
+gymctl exam start gx-ia --mode practice
 ```
+
+[Exam mode and readiness](docs/EXAM.md) explains how a mock exam is built
+and graded, and what makes an exercise exam-ready.
 
 ---
 
@@ -280,6 +286,7 @@ Upgrading from 1.x? See [migrating to 2.0](docs/MIGRATING.md).
 | `gymctl diagnose` | Check Docker/Kubernetes/network prerequisites |
 | `gymctl recover [name]` | Recover from corrupted state |
 | `gymctl exam cka` | Generate a timed random CKA-style Kubernetes exam playlist (supports `--cka-only` and `--domain-balanced`) |
+| `gymctl exam start <exam>` | Run a timed [mock exam](docs/EXAM.md) with the exam's challenge count, per-question pace targets and a scorecard |
 | `gymctl question [name]` (`q`) | Re-show the current exercise's question, elapsed time, workspace and `$PCAP` |
 | `gymctl env [name]` | Print `export` lines for the exercise (`eval "$(gymctl env)"`) |
 | `gymctl shell-init` | Print the shell integration; add `eval "$(gymctl shell-init)"` to `~/.bashrc` / `~/.zshrc` |

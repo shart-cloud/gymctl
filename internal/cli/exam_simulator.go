@@ -89,10 +89,17 @@ func newExamStartCmd() *cobra.Command {
 				seed = generateRandomSeed()
 			}
 
-			selected := selectExamExercises(candidates, def, opts.count, durationMinutes, seed, opts.domainBalanced)
+			if opts.count < 0 {
+				return fmt.Errorf("count cannot be negative")
+			}
+			plan := planExam(candidates, def, opts.count, durationMinutes, seed, opts.domainBalanced)
+			selected := plan.Selected
 			if len(selected) == 0 {
 				return fmt.Errorf("failed to build exam session from available exercises")
 			}
+			// No workspace is touched here. A question is given a clean attempt
+			// when it is first opened (activateExamQuestion), after the session
+			// is saved, and one that is never opened is never graded.
 
 			now := nowUTC()
 			passing := def.PassingScorePercent
@@ -103,10 +110,7 @@ func newExamStartCmd() *cobra.Command {
 
 			questions := make([]internalexam.QuestionState, 0, len(selected))
 			for i, entry := range selected {
-				qSeed := ((seed + int64(i+1)*7919) % 999999999)
-				if qSeed <= 0 {
-					qSeed = int64(i+1) * 101
-				}
+				qSeed := examQuestionSeed(seed, i)
 				questions = append(questions, internalexam.QuestionState{
 					Index:            i + 1,
 					Exercise:         entry.Exercise.Metadata.Name,
@@ -114,6 +118,7 @@ func newExamStartCmd() *cobra.Command {
 					Domain:           classifyDomain(entry.Exercise, def),
 					Difficulty:       entry.Exercise.Spec.Difficulty,
 					EstimatedMinutes: estimatedMinutes(entry.Exercise.Spec.EstimatedTime),
+					PaceSeconds:      plan.PaceSeconds[i],
 					Seed:             qSeed,
 				})
 			}
@@ -134,6 +139,7 @@ func newExamStartCmd() *cobra.Command {
 				DeadlineAt:          now.Add(time.Duration(durationMinutes) * time.Minute).Format(time.RFC3339),
 				LastFocusAt:         now.Format(time.RFC3339),
 				CurrentIndex:        0,
+				TargetChallenges:    plan.Target,
 				Questions:           questions,
 			}
 
@@ -151,8 +157,15 @@ func newExamStartCmd() *cobra.Command {
 			ColorHeader.Fprintf(out, "Exam Started — %s\n", session.ExamName)
 			fmt.Fprintf(out, "  Session:  %s  |  Mode: %s  |  Clock: %dm  |  Questions: %d  |  Seed: %d\n",
 				session.ID, session.Mode, session.DurationMinutes, len(session.Questions), session.Seed)
+			fmt.Fprintf(out, "  Pace:     %s per question on average  |  Pass mark: %d%%\n", averagePace(plan.PaceSeconds), session.PassingScorePercent)
+			fmt.Fprintf(out, "  Domains:  %s\n", examDomainSpread(selected, def))
+			if plan.Shortfall != "" {
+				ColorWarning.Fprintf(out, "  ⚠ %s\n", capitalizeFirst(plan.Shortfall))
+			}
+			ColorDim.Fprintf(out, "  Every question starts clean when you first open it: files from earlier practice move to %s/ inside its workspace and are never deleted.\n", examArchiveName(session.ID))
+			ColorDim.Fprintln(out, "  Unopened questions score zero and their workspaces are left untouched.")
 			if session.Mode == internalexam.ModeStrict {
-				ColorDim.Fprintln(out, "  Strict mode active: coaching & hints are locked until `gymctl exam submit`.")
+				ColorDim.Fprintln(out, "  Strict mode active: coaching, hints, quizzes and lessons are locked, and nothing is graded or shown as right or wrong until `gymctl exam submit`.")
 			}
 			fmt.Fprintln(out)
 
@@ -171,7 +184,7 @@ func newExamStartCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().IntVar(&opts.count, "count", 0, "Number of questions (0 = auto-fit by duration)")
+	cmd.Flags().IntVar(&opts.count, "count", 0, "Number of questions (0 = the exam's targetChallenges, else auto-fit by duration)")
 	cmd.Flags().IntVar(&opts.durationMinutes, "duration-minutes", 0, "Exam duration in minutes (defaults by exam)")
 	cmd.Flags().Int64Var(&opts.seed, "seed", 0, "Master random seed for reproducible exam set + per-question artifacts")
 	cmd.Flags().StringVar(&opts.backend, "backend", "", "Backend for this exam run (defaults by exam)")
@@ -218,8 +231,9 @@ func newExamStatusCmd() *cobra.Command {
 				if q.Visited {
 					visited = "●"
 				}
-				fmt.Fprintf(out, "%sQ%-2d %s %s  %-30s  %-24s  %s\n",
-					cursor, q.Index, visited, flag, q.Exercise, truncateLabel(q.Domain, 24), formatSecondsBrief(q.ActiveSeconds))
+				fmt.Fprintf(out, "%sQ%-2d %s %s  %-30s  %-24s  %s / %s\n",
+					cursor, q.Index, visited, flag, q.Exercise, truncateLabel(q.Domain, 24),
+					formatSecondsBrief(q.ActiveSeconds), formatSecondsBrief(session.PaceSecondsAt(i)))
 			}
 			fmt.Fprintln(out)
 			ColorDim.Fprintln(out, "Commands: gymctl exam next | prev | goto <n> | flag [n] | submit  ·  or launch `gymctl cockpit`")
@@ -326,7 +340,7 @@ func newExamSubmitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, scorecard, reportPath, err := submitActiveExam(ctx, gymDir)
+			session, scorecard, reportPath, err := submitActiveExam(ctx, gymDir)
 			if err != nil {
 				return err
 			}
@@ -334,6 +348,7 @@ func newExamSubmitCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintln(out, scorecard)
 			ColorInfo.Fprintf(out, "Scorecard saved: %s\n", reportPath)
+			printExamPriorWork(out, session)
 			return nil
 		},
 	}
@@ -364,6 +379,12 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 			q.Passed, q.ChecksPassed, q.ChecksTotal = rec.Passed, rec.ChecksPassed, rec.ChecksTotal
 			continue
 		}
+		if !q.Visited {
+			// Never opened in this session, so nothing in its workspace is this
+			// session's work. It scores zero and records no attempt.
+			q.Passed, q.ChecksPassed, q.ChecksTotal = false, 0, 0
+			continue
+		}
 		entry, ok := scenario.FindByName(entries, q.Exercise)
 		if !ok {
 			return nil, fmt.Errorf("exam exercise not found: %s", q.Exercise)
@@ -373,13 +394,13 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 			return nil, fmt.Errorf("grade exam question %s: %w", q.Exercise, err)
 		}
 		q.Passed, q.ChecksPassed, q.ChecksTotal = report.AllPassed(), report.PassedCount, len(report.Results)
-		if !q.Visited && !q.Passed {
+		if !q.Passed && (!hasLearnerWork(entry.Exercise, report) || report.OnlyUngraded()) {
+			// Opened but left blank, or nothing wrong except a grader that
+			// could not run: zero on the scorecard, and no failed attempt in
+			// progress or telemetry.
 			continue
 		}
-		targetSec := int64(q.EstimatedMinutes) * 60
-		if session.DurationMinutes > 0 {
-			targetSec = int64(session.DurationMinutes*60) / int64(len(session.Questions))
-		}
+		targetSec := session.PaceSecondsAt(i)
 		recordGrade(pf, report, progress.AttemptRecord{
 			ID:              id,
 			Exercise:        q.Exercise,
@@ -387,6 +408,9 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 			ExamSessionID:   session.ID,
 			CompletedAt:     now.Format(time.RFC3339),
 			DurationSeconds: q.ActiveSeconds,
+			// Only a practice-mode exam can have these: it shows check
+			// results, so a pass after a miss is corrected, not first-try.
+			FailedChecks: failedChecks(q.Exercise),
 		}, targetSec)
 		kind := telemetry.EventExamFail
 		if q.Passed {
@@ -490,7 +514,9 @@ func newExamAbortCmd() *cobra.Command {
 			if err := internalexam.ClearActiveSession(gymDir); err != nil {
 				return err
 			}
-			ColorWarning.Fprintf(cmd.OutOrStdout(), "Exam session %s aborted.\n", session.ID)
+			out := cmd.OutOrStdout()
+			ColorWarning.Fprintf(out, "Exam session %s aborted. Nothing was graded or recorded.\n", session.ID)
+			printExamPriorWork(out, session)
 			return nil
 		},
 	}
@@ -539,6 +565,18 @@ func activateExamQuestion(ctx context.Context, gymDir string, session *internale
 	if err != nil {
 		return scenario.CatalogEntry{}, "", err
 	}
+	if !q.Visited {
+		// First visit: whatever earlier practice left here is set aside, never
+		// deleted, so it cannot be graded as this session's work. The session
+		// is already saved, and the move can be repeated: if this is
+		// interrupted before Visited is saved, the next visit finishes it.
+		archive, err := setAsideForExam(workDir, entry.Exercise, session.ID)
+		if err != nil {
+			return scenario.CatalogEntry{}, "", fmt.Errorf("set aside earlier work in %s: %w", workDir, err)
+		}
+		q.PriorWork = archive
+		clearFailedChecks(q.Exercise)
+	}
 	// Only regenerate workspace on first visit so returning to an earlier question
 	// preserves in-progress files and answer.txt!
 	if entry.Exercise.Spec.Environment.Type == "local" {
@@ -580,9 +618,12 @@ func switchExamQuestion(ctx context.Context, cmd *cobra.Command, gymDir string, 
 	}
 	ColorHeader.Fprintf(out, "Q%d/%d%s — %s  [%s remaining]\n",
 		q.Index, len(session.Questions), flag, q.Title, formatClock(session.Remaining(now)))
-	fmt.Fprintf(out, "Exercise: %s  |  Domain: %s  |  Seed: %d\n", q.Exercise, q.Domain, q.Seed)
+	fmt.Fprintf(out, "Exercise: %s  |  Domain: %s  |  Pace: %s  |  Seed: %d\n", q.Exercise, q.Domain, formatSecondsBrief(session.PaceSecondsAt(idx)), q.Seed)
 	if workDir != "" {
 		fmt.Fprintf(out, "Workspace: %s\n", workDir)
+	}
+	if q.PriorWork != "" {
+		ColorDim.Fprintf(out, "Files from earlier practice were moved, not deleted: %s\n", q.PriorWork)
 	}
 	fmt.Fprintln(out)
 	ColorDim.Fprintln(out, "Run `gymctl cockpit` for the split-pane terminal UI, or `gymctl q` / `gymctl answer` / `gymctl exam next`.")

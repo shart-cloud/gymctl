@@ -69,3 +69,46 @@ func TestExamSessionLifecycleAndStrictGuardrail(t *testing.T) {
 		}
 	}
 }
+
+func TestPaceSecondsAt(t *testing.T) {
+	s := &Session{DurationMinutes: 240, Questions: []QuestionState{
+		{Exercise: "a", PaceSeconds: 400, EstimatedMinutes: 10},
+		{Exercise: "b", EstimatedMinutes: 30},
+	}}
+	if got := s.PaceSecondsAt(0); got != 400 {
+		t.Fatalf("recorded pace = %d, want 400", got)
+	}
+	// A session saved before pace shares were recorded splits the clock evenly.
+	if got := s.PaceSecondsAt(1); got != 7200 {
+		t.Fatalf("fallback pace = %d, want an even split of 7200", got)
+	}
+	if got, ok := s.PaceSecondsFor("a"); !ok || got != 400 {
+		t.Fatalf("PaceSecondsFor(a) = %d, %t", got, ok)
+	}
+	if _, ok := s.PaceSecondsFor("missing"); ok {
+		t.Fatal("PaceSecondsFor found a question that is not in the session")
+	}
+	if got := s.PaceSecondsAt(5); got != 0 {
+		t.Fatalf("out-of-range pace = %d, want 0", got)
+	}
+}
+
+func TestScorecardMarksUnopenedQuestionsAndShortfall(t *testing.T) {
+	s := &Session{
+		ID: "gx-ia-1", ExamName: "Sample", DurationMinutes: 20, PassingScorePercent: 71, TargetChallenges: 25,
+		Questions: []QuestionState{
+			{Index: 1, Exercise: "opened", Domain: "D", Visited: true, Passed: true, ChecksPassed: 2, ChecksTotal: 2, PaceSeconds: 700},
+			{Index: 2, Exercise: "skipped", Domain: "D", PaceSeconds: 500},
+		},
+	}
+	card := s.RenderScorecard()
+	for _, want := range []string{
+		"**Questions:** 2 of 25 target | **Never opened (scored zero):** 1",
+		"| 1 | PASS | 2/2 | 0s | 11m40s |",
+		"| 2 | NOT OPENED | — | 0s | 8m20s |",
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("scorecard is missing %q:\n%s", want, card)
+		}
+	}
+}

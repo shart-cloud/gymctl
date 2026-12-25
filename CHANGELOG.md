@@ -112,9 +112,16 @@
   MCQ and short-answer questions. Send the reply to `gym_question_answer`.
 - Short answers ignore case and spacing, so `ip.flags.rb==1` matches
   `ip.flags.rb == 1`. An MCQ also accepts the text of a choice.
+- A mock exam now has the exam's `targetChallenges` questions inside its real
+  duration: `gymctl exam gx-ia` gives 25 questions in 240 minutes. Each
+  question has a pace target, its share of the clock by estimated time.
+  Domains are filled by weight, from the exam's own track first. `--count`
+  sets a different number. See [exam mode](docs/EXAM.md).
 - An exercise is exam-ready after two unassisted on-pace passes, not one.
   After the first it waits for a scheduled repeat. An objective is mastered
   when at least two-thirds of its tasks are exam-ready.
+- `gymctl objectives` lists crosswalked drills from other tracks under each
+  exam domain.
 
 ### Fixed
 

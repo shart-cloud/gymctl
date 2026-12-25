@@ -24,25 +24,28 @@ const (
 
 // Session tracks a live timed CyberLive / CKA exam run under ~/.gym/exams/<id>/.
 type Session struct {
-	Version             int             `yaml:"version" json:"version"`
-	ID                  string          `yaml:"id" json:"id"`
-	ExamID              string          `yaml:"examId" json:"examId"`
-	ExamName            string          `yaml:"examName" json:"examName"`
-	Mode                string          `yaml:"mode" json:"mode"` // strict | practice
-	Backend             string          `yaml:"backend" json:"backend"`
-	DurationMinutes     int             `yaml:"durationMinutes" json:"durationMinutes"`
-	PassingScorePercent int             `yaml:"passingScorePercent" json:"passingScorePercent"`
-	Seed                int64           `yaml:"seed" json:"seed"`
-	DomainBalanced      bool            `yaml:"domainBalanced" json:"domainBalanced"`
-	Status              string          `yaml:"status" json:"status"` // active | submitted | aborted
-	StartedAt           string          `yaml:"startedAt" json:"startedAt"`
-	DeadlineAt          string          `yaml:"deadlineAt" json:"deadlineAt"`
-	SubmittedAt         string          `yaml:"submittedAt,omitempty" json:"submittedAt,omitempty"`
-	CurrentIndex        int             `yaml:"currentIndex" json:"currentIndex"`
-	LastFocusAt         string          `yaml:"lastFocusAt,omitempty" json:"lastFocusAt,omitempty"`
-	Questions           []QuestionState `yaml:"questions" json:"questions"`
-	TotalScorePercent   int             `yaml:"totalScorePercent,omitempty" json:"totalScorePercent,omitempty"`
-	Passed              bool            `yaml:"passed,omitempty" json:"passed,omitempty"`
+	Version             int    `yaml:"version" json:"version"`
+	ID                  string `yaml:"id" json:"id"`
+	ExamID              string `yaml:"examId" json:"examId"`
+	ExamName            string `yaml:"examName" json:"examName"`
+	Mode                string `yaml:"mode" json:"mode"` // strict | practice
+	Backend             string `yaml:"backend" json:"backend"`
+	DurationMinutes     int    `yaml:"durationMinutes" json:"durationMinutes"`
+	PassingScorePercent int    `yaml:"passingScorePercent" json:"passingScorePercent"`
+	Seed                int64  `yaml:"seed" json:"seed"`
+	DomainBalanced      bool   `yaml:"domainBalanced" json:"domainBalanced"`
+	Status              string `yaml:"status" json:"status"` // active | submitted | aborted
+	StartedAt           string `yaml:"startedAt" json:"startedAt"`
+	DeadlineAt          string `yaml:"deadlineAt" json:"deadlineAt"`
+	SubmittedAt         string `yaml:"submittedAt,omitempty" json:"submittedAt,omitempty"`
+	CurrentIndex        int    `yaml:"currentIndex" json:"currentIndex"`
+	LastFocusAt         string `yaml:"lastFocusAt,omitempty" json:"lastFocusAt,omitempty"`
+	// TargetChallenges is the question count the exam aimed for; it exceeds
+	// len(Questions) only when the pool could not supply that many.
+	TargetChallenges  int             `yaml:"targetChallenges,omitempty" json:"targetChallenges,omitempty"`
+	Questions         []QuestionState `yaml:"questions" json:"questions"`
+	TotalScorePercent int             `yaml:"totalScorePercent,omitempty" json:"totalScorePercent,omitempty"`
+	Passed            bool            `yaml:"passed,omitempty" json:"passed,omitempty"`
 }
 
 // QuestionState tracks one question slot inside an exam Session.
@@ -53,13 +56,19 @@ type QuestionState struct {
 	Domain           string `yaml:"domain" json:"domain"`
 	Difficulty       string `yaml:"difficulty,omitempty" json:"difficulty,omitempty"`
 	EstimatedMinutes int    `yaml:"estimatedMinutes" json:"estimatedMinutes"`
-	Seed             int64  `yaml:"seed" json:"seed"`
-	Flagged          bool   `yaml:"flagged,omitempty" json:"flagged,omitempty"`
-	Visited          bool   `yaml:"visited,omitempty" json:"visited,omitempty"`
-	ActiveSeconds    int64  `yaml:"activeSeconds,omitempty" json:"activeSeconds,omitempty"`
-	ChecksPassed     int    `yaml:"checksPassed,omitempty" json:"checksPassed,omitempty"`
-	ChecksTotal      int    `yaml:"checksTotal,omitempty" json:"checksTotal,omitempty"`
-	Passed           bool   `yaml:"passed,omitempty" json:"passed,omitempty"`
+	// PaceSeconds is this question's share of the exam clock. Across a
+	// session the shares sum to the duration.
+	PaceSeconds   int64 `yaml:"paceSeconds,omitempty" json:"paceSeconds,omitempty"`
+	Seed          int64 `yaml:"seed" json:"seed"`
+	Flagged       bool  `yaml:"flagged,omitempty" json:"flagged,omitempty"`
+	Visited       bool  `yaml:"visited,omitempty" json:"visited,omitempty"`
+	ActiveSeconds int64 `yaml:"activeSeconds,omitempty" json:"activeSeconds,omitempty"`
+	ChecksPassed  int   `yaml:"checksPassed,omitempty" json:"checksPassed,omitempty"`
+	ChecksTotal   int   `yaml:"checksTotal,omitempty" json:"checksTotal,omitempty"`
+	Passed        bool  `yaml:"passed,omitempty" json:"passed,omitempty"`
+	// PriorWork is the directory that holds whatever was in the question's
+	// workspace before the exam first opened it. Empty when there was nothing.
+	PriorWork string `yaml:"priorWork,omitempty" json:"priorWork,omitempty"`
 }
 
 func SessionDir(gymDir, sessionID string) string {
@@ -187,6 +196,31 @@ func (s *Session) AccrueCurrentTime(now time.Time) {
 	s.LastFocusAt = now.UTC().Format(time.RFC3339)
 }
 
+// PaceSecondsAt returns the pace target of question i: its recorded share of
+// the clock, or an even split for sessions saved before shares were recorded.
+func (s *Session) PaceSecondsAt(i int) int64 {
+	if i < 0 || i >= len(s.Questions) {
+		return 0
+	}
+	if p := s.Questions[i].PaceSeconds; p > 0 {
+		return p
+	}
+	if s.DurationMinutes > 0 {
+		return int64(s.DurationMinutes*60) / int64(len(s.Questions))
+	}
+	return int64(s.Questions[i].EstimatedMinutes) * 60
+}
+
+// PaceSecondsFor returns the pace target of the named exercise's question.
+func (s *Session) PaceSecondsFor(exercise string) (int64, bool) {
+	for i, q := range s.Questions {
+		if q.Exercise == exercise {
+			return s.PaceSecondsAt(i), true
+		}
+	}
+	return 0, false
+}
+
 // RenderScorecard generates a persistent Markdown scorecard for a submitted exam.
 func (s *Session) RenderScorecard() string {
 	var b strings.Builder
@@ -198,6 +232,17 @@ func (s *Session) RenderScorecard() string {
 	fmt.Fprintf(&b, "- **Session:** `%s`\n", s.ID)
 	fmt.Fprintf(&b, "- **Verdict:** **%s** (%d%%; passing threshold %d%%)\n", verdict, s.TotalScorePercent, s.PassingScorePercent)
 	fmt.Fprintf(&b, "- **Mode:** %s | **Seed:** `%d` | **Duration budget:** %dm\n", s.Mode, s.Seed, s.DurationMinutes)
+	questions := fmt.Sprintf("%d", len(s.Questions))
+	if s.TargetChallenges > len(s.Questions) {
+		questions = fmt.Sprintf("%d of %d target", len(s.Questions), s.TargetChallenges)
+	}
+	unopened := 0
+	for _, q := range s.Questions {
+		if !q.Visited {
+			unopened++
+		}
+	}
+	fmt.Fprintf(&b, "- **Questions:** %s | **Never opened (scored zero):** %d\n", questions, unopened)
 	fmt.Fprintf(&b, "- **Started:** %s | **Submitted:** %s\n\n", s.StartedAt, s.SubmittedAt)
 
 	type domainStat struct {
@@ -235,19 +280,24 @@ func (s *Session) RenderScorecard() string {
 	}
 
 	b.WriteString("\n## Question Results\n\n")
-	b.WriteString("| # | Result | Checks | Time | Flag | Domain | Exercise | Seed |\n")
-	b.WriteString("|---:|:---:|---:|---:|:---:|---|---|---:|\n")
-	for _, q := range s.Questions {
+	b.WriteString("| # | Result | Checks | Time | Pace | Flag | Domain | Exercise | Seed |\n")
+	b.WriteString("|---:|:---:|---:|---:|---:|:---:|---|---|---:|\n")
+	for i, q := range s.Questions {
 		res := "FAIL"
-		if q.Passed {
+		checks := fmt.Sprintf("%d/%d", q.ChecksPassed, q.ChecksTotal)
+		switch {
+		case !q.Visited:
+			// Never opened in this session: nothing was graded.
+			res, checks = "NOT OPENED", "—"
+		case q.Passed:
 			res = "PASS"
 		}
 		flag := ""
 		if q.Flagged {
 			flag = "★"
 		}
-		fmt.Fprintf(&b, "| %d | %s | %d/%d | %s | %s | %s | `%s` | `%d` |\n",
-			q.Index, res, q.ChecksPassed, q.ChecksTotal, formatSeconds(q.ActiveSeconds), flag, q.Domain, q.Exercise, q.Seed)
+		fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s | %s | `%s` | `%d` |\n",
+			q.Index, res, checks, formatSeconds(q.ActiveSeconds), formatSeconds(s.PaceSecondsAt(i)), flag, q.Domain, q.Exercise, q.Seed)
 	}
 	b.WriteString("\n---\nTip: run `gymctl coach` or `gymctl quiz` on any failed exercise to debrief.\n")
 	return b.String()
