@@ -119,5 +119,5 @@ func Parse(raw json.RawMessage) (Spec, error) {
 func IsUICall(name, title string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	t := strings.ToLower(strings.TrimSpace(title))
-	return n == "gym_ui" || strings.Contains(n, "gym_ui") || strings.HasPrefix(t, "gym_ui")
+	return n == "gym_ui" || strings.Contains(n, "gym_ui") || t == "gymctl: gym_ui" || strings.HasPrefix(t, "gym_ui")
 }

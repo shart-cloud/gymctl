@@ -668,7 +668,7 @@ func (m Model) renderMarkdown(t *Turn, width int) []string {
 	for i, line := range t.renderedLines {
 		lines[i] = "  " + line
 	}
-	if !t.Done && t.Err == "" && (m.Frame/4)%2 != 0 {
+	if !t.Done && t.Err == "" {
 		lines[len(lines)-1] = styleBold(colGreen).Render("▌ ") + t.renderedLines[len(lines)-1]
 	}
 	return lines

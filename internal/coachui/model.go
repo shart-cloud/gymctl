@@ -60,7 +60,6 @@ type Turn struct {
 	Tools    []Tool
 	UI       []UIBlock
 	uiByTool map[string]int
-	skipTool map[string]bool
 
 	Notices      []string
 	Mode         string
@@ -107,7 +106,6 @@ func (m *Model) StartTurn(question string) {
 		Frame:        m.Frame,
 		StartedFrame: m.Frame,
 		uiByTool:     map[string]int{},
-		skipTool:     map[string]bool{},
 		LastActivity: m.Frame,
 	})
 	m.Active = true
@@ -120,16 +118,13 @@ func (m *Model) ensureTurn() *Turn {
 			Frame:        m.Frame,
 			StartedFrame: m.Frame,
 			uiByTool:     map[string]int{},
-			skipTool:     map[string]bool{},
 		})
 	}
 	t := &m.Turns[len(m.Turns)-1]
 	if t.uiByTool == nil {
 		t.uiByTool = map[string]int{}
 	}
-	if t.skipTool == nil {
-		t.skipTool = map[string]bool{}
-	}
+
 	// A late event arriving after FinishTurn should still land in the turn it
 	// belongs to; only start a fresh turn if the previous one had a different
 	// question and is already marked done with a streaming chunk.
@@ -237,22 +232,36 @@ func mergeToolCall(dst *agent.ToolCall, patch agent.ToolCall) {
 	}
 }
 
+// Claude starts with empty arguments and streams the component in later updates.
+// Remember pending calls with index -1 until the first decodable input arrives.
+func (m *Model) applyUI(t *Turn, tc agent.ToolCall) {
+	idx, known := t.uiByTool[tc.ID]
+	if !known {
+		idx = -1
+		t.uiByTool[tc.ID] = idx
+	}
+	spec, err := gymui.Parse(tc.RawInput)
+	if err != nil {
+		if idx < 0 && (tc.Status == "completed" || tc.Status == "failed") {
+			t.Notices = append(t.Notices, "gym_ui component could not be decoded")
+		}
+		return
+	}
+	block := UIBlock{Spec: spec, CreatedFrame: m.Frame, ToolID: tc.ID}
+	if idx < 0 {
+		t.uiByTool[tc.ID] = len(t.UI)
+		t.UI = append(t.UI, block)
+		return
+	}
+	t.UI[idx] = block
+}
+
 func (m *Model) applyToolCall(t *Turn, tc agent.ToolCall) {
 	if tc.ID == "" {
 		tc.ID = fmt.Sprintf("tool-%d", len(t.Tools)+1)
 	}
 	if gymui.IsUICall(tc.Name, tc.Title) {
-		if spec, err := gymui.Parse(tc.RawInput); err == nil {
-			if idx, ok := t.uiByTool[tc.ID]; ok {
-				t.UI[idx].Spec = spec
-			} else {
-				t.UI = append(t.UI, UIBlock{Spec: spec, CreatedFrame: m.Frame, ToolID: tc.ID})
-				t.uiByTool[tc.ID] = len(t.UI) - 1
-			}
-		} else {
-			t.Notices = append(t.Notices, "gym_ui component could not be decoded")
-		}
-		t.skipTool[tc.ID] = true
+		m.applyUI(t, tc)
 		return
 	}
 	for i := range t.Tools {
@@ -273,16 +282,8 @@ func (m *Model) applyToolUpdate(t *Turn, patch agent.ToolCall) {
 	if patch.ID == "" {
 		return
 	}
-	if idx, ok := t.uiByTool[patch.ID]; ok {
-		if len(patch.RawInput) > 0 {
-			if spec, err := gymui.Parse(patch.RawInput); err == nil {
-				t.UI[idx].Spec = spec
-				t.UI[idx].CreatedFrame = m.Frame
-			}
-		}
-		return
-	}
-	if t.skipTool[patch.ID] {
+	if _, ok := t.uiByTool[patch.ID]; ok {
+		m.applyUI(t, patch)
 		return
 	}
 	for i := range t.Tools {

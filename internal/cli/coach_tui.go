@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -11,14 +12,23 @@ import (
 	"bloomfx.dev/bloom/on"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
 	"gymctl/internal/agent"
 	"gymctl/internal/coachui"
+	"gymctl/internal/cockpit"
 	"gymctl/internal/mcpserver"
+	"gymctl/internal/termemu"
+	"gymctl/internal/ui"
 )
 
 type coachTUITickMsg struct{}
+
+// coachShareProbeFrames is how many 70ms frames pass between two looks at
+// who serves the terminal snapshot (about three seconds).
+const coachShareProbeFrames = 43
+
 type coachTUIReplyMsg struct {
 	reply string
 	tier  int
@@ -36,22 +46,40 @@ type coachTUISettingsMsg struct{ res coachResolution }
 type coachUIScrollMsg struct{ dy int }
 
 type coachTUIModel struct {
-	deck      coachui.Model
-	input     string
-	width     int
-	height    int
-	frame     int
-	running   bool
-	tier      int
-	solved    bool
-	title     string
-	name      string
-	backendID string
-	status    string
+	answers               *cockpit.AnswerEditor
+	showAnswers, checking bool
+	shortcut              cockpit.ShellShortcut
+	brief                 string
+	briefLines            []string
+	briefOffset           int
+	hideBrief             bool
+	term                  termemu.Terminal
+	// shell hands the open terminal to the snapshot bridge; share says who
+	// can read its screen.
+	shell *coachShell
+	share *coachShare
+	// probeShare re-reads which surface readers currently see, so the
+	// footer follows a cockpit that starts or exits while the deck is open.
+	probeShare          tea.Cmd
+	inTerminal, opening bool
+	openTerminal        tea.Cmd
+	packet              coachPacket
+	deck                coachui.Model
+	input               string
+	width               int
+	height              int
+	frame               int
+	running             bool
+	tier                int
+	solved              bool
+	title               string
+	name                string
+	backendID           string
+	status              string
 	// settingsWarn is set while the last valid coach stands in for invalid files.
 	settingsWarn bool
 
-	ask      func(question string) (string, int, error)
+	ask      func(question string, packet coachPacket) (string, int, error)
 	escalate func() int
 	reset    func() int
 	check    func() (int, int, error)
@@ -96,6 +124,9 @@ func coachTUITick() tea.Cmd {
 
 func (m coachTUIModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{coachTUITick()}
+	if m.opening {
+		cmds = append(cmds, m.openTerminal)
+	}
 	if m.ui != nil {
 		cmds = append(cmds, m.ui.Init())
 	}
@@ -163,11 +194,52 @@ func (m *coachTUIModel) hideHelp() tea.Cmd {
 func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		if m.width != msg.Width && m.brief != "" {
+			m.briefLines = strings.Split(ui.Markdown(m.brief, max(10, msg.Width-6)), "\n")
+			m.briefOffset = 0
+		}
 		m.width, m.height = msg.Width, msg.Height
+		m.briefOffset = min(m.briefOffset, max(0, len(m.briefLines)-max(1, m.cardHeight()-2)))
+		m.resizeTerminal()
+		return m, nil
+	case coachTerminalReady:
+		m.opening = false
+		m.shortcut = cockpit.ShellShortcut{}
+		if msg.err != nil {
+			m.status = "Terminal: " + msg.err.Error()
+			return m, nil
+		}
+		m.term, m.packet, m.inTerminal, m.status = msg.term, msg.packet, true, ""
+		m.shell.set(msg.term)
+		m.resizeTerminal()
+		return m, nil
+	case tea.PasteMsg:
+		if m.opening {
+			return m, nil
+		}
+		if m.showAnswers {
+			m.status = m.answers.Paste(msg.Content)
+		} else if m.inTerminal {
+			return m.terminalPaste(msg.Content)
+		} else if !m.helpOpen {
+			m.input += strings.Join(strings.Fields(msg.Content), " ")
+		}
 		return m, nil
 	case coachTUITickMsg:
+		if m.term != nil {
+			select {
+			case <-m.term.Done():
+				m.term.Close()
+				m.shell.set(nil)
+				m.term, m.inTerminal, m.status = nil, false, "Shell exited · F4 to reopen"
+			default:
+			}
+		}
 		m.frame++
 		m.deck.Step()
+		if m.probeShare != nil && m.frame%coachShareProbeFrames == 0 {
+			return m, tea.Batch(coachTUITick(), m.probeShare)
+		}
 		return m, coachTUITick()
 	case coachui.EventMsg:
 		m.deck.ApplyEvent(msg.Event)
@@ -181,6 +253,23 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.showHelp()
 	case tea.MouseWheelMsg:
+		if m.inTerminal {
+			var delta int
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				delta = -3
+			case tea.MouseWheelDown:
+				delta = 3
+			default:
+				return m, nil
+			}
+			if h := m.cardHeight(); h > 0 && msg.Y <= h {
+				m.briefOffset = max(0, min(m.briefOffset+delta, len(m.briefLines)-(h-2)))
+			} else {
+				_ = m.term.ScrollDelta(delta)
+			}
+			return m, nil
+		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			m.deck.ScrollBy(3)
@@ -204,6 +293,7 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case coachTUICheckMsg:
+		m.checking = false
 		if msg.err != nil {
 			m.status = "check error: " + msg.err.Error()
 		} else {
@@ -219,6 +309,18 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m coachTUIModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if m.opening && key != "ctrl+q" && key != "ctrl+c" {
+		return m, nil
+	}
+	if m.showAnswers {
+		return m.answerKey(msg)
+	}
+	if !m.helpOpen && key == "ctrl+k" {
+		return m.runCheck()
+	}
+	if !m.helpOpen && key == "ctrl+a" {
+		return m.answerCommand("/answers")
+	}
 	if m.helpOpen {
 		switch key {
 		case "ctrl+c", "ctrl+q":
@@ -227,6 +329,17 @@ func (m coachTUIModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.hideHelp()
 		}
 		return m, nil
+	}
+	switch key {
+	case "esc":
+		if m.term != nil && !m.inTerminal {
+			return m.toggleTerminal()
+		}
+	case "ctrl+space", "ctrl+@", "ctrl+\\", "f4":
+		return m.toggleTerminal()
+	}
+	if m.inTerminal {
+		return m.terminalKey(msg)
 	}
 	switch key {
 	case "?":
@@ -280,6 +393,10 @@ func (m coachTUIModel) submit() (tea.Model, tea.Cmd) {
 	if q == "" {
 		return m, nil
 	}
+	if cockpit.IsAnswersCommand(q) {
+		m.input = ""
+		return m.answerCommand(q)
+	}
 	lower := strings.ToLower(q)
 	switch lower {
 	case "/quit", "/exit", "quit", "exit":
@@ -296,15 +413,7 @@ func (m coachTUIModel) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	case "/check":
 		m.input = ""
-		m.status = "Running checks…"
-		fn := m.check
-		if fn == nil {
-			return m, nil
-		}
-		return m, func() tea.Msg {
-			p, t, err := fn()
-			return coachTUICheckMsg{passed: p, total: t, err: err}
-		}
+		return m.runCheck()
 	case "/help", "/?":
 		m.input = ""
 		return m, m.showHelp()
@@ -319,7 +428,7 @@ func (m coachTUIModel) submit() (tea.Model, tea.Cmd) {
 	m.status = ""
 	fn := m.ask
 	return m, func() tea.Msg {
-		reply, tier, err := fn(q)
+		reply, tier, err := fn(q, m.packet)
 		return coachTUIReplyMsg{reply: reply, tier: tier, err: err}
 	}
 }
@@ -406,6 +515,7 @@ func (m coachTUIModel) keyChip(key, label string, clickable bool) bloom.Child {
 func (m coachTUIModel) footerNode() bloom.Child {
 	chips := []bloom.Child{
 		m.keyChip("enter", "send", false),
+		m.keyChip("F4", "terminal", false),
 		m.keyChip("ctrl+o", "thoughts", false),
 		m.keyChip("↑↓/pg", "scroll", false),
 		m.keyChip("/deeper", "escalate", false),
@@ -416,6 +526,9 @@ func (m coachTUIModel) footerNode() bloom.Child {
 	status := m.status
 	if status == "" {
 		status = "ACP stream → plans · thoughts · tool cards · markdown · gym_ui components"
+		if note := m.share.state().label(); note != "" {
+			status = note + "  ·  " + status
+		}
 	}
 	row := bloom.Wrap(append([]bloom.Child{bloom.Text(" ")}, chips...)...).Gap(2, 0)
 	return bloom.Column(
@@ -434,24 +547,25 @@ func (m coachTUIModel) deckNode() bloom.Child {
 		if h < 4 {
 			h = 4
 		}
-		return bloom.Text(m.deck.ViewSize(w, h)).NoWrap()
+		lines := m.packet.lines(w-2, h-4)
+		for i := range lines {
+			lines[i] = "  " + lines[i]
+		}
+		lines = append(lines, m.deck.ViewSize(w, h-len(lines)))
+		return bloom.Text(strings.Join(lines, "\n")).NoWrap()
 	})
 }
 
 func (m coachTUIModel) inputNode() bloom.Child {
-	cursor := "▌"
-	if (m.frame/4)%2 == 1 {
-		cursor = " "
-	}
-	line := coachAmberStyle.Render("you › ") + coachTextStyle.Render(m.input+cursor)
+	input := ansi.TruncateLeft(m.input, max(0, lipgloss.Width(m.input)-max(1, m.width-14)), "")
+	line := coachAmberStyle.Render("you › ") + coachTextStyle.Render(input+"▏")
 	box := bloom.Box(coachInputStyle, bloom.Text(line).NoWrap().
 		Style(lipgloss.NewStyle().Background(lipgloss.Color("235"))))
 	if m.running {
 		box = box.Edge(bloom.Top, bloom.End, bloom.Text(" streaming ").Style(coachAmberStyle)).
 			BorderFx(m.phaseFloat(), fx.Comet{Color: lipgloss.Color("220"), Length: 10})
 	} else {
-		box = box.Edge(bloom.Top, bloom.End, bloom.Text(" enter send ").Style(coachDimStyle)).
-			BorderFx(m.phaseFloat(), fx.Chase{From: lipgloss.Color("220"), To: lipgloss.Color("86")})
+		box = box.Edge(bloom.Top, bloom.End, bloom.Text(" enter send ").Style(coachDimStyle))
 	}
 	return box
 }
@@ -530,13 +644,15 @@ func (m coachTUIModel) helpNode() bloom.Child {
 		row("enter", "send the question"),
 		row("↑↓ / PgUp / PgDn", "scroll the transcript · End follows tail"),
 		row("/deeper", "escalate Socratic tier (L1 → L4)"),
+		row("/answers", "edit answers · Ctrl+K saves and grades"),
 		row("/check", "run exercise checks now"),
 		row("/reset", "reset Socratic tier to L1"),
 		row("/quit", "leave the coach deck"),
 		row("?", "toggle this help"),
 		line(" ", coachTextStyle),
 		section("TERMINAL"),
-		line("OSC 9;4 progress + OSC 7501 status while ACP streams.", coachDimStyle),
+		row("Ctrl+Space / F4", "switch between coach and shell"),
+		row("shell output", m.share.state().help()),
 		line("Bloom drives layout, layers, focus, backdrop, and motion.", coachDimStyle),
 		line(" ", coachTextStyle),
 		bloom.Row(
@@ -550,6 +666,12 @@ func (m coachTUIModel) helpNode() bloom.Child {
 }
 
 func (m coachTUIModel) View() tea.View {
+	if m.showAnswers {
+		return m.answerView()
+	}
+	if m.inTerminal || m.opening {
+		return m.terminalView()
+	}
 	w, h := m.width, m.height
 	if w <= 0 {
 		w = 112
@@ -595,22 +717,25 @@ func trimPlainText(s string, maxLen int) string {
 func runCoachTUI(
 	cmd *cobra.Command,
 	ec *mcpserver.ExerciseContext,
+	packet coachPacket,
 	coachLabel string,
 	tier int,
-	askTurn func(question string, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error),
+	shareShell bool,
+	share *coachShare,
+	askTurn func(question string, packet coachPacket, onSettings func(coachResolution), onEvent func(agent.Event), onChunk func(string)) (string, int, error),
 	escalate func() int,
 	reset func() int,
 	check func() (int, int, error),
 ) error {
 	var program *tea.Program
 
-	askStream := func(question string) (string, int, error) {
+	askStream := func(question string, packet coachPacket) (string, int, error) {
 		onSettings := func(res coachResolution) {
 			if program != nil {
 				program.Send(coachTUISettingsMsg{res: res})
 			}
 		}
-		return askTurn(question, onSettings, func(ev agent.Event) {
+		return askTurn(question, packet, onSettings, func(ev agent.Event) {
 			if program != nil {
 				program.Send(coachui.EventMsg{Event: ev})
 			}
@@ -627,7 +752,36 @@ func runCoachTUI(
 	helpPresence := anim.NewPresence(anim.Duration(180*time.Millisecond), anim.Ease(anim.OutCubic))
 	toast := anim.NewPresence(anim.Duration(200*time.Millisecond), anim.Ease(anim.OutCubic))
 
+	ctx, cancel := context.WithCancel(cmd.Context())
+	defer cancel()
+	shell := &coachShell{}
+	var probeShare tea.Cmd
+	share.setOwn(sharePrivate)
+	if !termemu.Available() {
+		share.setOwn(shareNone)
+	} else if shareShell {
+		gymDir, err := resolveGymDir()
+		if err != nil {
+			return err
+		}
+		bridge, own := startCoachBridge(gymDir, shell)
+		defer bridge.Close()
+		share.setOwn(own)
+		probeShare = func() tea.Msg {
+			if snap, err := termemu.FetchSnapshot(ctx, gymDir, 1); err == nil {
+				share.observe(snap)
+			}
+			return nil
+		}
+		probeShare()
+	}
 	m := coachTUIModel{
+		shell:        shell,
+		share:        share,
+		probeShare:   probeShare,
+		openTerminal: func() tea.Msg { return openCoachTerminal(ctx, name) },
+		opening:      termemu.Available(),
+		packet:       packet,
 		deck:         coachui.NewModel(),
 		tier:         tier,
 		solved:       ec != nil && ec.Solved,
@@ -643,6 +797,9 @@ func runCoachTUI(
 		helpPresence: &helpPresence,
 		toast:        &toast,
 	}
+	if ec != nil {
+		m.brief = ec.Description
+	}
 	m.ui = bloom.New(
 		bloom.WithFocus(focus),
 		bloom.WithColors(lipgloss.Color("252"), lipgloss.Color("235")),
@@ -650,6 +807,9 @@ func runCoachTUI(
 		bloom.WithUnfocusedFPS(20),
 	)
 	program = tea.NewProgram(m)
-	_, err := program.Run()
+	final, err := program.Run()
+	if model, ok := final.(coachTUIModel); ok && model.term != nil {
+		model.term.Close()
+	}
 	return err
 }

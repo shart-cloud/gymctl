@@ -132,3 +132,38 @@ func TestStreamingMarkdownReflow(t *testing.T) {
 		}
 	}
 }
+
+func TestACPCalloutDelivery(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		call    agent.ToolCall
+		updates []string
+	}{
+		{
+			name:    "Claude streams arguments after an empty call",
+			call:    agent.ToolCall{ID: "ui", Name: "mcp__gymctl__gym_ui", Title: "gymctl: gym_ui", Status: "pending", RawInput: json.RawMessage(`{}`)},
+			updates: []string{`{"kind":"callout"}`, `{"kind":"callout","title":"Cache","body":"Watch the layers"}`},
+		},
+		{
+			name: "Codex sends a title and wrapped arguments",
+			call: agent.ToolCall{ID: "ui", Title: "gymctl: gym_ui", Status: "in_progress", RawInput: json.RawMessage(`{"server":"gymctl","tool":"gym_ui","arguments":{"kind":"callout","title":"Cache","body":"Watch the layers"}}`)},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewModel()
+			m.StartTurn("Docker caching")
+			m.ApplyEvent(agent.Event{Kind: agent.EventToolCall, Tool: &tt.call})
+			for _, input := range tt.updates {
+				m.ApplyEvent(agent.Event{Kind: agent.EventToolUpdate, Tool: &agent.ToolCall{ID: "ui", RawInput: json.RawMessage(input)}})
+			}
+			m.ApplyEvent(agent.Event{Kind: agent.EventToolUpdate, Tool: &agent.ToolCall{ID: "ui", Status: "completed", RawInput: json.RawMessage("null")}})
+			turn := m.Turns[0]
+			if len(turn.UI) != 1 || len(turn.Tools) != 0 || len(turn.Notices) != 0 {
+				t.Fatalf("expected one component, got UI=%v tools=%v notices=%v", turn.UI, turn.Tools, turn.Notices)
+			}
+			if spec := turn.UI[0].Spec; spec.Kind != "callout" || spec.Title != "Cache" || spec.Body != "Watch the layers" {
+				t.Fatalf("unexpected component: %+v", spec)
+			}
+		})
+	}
+}

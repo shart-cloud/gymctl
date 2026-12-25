@@ -357,6 +357,56 @@ layouts, modal layers with dimmed backdrops, animated border effects, hover and
 click handlers, and ambient motion. The TUI also uses Bubble Tea v2 terminal
 standards: OSC 9;4 progress and OSC 7501 program status.
 
+With `make install-ghostty`, interactive `gymctl coach` opens the assignment
+above a live shell. It prepares a missing local workspace, which may generate
+a new capture. **Shift+PgUp/PgDn** pages through the assignment and **Ctrl+B**
+hides or restores it. **PgUp/PgDn** scroll the shell. Use the mouse wheel
+over the assignment or the terminal to scroll each independently. With the
+terminal focused, **Shift+Home** jumps to the oldest available output and
+**Shift+End** returns to the live prompt.
+
+In either `gymctl coach` or `gymctl cockpit`, type `/tutor` on an empty shell
+line and press **Enter** to open chat. Ask a question when ready. **Esc**
+returns to the same shell. The chat shortcut is **F4** in the standalone coach
+and **Ctrl+T** in the cockpit. **Ctrl+Q** quits.
+
+Both share the shell with the coach. Each question includes a snapshot of
+the recent screen (your last commands and their output), and the coach's
+`gym_terminal_snapshot` tool can read a fresh one, so it can start from the
+command you just ran and its error. The standalone coach's footer shows
+`◉ shell shared with coach`. Start it with `gymctl coach --private-shell` to
+keep the shell's output local; the footer then shows `○ shell private` and
+no snapshot is sent. If a cockpit is already running, it keeps the snapshot
+bridge and the coach deck's own shell stays local.
+
+For an exercise from a pack, the coach also gets the skills its answer fields
+practise, the pack's tutor notes for them (`coachNotes` in `skills.yaml`), the
+prerequisite skills you have no first-try pass in yet, and read-only learner
+evidence tools. Packet exercises add tcpdump and tshark tutoring guidance and
+the versions installed on your machine. See
+[what the coach knows](docs/PROFILES.md#what-the-coach-knows-about-an-exercise).
+
+Inside a full-screen program such as `vim` or `less`, `/tutor` and `/answers`
+go to that program, so searches keep working. Pasted text reaches the shell as
+one paste. When the shell supports bracketed paste, pasted lines wait for
+**Enter** instead of running one by one.
+
+### Answering from the embedded shell
+
+Type `/answers` or press **Ctrl+A** in the coach or cockpit to see the field
+names, prompts and saved values. **Tab** and **Shift+Tab** move between fields.
+**Enter** saves and advances, **Ctrl+S** saves in place, **Ctrl+K** saves and
+grades, and **Esc** returns without saving further edits.
+
+For one field at a time, enter `/answers key=value` on an empty prompt.
+Spaces and additional equals signs are literal. Use `/answers check` to grade
+saved answers. These commands also work in tutor chat. Outside the app, use
+`gymctl grade <exercise-name> --form`.
+
+The form re-reads the answer file each time it opens, so answers written from
+the shell show up in it. Edits you have typed but not saved are kept, and a
+form you did not change never rewrites the file.
+
 ### TTY verdict animations & VT hooks
 
 `gymctl check` and `gymctl quiz` animate their verdicts in place when stdout is a
