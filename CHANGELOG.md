@@ -42,6 +42,19 @@
   `header-ipv6` or `bpf-byte-offsets`.
 - Scroll the embedded shell with the mouse wheel, **PgUp/PgDn**,
   **Shift+Home** and **Shift+End**.
+- `gymctl mcp` sends connecting agents a teaching loop as MCP instructions,
+  including which tools need `--teach`, `--learner` or a cockpit started with
+  `--agent-hooks`. `gymctl mcp setup` prints commands with both flags.
+- New MCP tools: `gym_exercises` lists and searches exercises,
+  `gym_exercise_start` prepares a workspace as `gymctl start` does,
+  `gym_answer_submit` saves answers without grading, and
+  `gym_question_answer` grades MCQ and short-answer questions.
+- `gym_question_next` and `gymctl quiz` filter by objective (`7.2` or domain
+  `7`), skill and difficulty. Questions accept an optional `skill`.
+- MCQ choices are shuffled on every draw and relabeled A-D. Pass a seed to
+  reproduce the order.
+- `gymctl quiz --json` reads one answer per line and prints a JSON report.
+
 - Answer field types `utc_timestamp` and `hostname`. A UTC timestamp accepts
   every usual spelling of one instant (`...T02:30:14Z`, `+0000` as
   `zeek-cut -u` prints it, a space for the `T`, fractional seconds, epoch
@@ -79,6 +92,10 @@
   prerequisite before the repetition.
 - `gymctl clean` also removes focused-practice workspaces and closes
   unfinished repetitions.
+- `gym_check` grades and records as `gymctl check` does: a pass completes
+  the exercise, a failure is recorded in telemetry and focus history, and a
+  check with nothing to grade returns `nothingToGrade` and records nothing.
+  The result adds `recorded`, `nothingToGrade`, `score` and `note`.
 - `gym_learning_plan` and `gym_activity_create` accept any taught skill, plus
   `track`, `exercise` and `field`. Theme, layout and rows are optional for
   the built-in CSV skills.
@@ -90,9 +107,20 @@
 - Terminal snapshots sent to the coach are labelled as untrusted screen
   text, limited to the most recent 8,000 bytes and cannot close the fence
   they are quoted in.
+- `gym_question_next` returns an object with `questions`, and no longer
+  includes the answer, accepted alternatives, explanation or bank path of
+  MCQ and short-answer questions. Send the reply to `gym_question_answer`.
+- Short answers ignore case and spacing, so `ip.flags.rb==1` matches
+  `ip.flags.rb == 1`. An MCQ also accepts the text of a choice.
 
 ### Fixed
 
+- `gym_record_coaching` refuses an `mcq` or `short_answer` question whether
+  or not the session drew it; only rubric-judged questions can be recorded
+  by an agent.
+- A worked example started with `gym_demo_run` counts as assistance, and
+  `gym_learning_plan` and `gym_activity_create` report a demo's step count
+  instead of its commands.
 - A missed `gym_activity_check` is recorded in telemetry as a failed check.
 - `gymctl watch` shows a check blocked by an earlier one as blocked, and an
   answer whose grader could not run as "could not grade".
@@ -123,6 +151,13 @@
   character.
 - The terminal bridge socket no longer fails under a long gym directory
   path; it moves to a short private per-user directory.
+- Quiz results recorded by an agent now reach readiness and weak-topic
+  reports, with the question's real type instead of always `viva`.
+- `gym_question_next` explains an empty draw with a reason and the tracks,
+  objectives and types that do have questions, instead of returning `null`.
+- `gymctl quiz` no longer records a failure for a question left unanswered
+  when input ends, and counts only answered questions in its summary.
+- `gym_ui` reports `rendered: false` when no coach deck or cockpit is attached.
 - A check with no answers or work files reports "nothing to grade yet" and is
   not recorded as a failed attempt.
 - Integer answers accept `0x` hex values.

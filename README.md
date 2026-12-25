@@ -283,6 +283,8 @@ Upgrading from 1.x? See [migrating to 2.0](docs/MIGRATING.md).
 | `gymctl question [name]` (`q`) | Re-show the current exercise's question, elapsed time, workspace and `$PCAP` |
 | `gymctl env [name]` | Print `export` lines for the exercise (`eval "$(gymctl env)"`) |
 | `gymctl shell-init` | Print the shell integration; add `eval "$(gymctl shell-init)"` to `~/.bashrc` / `~/.zshrc` |
+| `gymctl quiz [track-or-exercise]` | Ask stochastic MCQ, short-answer and viva questions. Filter with `--mode`, `--objective`, `--skill`, `--difficulty`; `--json` reads one answer per line and prints a report |
+| `gymctl mcp` | Run the spoiler-proof [MCP server for AI tutors](#ai-tutors-over-mcp) (`gymctl mcp setup` prints registration commands) |
 | `gymctl arcade` | Offline hex-packet drills and arcade progress (see [arcade](docs/ARCADE.md)) |
 | `gymctl hex [pcap]` | SEAMSWEEP — arcade hex-packet TUI: lock protocol seams, steer falling layer tetrominoes, inspect every field with the Field Atlas, quiz yourself, and feed learning telemetry |
 
@@ -339,6 +341,63 @@ Add `--auto-coach --remember` to adapt prompts from earlier sessions on
 the same exercise. Inspect [teaching memory](docs/LESSONS.md#teaching-memory)
 with `gymctl learner shipping-audit` or clear it with `--forget`.
 
+### AI tutors over MCP
+
+`gymctl mcp` is a local stdio [MCP](https://modelcontextprotocol.io) server
+that lets an AI agent tutor you without ever seeing an answer key. Print the
+registration command for your agent with `gymctl mcp setup`:
+
+```sh
+claude mcp add gymctl -- gymctl mcp --teach --learner
+```
+
+On connect, the server sends the agent its teaching loop as MCP instructions:
+find a weak topic, start an exercise, read the terminal, hint before telling,
+check, quiz, record, and schedule a review.
+
+| Tool | What the agent can do |
+|---|---|
+| `gym_readiness`, `gym_telemetry`, `gym_objectives` | See exam readiness, weak topics and objective coverage |
+| `gym_exercises` | List or search exercises by track, tag, objective, skill or text, with completion state |
+| `gym_exercise_start` | Prepare the workspace as `gymctl start` does (`fresh: true` begins a new attempt) and make it current |
+| `gym_context` | Read the brief, workspace files, answer fields and progress |
+| `gym_hint` | Read unlocked hints, or unlock the next one |
+| `gym_answer_submit` | Save your answers, validated like `/answers key=value`. It does not grade |
+| `gym_check` | Run the checks. Reports which fields failed, never the expected values |
+| `gym_question_next` | Draw questions by track, objective (`7.2` or domain `7`), skill, type, difficulty or exercise |
+| `gym_question_answer` | Grade your answer to an MCQ or short-answer question, then return the explanation |
+| `gym_record_coaching` | Record the coaching tier reached, or the agent's verdict on a viva question |
+| `gym_ui` | Draw a component in the coach deck. Reports `rendered: false` outside `gymctl coach` and the cockpit |
+| `gym_terminal_snapshot` | Read your terminal in a running [cockpit](docs/COCKPIT.md), or the embedded shell of `gymctl coach` unless it was started with `--private-shell` |
+
+MCQ and short-answer questions reach the agent without their answer,
+accepted alternatives or explanation. gymctl grades the reply and records it,
+so agent-run quizzes move readiness and weak-topic reports the same way
+`gymctl quiz` does. MCQ choices are shuffled on every draw; a `seed`
+reproduces the order. Short answers ignore case and spacing, so
+`ip.flags.rb==1` matches `ip.flags.rb == 1`. For viva and counterfactual
+questions the agent grades against the rubric and records its verdict.
+
+Three groups of tools are opt-in:
+
+| Needs | Tools |
+|---|---|
+| `gymctl mcp --teach` | `gym_learning_plan` (what to teach next for a track), `gym_activity_create`, `gym_activity_check`, `gym_activity_probe`, `gym_workspace_reset` (focused repetitions on any pack skill; [guided practice](docs/LESSONS.md#managing-guided-practice)) |
+| `gymctl mcp --learner` | `gym_learner`, `gym_skills`, `gym_skill_assess`, `gym_history`, `gym_session_review`, `gym_teaching_memory`, `gym_intervention`, `gym_lesson` ([learner evidence](docs/LESSONS.md#agent-access)) |
+| A cockpit started with `--agent-hooks` | `gym_terminal_suggest`, `gym_terminal_wait`, `gym_demo_run` ([agent hooks](docs/COCKPIT.md#agent-hooks)) |
+
+With `--teach`, an agent can drive a whole session on a pack's skills: ask
+`gym_learning_plan` for the track's next skill, start a repetition on fresh
+data with `gym_activity_create`, grade it with `gym_activity_check`, and show
+the pack author's worked example with `gym_demo_run`. The agent names a
+skill; exercises, grading and demo commands stay with gymctl and the pack.
+`gym_check` grades and records exactly as `gymctl check` does, and reports
+`nothingToGrade` instead of a failure when nothing was answered.
+
+Question banks live in a pack's `questions/*.yaml`. Each question may set
+`objective`, `exercise`, `difficulty`, `tags` and `skill`. A skill filter
+also matches the tags and skills of the question's linked exercise.
+
 ### Coach deck: ACP generative UI
 
 Interactive `gymctl coach` (and the cockpit Coach tab / `:coach`) now renders the
@@ -346,7 +405,8 @@ ACP session stream as a live Bubble Tea deck: animated plan checklists, collapsi
 thoughts, tool-call cards, streaming markdown, context/cost meters, and generative
 UI components. The coach can call the `gym_ui` MCP tool to draw cards, callouts,
 checklists, key/value grids, code cards, meters, and protocol ladders directly in
-the deck (without spoilers). `gymctl coach --plain` keeps the line-oriented REPL;
+the deck (without spoilers). An agent connected to `gymctl mcp` on its own has
+no deck, so `gym_ui` tells it `rendered: false` and it answers in text. `gymctl coach --plain` keeps the line-oriented REPL;
 `gymctl coach --tui` forces the deck on non-interactive shells. Claude Code CLI
 stream-json tool calls/thoughts are mapped into the same event stream alongside
 Gemini/Claude/Codex ACP `session/update` events.

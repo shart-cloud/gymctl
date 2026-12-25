@@ -237,6 +237,9 @@ Start the stdio server with `gymctl mcp --learner` to add read-only
 tools. Each accepts an optional `exercise` argument except `gym_skill_assess`,
 which requires a `skill` name. The default server
 leaves these tools disabled.
+`gymctl mcp setup` prints registration commands with `--teach` and
+`--learner` already set. The always-available tools are listed under
+[AI tutors over MCP](../README.md#ai-tutors-over-mcp).
 
 | Tool | Result |
 |---|---|
@@ -308,6 +311,11 @@ Reset leaves the old directory intact. Review status, retries and prior
 assistance stay with the activity. Old paths no longer work for checks.
 The tools never return answer keys or accept shell scripts. Guided
 practice is unavailable during exams.
+
+`gym_check` on a whole exercise goes through the same grading as
+`gymctl check`: a pass completes the exercise, a failure is recorded in
+telemetry and queues the missed fields for focused practice, and a check
+with no answers or work files returns `nothingToGrade` and records nothing.
 
 ### Worked examples from a pack
 

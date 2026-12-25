@@ -1,15 +1,19 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gymctl/internal/cockpit"
+	"gymctl/internal/focus"
 	"gymctl/internal/instruction"
 	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
+	"gymctl/internal/telemetry"
 )
 
 // skillHasDemo is the demo allow-list: a built-in worked example, or a skill
@@ -115,4 +119,81 @@ func cockpitDemos(ex *scenario.Exercise) []cockpit.DemoChoice {
 		}
 	}
 	return append(choices, cockpit.BuiltinDemoChoices()...)
+}
+
+// recordDemonstration counts a worked example an agent started with
+// gym_demo_run as assistance, as `gymctl learn --demo` does for one the
+// learner asked for. It marks every open focused repetition on the skill as
+// demonstrated, so its pass is graded "assisted" and not a first try, and
+// when the current exercise practises the skill it records coach help on
+// that attempt, so its pass is not a cold solve. It returns what it marked.
+func recordDemonstration(ctx context.Context, skill string) ([]string, error) {
+	marked := []string{}
+	var failure error
+	// Guided practice is closed during an exam, where no demo can run.
+	if path, err := lessonPath(); err == nil {
+		reps, err := demonstrateOpenRepetitions(path, skill)
+		marked, failure = append(marked, reps...), err
+	}
+	name, err := loadCurrentExercise()
+	if err != nil {
+		return marked, failure
+	}
+	backend := liveMCPBackend{}
+	entry, err := backend.resolveExercise(name)
+	if err != nil || !containsFold(exerciseSkills(entry.Exercise), skill) {
+		return marked, failure
+	}
+	ec, err := backend.ExerciseContext(ctx, name)
+	if err != nil || ec.Solved || ec.Status != "in_progress" {
+		return marked, failure
+	}
+	if err := backend.RecordCoachTier(ctx, name, 1); err != nil {
+		return marked, err
+	}
+	recordExerciseTelemetry(entry.Exercise, telemetry.EventCoachUsed, nil, "worked example: "+skill, 1, 0)
+	return append(marked, "exercise "+name), failure
+}
+
+// demonstrateOpenRepetitions marks the open repetitions that practise skill.
+// A delayed review is marked too: a review passed after a worked example is
+// assisted, not evidence of recall.
+func demonstrateOpenRepetitions(path, skill string) ([]string, error) {
+	b, err := focus.Load(path)
+	if err != nil {
+		return nil, fmt.Errorf("record the worked example: %w", err)
+	}
+	fieldSkill := map[string]string{}
+	for _, f := range mustReportFields(path, b) {
+		fieldSkill[f.Exercise+"/"+f.Key] = f.Skill
+	}
+	for _, d := range b.Designs {
+		// A generated CSV activity practises its design's skill throughout.
+		if h, ok := b.Exercises[d.Name()]; ok && h != nil && h.Active != nil {
+			fieldSkill[d.Name()+"/"+h.Active.Field] = d.Skill
+		}
+	}
+	var marked []string
+	now := practiceNow()
+	for name, h := range b.Exercises {
+		if h == nil || h.Active == nil {
+			continue
+		}
+		key := name + "/" + h.Active.Field
+		if fieldSkill[key] != skill {
+			continue
+		}
+		if !h.Active.Demonstrated {
+			h.Demonstrate(now)
+		}
+		marked = append(marked, "repetition "+key)
+	}
+	if len(marked) == 0 {
+		return nil, nil
+	}
+	sort.Strings(marked)
+	if err := b.Save(path); err != nil {
+		return nil, fmt.Errorf("record the worked example: %w", err)
+	}
+	return marked, nil
 }
