@@ -2214,9 +2214,92 @@ func EncodeKey(msg tea.KeyPressMsg) []byte {
 		return []byte{0x1a}
 	case "space":
 		return []byte{' '}
+	case "shift+tab":
+		return []byte("\x1b[Z")
+	case "insert":
+		return []byte("\x1b[2~")
 	}
 	if msg.Text != "" {
 		return []byte(msg.Text)
 	}
-	return nil
+	return encodeModifiedKey(msg.Key())
+}
+
+// functionKeys are the sequences xterm sends for F1 to F12.
+var functionKeys = map[rune]string{
+	tea.KeyF1: "\x1bOP", tea.KeyF2: "\x1bOQ", tea.KeyF3: "\x1bOR", tea.KeyF4: "\x1bOS",
+	tea.KeyF5: "\x1b[15~", tea.KeyF6: "\x1b[17~", tea.KeyF7: "\x1b[18~", tea.KeyF8: "\x1b[19~",
+	tea.KeyF9: "\x1b[20~", tea.KeyF10: "\x1b[21~", tea.KeyF11: "\x1b[23~", tea.KeyF12: "\x1b[24~",
+}
+
+// cursorKeys are the final bytes of the arrow, Home and End sequences.
+var cursorKeys = map[rune]byte{
+	tea.KeyUp: 'A', tea.KeyDown: 'B', tea.KeyRight: 'C', tea.KeyLeft: 'D', tea.KeyHome: 'H', tea.KeyEnd: 'F',
+}
+
+// encodeModifiedKey covers the keys a shell and its editors rely on that
+// carry no text: Ctrl with a letter (Ctrl+E, Ctrl+X, Ctrl+O), Alt with a
+// character (Alt+B, Alt+.), function keys and arrows held with a modifier.
+// The cockpit takes its own shortcuts before a key reaches here.
+func encodeModifiedKey(key tea.Key) []byte {
+	ctrl, alt, shift := key.Mod&tea.ModCtrl != 0, key.Mod&tea.ModAlt != 0, key.Mod&tea.ModShift != 0
+	if key.Mod&^(tea.ModCtrl|tea.ModAlt|tea.ModShift) != 0 {
+		return nil
+	}
+	if seq, ok := functionKeys[key.Code]; ok && key.Mod == 0 {
+		return []byte(seq)
+	}
+	if final, ok := cursorKeys[key.Code]; ok && key.Mod != 0 {
+		// xterm: 1 + shift(1) + alt(2) + ctrl(4).
+		mod := 1
+		if shift {
+			mod++
+		}
+		if alt {
+			mod += 2
+		}
+		if ctrl {
+			mod += 4
+		}
+		return fmt.Appendf(nil, "\x1b[1;%d%c", mod, final)
+	}
+	var raw []byte
+	switch {
+	case alt && !ctrl && key.Code == tea.KeyBackspace:
+		raw = []byte{0x7f}
+	case ctrl && !shift:
+		b, ok := controlByte(key.Code)
+		if !ok {
+			return nil
+		}
+		raw = []byte{b}
+	case alt && !ctrl && key.Code >= ' ' && key.Code < utf8.RuneSelf:
+		c := key.Code
+		if key.ShiftedCode != 0 && shift {
+			c = key.ShiftedCode
+		}
+		raw = []byte(string(c))
+	default:
+		return nil
+	}
+	if alt {
+		raw = append([]byte{0x1b}, raw...)
+	}
+	return raw
+}
+
+// controlByte is the C0 control character a terminal sends for Ctrl held
+// with the key.
+func controlByte(code rune) (byte, bool) {
+	switch {
+	case code >= 'a' && code <= 'z':
+		return byte(code-'a') + 1, true
+	case code >= '[' && code <= '_':
+		return byte(code-'[') + 0x1b, true
+	case code == '@' || code == ' ':
+		return 0, true
+	case code == '?':
+		return 0x7f, true
+	}
+	return 0, false
 }
