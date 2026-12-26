@@ -2,6 +2,7 @@ package statefile
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +56,93 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if path := os.Getenv("GYMCTL_STATEFILE_HOLD"); path != "" {
+		// Take the lock, say so, and never release it: the parent kills us.
+		if _, err := Lock(path); err != nil {
+			_, _ = os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		if err := os.WriteFile(path+".held", nil, 0o644); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
+}
+
+// A process that is killed while it holds a lock leaves the lock file
+// behind. The lock itself dies with the process, so the next run is not
+// blocked and nobody has to delete anything.
+func TestLockOfKilledProcessDoesNotBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "progress.yaml")
+	holder := exec.Command(os.Args[0])
+	holder.Env = append(os.Environ(), "GYMCTL_STATEFILE_HOLD="+path)
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	killed := false
+	defer func() {
+		if !killed {
+			_ = holder.Process.Kill()
+			_ = holder.Wait()
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(path + ".held"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the holder never took the lock")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok, err := TryLock(path); err != nil || ok {
+		t.Fatalf("lock of a live holder was taken: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	_, err := LockContext(ctx, path)
+	cancel()
+	var held *HeldError
+	if !errors.As(err, &held) || held.LockPath != path+".lock" {
+		t.Fatalf("waiting on a live holder: %v", err)
+	}
+
+	if err := holder.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = holder.Wait()
+	killed = true
+	if _, err := os.Stat(path + ".lock"); err != nil {
+		t.Fatalf("the killed holder should leave its lock file behind: %v", err)
+	}
+	started := time.Now()
+	unlock, err := Lock(path)
+	if err != nil {
+		t.Fatalf("lock after the holder was killed: %v", err)
+	}
+	unlock()
+	if took := time.Since(started); took > time.Second {
+		t.Fatalf("waited %s for a dead process's lock", took)
+	}
+}
+
+func TestTryLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "session.yaml")
+	unlock, ok, err := TryLock(path)
+	if err != nil || !ok {
+		t.Fatalf("free lock: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := TryLock(path); err != nil || ok {
+		t.Fatalf("held lock taken twice: ok=%v err=%v", ok, err)
+	}
+	unlock()
+	again, ok, err := TryLock(path)
+	if err != nil || !ok {
+		t.Fatalf("released lock: ok=%v err=%v", ok, err)
+	}
+	again()
 }
 
 func TestConcurrentProcessesLoseNoUpdate(t *testing.T) {

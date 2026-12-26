@@ -30,21 +30,55 @@ func Lock(path string) (unlock func(), err error) {
 
 // LockContext is Lock bounded by ctx as well as by LockTimeout.
 func LockContext(ctx context.Context, path string) (unlock func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	return LockFile(ctx, path+".lock", filepath.Base(path))
+}
+
+// LockFile is LockContext for a lock file that is not a sibling of what it
+// guards: a workspace's answers are guarded by a lock outside the workspace,
+// where archiving and resets cannot move or delete it. subject names what is
+// guarded in the error a learner sees when the lock stays held.
+func LockFile(ctx context.Context, lockPath, subject string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create state directory: %w", err)
 	}
-	lockPath := path + ".lock"
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	lock := flock.New(lockPath)
 	locked, err := lock.TryLockContext(ctx, 3*time.Millisecond)
 	if err != nil || !locked {
 		if errors.Is(err, context.DeadlineExceeded) || (err == nil && !locked) {
-			return nil, fmt.Errorf("%s is being updated by another gymctl process (lock %s is held): wait for it to finish, then run the command again", filepath.Base(path), lockPath)
+			return nil, &HeldError{Subject: subject, LockPath: lockPath}
 		}
 		return nil, fmt.Errorf("lock %s: %w", lockPath, err)
 	}
 	return func() { _ = lock.Unlock() }, nil
+}
+
+// TryLock takes the lock of path only if no process holds it, without
+// waiting. ok is false, with no error, when another process holds it.
+func TryLock(path string) (unlock func(), ok bool, err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, false, fmt.Errorf("create state directory: %w", err)
+	}
+	lock := flock.New(path + ".lock")
+	locked, err := lock.TryLock()
+	if err != nil {
+		return nil, false, fmt.Errorf("lock %s.lock: %w", path, err)
+	}
+	if !locked {
+		return nil, false, nil
+	}
+	return func() { _ = lock.Unlock() }, true, nil
+}
+
+// HeldError reports a lock that another process kept past the timeout.
+type HeldError struct {
+	Subject  string
+	LockPath string
+}
+
+func (e *HeldError) Error() string {
+	return fmt.Sprintf("%s is being updated by another gymctl process (lock %s is held): wait for it to finish, then run the command again", e.Subject, e.LockPath)
 }
 
 // WriteAtomic replaces path with data: readers see the old file or the new
