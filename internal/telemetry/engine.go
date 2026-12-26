@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"gymctl/internal/statefile"
 )
 
 const Filename = "telemetry.yaml"
@@ -44,46 +46,53 @@ func Save(gymDir string, f *File) error {
 	if err != nil {
 		return fmt.Errorf("marshal telemetry: %w", err)
 	}
-	path := filepath.Join(gymDir, Filename)
-	tmp, err := os.CreateTemp(gymDir, ".telemetry-*.yaml")
-	if err != nil {
+	if err := statefile.WriteAtomic(filepath.Join(gymDir, Filename), data, 0o644); err != nil {
 		return fmt.Errorf("write telemetry: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // best-effort; gone after a successful rename
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return nil
 }
 
-// Record appends one event to ~/.gym/telemetry.yaml.
-func Record(gymDir string, ev Event) error {
+// update runs one load-modify-save cycle under the telemetry file's lock.
+// The CLI, the cockpit and the MCP server all record events; each rewrites
+// the whole file, so without the lock the later save drops the other's
+// event. A fn that reports no change saves nothing.
+func update(gymDir string, fn func(*File) (changed bool)) error {
+	unlock, err := statefile.Lock(filepath.Join(gymDir, Filename))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := Load(gymDir)
 	if err != nil {
 		return err
 	}
+	if !fn(f) {
+		return nil
+	}
+	return Save(gymDir, f)
+}
+
+// Record appends one event to ~/.gym/telemetry.yaml.
+func Record(gymDir string, ev Event) error {
 	if strings.TrimSpace(ev.Timestamp) == "" {
 		ev.Timestamp = time.Now().UTC().Format(time.RFC3339)
 	}
-	f.Events = append(f.Events, ev)
-	return Save(gymDir, f)
+	return update(gymDir, func(f *File) bool {
+		f.Events = append(f.Events, ev)
+		return true
+	})
 }
 
 // SeedBaseline replaces any previous baseline events matching (track, source)
 // and records the supplied baseline ratings into ~/.gym/telemetry.yaml.
 func SeedBaseline(gymDir, track, source string, entries []BaselineEntry) error {
-	f, err := Load(gymDir)
-	if err != nil {
-		return err
-	}
+	return update(gymDir, func(f *File) bool {
+		seedBaseline(f, track, source, entries)
+		return true
+	})
+}
+
+func seedBaseline(f *File, track, source string, entries []BaselineEntry) {
 	track = strings.ToLower(strings.TrimSpace(track))
 	source = strings.TrimSpace(source)
 	if source == "" {
@@ -134,31 +143,27 @@ func SeedBaseline(gymDir, track, source string, entries []BaselineEntry) error {
 		})
 	}
 	f.Events = filtered
-	return Save(gymDir, f)
 }
 
 // ClearBaseline removes baseline events matching track (and optionally source).
 func ClearBaseline(gymDir, track, source string) (int, error) {
-	f, err := Load(gymDir)
+	removed := 0
+	err := update(gymDir, func(f *File) bool {
+		kept := make([]Event, 0, len(f.Events))
+		for _, ev := range f.Events {
+			if ev.Kind == EventBaseline &&
+				(track == "" || strings.EqualFold(ev.Track, track)) &&
+				(source == "" || strings.EqualFold(ev.Source, source)) {
+				removed++
+				continue
+			}
+			kept = append(kept, ev)
+		}
+		f.Events = kept
+		return removed > 0
+	})
 	if err != nil {
 		return 0, err
-	}
-	removed := 0
-	kept := make([]Event, 0, len(f.Events))
-	for _, ev := range f.Events {
-		if ev.Kind == EventBaseline &&
-			(track == "" || strings.EqualFold(ev.Track, track)) &&
-			(source == "" || strings.EqualFold(ev.Source, source)) {
-			removed++
-			continue
-		}
-		kept = append(kept, ev)
-	}
-	f.Events = kept
-	if removed > 0 {
-		if err := Save(gymDir, f); err != nil {
-			return 0, err
-		}
 	}
 	return removed, nil
 }

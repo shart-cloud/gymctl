@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,7 @@ func runGrade(cmd *cobra.Command, args []string, opts *gradeOptions) error {
 	fields := exercise.Spec.Answers.Fields
 	format := exercise.Spec.Answers.Format
 	values := readAnswerValues(path, format)
+	before := maps.Clone(values)
 	out := cmd.OutOrStdout()
 
 	fromEnv, cleared, invalid := answersFromEnv(fields)
@@ -126,7 +128,11 @@ func runGrade(cmd *cobra.Command, args []string, opts *gradeOptions) error {
 		// Nothing valid was given, so there is nothing new to save or grade.
 		return rejected
 	}
-	if err := writeAnswerValues(path, format, fields, values); err != nil {
+	workDir, err := resolveWorkDir(exercise.Metadata.Name)
+	if err != nil {
+		return err
+	}
+	if err := saveAnswerChanges(exercise.Metadata.Name, workDir, path, format, fields, answerChanges(before, values)); err != nil {
 		return err
 	}
 	if len(fromEnv) > 0 {
@@ -340,36 +346,4 @@ func readAnswerValues(path, format string) map[string]string {
 		out[k] = strings.TrimSpace(fmt.Sprint(v))
 	}
 	return out
-}
-
-func writeAnswerValues(path, format string, fields []scenario.AnswerField, values map[string]string) error {
-	if !strings.EqualFold(strings.TrimSpace(format), "json") {
-		return writeKVAnswers(path, fields, values)
-	}
-	clean := map[string]string{}
-	for k, v := range values {
-		if strings.TrimSpace(v) != "" {
-			clean[k] = strings.TrimSpace(v)
-		}
-	}
-	data, err := json.MarshalIndent(clean, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
-}
-
-func loadExerciseAnswers(ex *scenario.Exercise, dir string) map[string]string {
-	if ex.Spec.Answers == nil {
-		return nil
-	}
-	return readAnswerValues(resolveAnswerPath(ex, dir), ex.Spec.Answers.Format)
-}
-
-func saveExerciseAnswers(ex *scenario.Exercise, dir string, values map[string]string) error {
-	a := ex.Spec.Answers
-	if a == nil {
-		return fmt.Errorf("this exercise uses checks only")
-	}
-	return writeAnswerValues(resolveAnswerPath(ex, dir), a.Format, a.Fields, values)
 }

@@ -13,6 +13,7 @@ import (
 
 	"gymctl/internal/focus"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 	"gymctl/internal/variants"
 )
 
@@ -180,7 +181,7 @@ func generateFocusMaterial(ctx context.Context, entry *scenario.CatalogEntry, gy
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(private, focusManifestFilename), data, 0o600)
+		return statefile.WriteAtomic(filepath.Join(private, focusManifestFilename), data, 0o600)
 	}
 	return m, nil
 }

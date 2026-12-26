@@ -69,6 +69,9 @@ func strictExamCheck(exercise string) (string, error) {
 	if err != nil {
 		return "", nil
 	}
+	if err := examSubmissionGuard(exercise); err != nil {
+		return "", err
+	}
 	active, locked := internalexam.IsStrictExamActive(gymDir)
 	if !locked {
 		return "", nil
@@ -118,4 +121,29 @@ func strictExamVerdictGate(exercise string) error {
 // on the server's strict-exam allow-list.
 func (liveMCPBackend) StrictExamLock(_ context.Context, tool string) error {
 	return strictExamLock("the " + tool + " tool is")
+}
+
+// examSubmissionGuard refuses a check or a saved answer for a question of an
+// exam that another gymctl process is submitting at this moment. The graders
+// are reading that workspace: a change now might or might not be graded, and
+// a check would count against an attempt that is being recorded. It returns
+// nil for any other exercise and when no submission is running.
+func examSubmissionGuard(exercise string) error {
+	gymDir, err := resolveGymDir()
+	if err != nil {
+		return nil
+	}
+	active, err := internalexam.LoadActiveSession(gymDir)
+	if err != nil || active == nil || active.Submitting == nil {
+		return nil
+	}
+	for _, q := range active.Questions {
+		if q.Exercise != exercise {
+			continue
+		}
+		if claim := internalexam.SubmissionInProgress(gymDir, active); claim != nil {
+			return &internalexam.SubmittingError{SessionID: active.ID, Claim: *claim}
+		}
+	}
+	return nil
 }

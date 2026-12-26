@@ -11,9 +11,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"gymctl/internal/checks"
 	internalexam "gymctl/internal/exam"
 	"gymctl/internal/progress"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 	"gymctl/internal/telemetry"
 )
 
@@ -39,9 +41,15 @@ func newExamStartCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if active, err := internalexam.LoadActiveSession(gymDir); err == nil && active != nil {
-				return fmt.Errorf("exam session %s is already active (%s remaining) — finish with `gymctl exam submit` or cancel with `gymctl exam abort`",
-					active.ID, active.Remaining(nowUTC()))
+			alreadyActive := func() error {
+				if active, err := internalexam.LoadActiveSession(gymDir); err == nil && active != nil {
+					return fmt.Errorf("exam session %s is already active (%s remaining) — finish with `gymctl exam submit` or cancel with `gymctl exam abort`",
+						active.ID, active.Remaining(nowUTC()))
+				}
+				return nil
+			}
+			if err := alreadyActive(); err != nil {
+				return err
 			}
 
 			examsDirs := resolveActiveExamsDirs()
@@ -143,10 +151,22 @@ func newExamStartCmd() *cobra.Command {
 				Questions:           questions,
 			}
 
-			if err := internalexam.SaveSession(gymDir, session); err != nil {
-				return err
-			}
-			if err := internalexam.SetActiveSession(gymDir, session.ID); err != nil {
+			// Two starts at once must not both find no active exam and each
+			// create one: the check is repeated under the pointer's lock.
+			if err := func() error {
+				unlock, err := internalexam.LockActivePointer(gymDir)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				if err := alreadyActive(); err != nil {
+					return err
+				}
+				if err := internalexam.SaveSession(gymDir, session); err != nil {
+					return err
+				}
+				return internalexam.SetActiveSession(gymDir, session.ID)
+			}(); err != nil {
 				return err
 			}
 			if err := rememberCurrentTasksDirs(); err != nil {
@@ -210,8 +230,18 @@ func newExamStatusCmd() *cobra.Command {
 				return fmt.Errorf("no active exam session (start one with `gymctl exam start <exam-id>`)")
 			}
 			now := nowUTC()
-			session.AccrueCurrentTime(now)
-			_ = internalexam.SaveSession(gymDir, session)
+			// The clock is saved best-effort; the status is shown either way.
+			if saved, err := internalexam.UpdateSession(gymDir, session.ID, func(s *internalexam.Session) error {
+				if s.Status != internalexam.StatusActive {
+					return errExamEnded(s)
+				}
+				s.AccrueCurrentTime(now)
+				return nil
+			}); err == nil {
+				session = saved
+			} else {
+				session.AccrueCurrentTime(now)
+			}
 
 			out := cmd.OutOrStdout()
 			rem := session.Remaining(now)
@@ -312,8 +342,18 @@ func newExamFlagCmd() *cobra.Command {
 				}
 				idx = n - 1
 			}
-			session.Questions[idx].Flagged = !session.Questions[idx].Flagged
-			if err := internalexam.SaveSession(gymDir, session); err != nil {
+			// Only the flag changes, on the session as it is on disk now.
+			session, err = internalexam.UpdateSession(gymDir, session.ID, func(s *internalexam.Session) error {
+				if s.Status != internalexam.StatusActive {
+					return errExamEnded(s)
+				}
+				if idx >= len(s.Questions) {
+					return fmt.Errorf("question %d out of range (1..%d)", idx+1, len(s.Questions))
+				}
+				s.Questions[idx].Flagged = !s.Questions[idx].Flagged
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			state := "unflagged"
@@ -354,35 +394,60 @@ func newExamSubmitCmd() *cobra.Command {
 	}
 }
 
-// stageExamGrades updates the in-memory snapshot only. A grading error on
-// any question discards the entire batch before progress or telemetry is saved.
-func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *progress.File, now time.Time) ([]telemetry.Event, error) {
+// errExamEnded is the refusal for a change to a session that another
+// process submitted or aborted in the meantime.
+func errExamEnded(s *internalexam.Session) error {
+	if s.Status == internalexam.StatusSubmitted {
+		where := internalexam.ScorecardFilename + " in its session directory"
+		if gymDir, err := resolveGymDir(); err == nil {
+			where = filepath.Join(internalexam.SessionDir(gymDir, s.ID), internalexam.ScorecardFilename)
+		}
+		return fmt.Errorf("exam session %s was already submitted; its scorecard is %s", s.ID, where)
+	}
+	return fmt.Errorf("exam session %s is no longer active (status: %s)", s.ID, s.Status)
+}
+
+// examGrade is one question's result from the grading phase of a
+// submission. Nothing is recorded until the commit phase.
+type examGrade struct {
+	passed       bool
+	checksPassed int
+	checksTotal  int
+	// record is the attempt to add to progress; nil for a question that was
+	// never opened, was left blank or could not be graded.
+	record    *progress.AttemptRecord
+	report    checks.Report
+	targetSec int64
+	event     telemetry.Event
+}
+
+func examAttemptID(sessionID string, index int) string {
+	return fmt.Sprintf("exam-%s-%d", sessionID, index)
+}
+
+// gradeExamQuestions runs the graders. It reads the session and writes
+// nothing: no file lock is held while external grader commands run, and a
+// grading error on any question discards the whole batch.
+//
+// recorded holds the attempts an earlier, interrupted submission of this
+// session already saved to progress. Their verdicts are reused, so a retry
+// neither regrades nor counts them twice.
+func gradeExamQuestions(ctx context.Context, session *internalexam.Session, recorded map[string]progress.AttemptRecord, now time.Time) ([]examGrade, error) {
 	entries, err := loadCatalogEntries()
 	if err != nil {
 		return nil, err
 	}
-
-	// A prior submission may have saved progress before the session write failed.
-	// Reuse its verdicts so a retry cannot count a solve twice.
-	saved := make(map[string]progress.AttemptRecord)
-	for _, rec := range pf.AttemptLog {
-		if rec.ExamSessionID == session.ID {
-			saved[rec.ID] = rec
-		}
-	}
-	var events []telemetry.Event
-
+	grades := make([]examGrade, len(session.Questions))
 	for i := range session.Questions {
-		q := &session.Questions[i]
-		id := fmt.Sprintf("exam-%s-%d", session.ID, i)
-		if rec, ok := saved[id]; ok {
-			q.Passed, q.ChecksPassed, q.ChecksTotal = rec.Passed, rec.ChecksPassed, rec.ChecksTotal
+		q := session.Questions[i]
+		id := examAttemptID(session.ID, i)
+		if rec, ok := recorded[id]; ok {
+			grades[i] = examGrade{passed: rec.Passed, checksPassed: rec.ChecksPassed, checksTotal: rec.ChecksTotal}
 			continue
 		}
 		if !q.Visited {
 			// Never opened in this session, so nothing in its workspace is this
 			// session's work. It scores zero and records no attempt.
-			q.Passed, q.ChecksPassed, q.ChecksTotal = false, 0, 0
 			continue
 		}
 		entry, ok := scenario.FindByName(entries, q.Exercise)
@@ -393,15 +458,17 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 		if err != nil {
 			return nil, fmt.Errorf("grade exam question %s: %w", q.Exercise, err)
 		}
-		q.Passed, q.ChecksPassed, q.ChecksTotal = report.AllPassed(), report.PassedCount, len(report.Results)
-		if !q.Passed && (!hasLearnerWork(entry.Exercise, report) || report.OnlyUngraded()) {
+		g := examGrade{passed: report.AllPassed(), checksPassed: report.PassedCount, checksTotal: len(report.Results)}
+		if !g.passed && (!hasLearnerWork(entry.Exercise, report) || report.OnlyUngraded()) {
 			// Opened but left blank, or nothing wrong except a grader that
 			// could not run: zero on the scorecard, and no failed attempt in
 			// progress or telemetry.
+			grades[i] = g
 			continue
 		}
-		targetSec := session.PaceSecondsAt(i)
-		recordGrade(pf, report, progress.AttemptRecord{
+		g.report = report
+		g.targetSec = session.PaceSecondsAt(i)
+		g.record = &progress.AttemptRecord{
 			ID:              id,
 			Exercise:        q.Exercise,
 			Seed:            q.Seed,
@@ -411,12 +478,12 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 			// Only a practice-mode exam can have these: it shows check
 			// results, so a pass after a miss is corrected, not first-try.
 			FailedChecks: failedChecks(q.Exercise),
-		}, targetSec)
+		}
 		kind := telemetry.EventExamFail
-		if q.Passed {
+		if g.passed {
 			kind = telemetry.EventExamPass
 		}
-		events = append(events, telemetry.Event{
+		g.event = telemetry.Event{
 			Kind:            kind,
 			Exercise:        q.Exercise,
 			Track:           session.ExamID,
@@ -425,75 +492,183 @@ func stageExamGrades(ctx context.Context, session *internalexam.Session, pf *pro
 			Tags:            entry.Exercise.Spec.Tags,
 			FailedChecks:    report.FailedNames,
 			DurationSeconds: q.ActiveSeconds,
-			TargetSeconds:   targetSec,
-		})
+			TargetSeconds:   g.targetSec,
+		}
+		grades[i] = g
 	}
-	return events, nil
+	return grades, nil
 }
 
+func examAttempts(pf *progress.File, sessionID string) map[string]progress.AttemptRecord {
+	recorded := map[string]progress.AttemptRecord{}
+	for _, rec := range pf.AttemptLog {
+		if rec.ExamSessionID == sessionID {
+			recorded[rec.ID] = rec
+		}
+	}
+	return recorded
+}
+
+// submitActiveExam grades the active exam and records the result. Several
+// gymctl processes share the session and progress files, and grading runs
+// external commands for as long as it takes, so it works in three steps:
+//
+//  1. Claim. Take the session's operation lock, which this process keeps
+//     until it returns and which a second `exam submit`, an `exam abort` or
+//     opening a question would also need, and mark the session as being
+//     submitted. The session stays active, so a strict exam stays locked.
+//  2. Grade. Run every grader with no state file locked: other gymctl
+//     commands keep working, and checks and answers for this exam's
+//     questions are refused with a message that it is being submitted.
+//  3. Commit. Under the session file's lock, re-read the session and confirm
+//     the claim is still this one, then add the attempts to progress in one
+//     locked update of the file as it is now, write the scorecard, and save
+//     the session as submitted.
+//
+// A process killed in step 2 has recorded nothing; its lock dies with it and
+// the next submit starts again. One killed in step 3 after progress was
+// saved leaves the session active: the next submit finds its attempts in
+// progress by their ids and reuses them, so nothing is recorded twice, and
+// the session is never marked submitted before its results are saved.
 func submitActiveExam(ctx context.Context, gymDir string) (*internalexam.Session, string, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	session, err := internalexam.LoadActiveSession(gymDir)
+	active, err := internalexam.LoadActiveSession(gymDir)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("no active exam session")
 	}
-
-	now := nowUTC()
-	session.AccrueCurrentTime(now)
-
 	progressPath, err := resolveProgressFile()
 	if err != nil {
 		return nil, "", "", err
 	}
-	pf, err := progress.Load(progressPath)
+
+	endOperation, err := internalexam.BeginOperation(ctx, gymDir, active.ID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer endOperation()
+
+	now := nowUTC()
+	claim := internalexam.SubmitClaim{
+		Token:     fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
+		PID:       os.Getpid(),
+		StartedAt: now.Format(time.RFC3339),
+	}
+	session, err := internalexam.UpdateSession(gymDir, active.ID, func(s *internalexam.Session) error {
+		if s.Status != internalexam.StatusActive {
+			return errExamEnded(s)
+		}
+		s.AccrueCurrentTime(now)
+		s.Submitting = &claim
+		return nil
+	})
+	if err != nil {
+		return nil, "", "", err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		// Nothing was recorded: leave the exam as it was, ready for a retry.
+		_, _ = internalexam.UpdateSession(gymDir, session.ID, func(s *internalexam.Session) error {
+			if s.Submitting == nil || s.Submitting.Token != claim.Token {
+				return fmt.Errorf("claim is not ours")
+			}
+			s.Submitting = nil
+			return nil
+		})
+	}()
+
+	snapshot, err := progress.Load(progressPath)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("load exam progress: %w", err)
 	}
-	events, err := stageExamGrades(ctx, session, pf, now)
+	grades, err := gradeExamQuestions(ctx, session, examAttempts(snapshot, session.ID), now)
 	if err != nil {
 		return nil, "", "", err
 	}
-	passedQuestions := 0
-	for _, q := range session.Questions {
-		if q.Passed {
-			passedQuestions++
-		}
-	}
-
-	pct := 0
-	if len(session.Questions) > 0 {
-		pct = (passedQuestions * 100) / len(session.Questions)
-	}
-	session.TotalScorePercent = pct
-	session.Passed = pct >= session.PassingScorePercent
-	session.Status = internalexam.StatusSubmitted
-	session.SubmittedAt = now.Format(time.RFC3339)
-
 	if err := ctx.Err(); err != nil {
 		return nil, "", "", err
 	}
-	scorecard := session.RenderScorecard()
-	reportPath := filepath.Join(internalexam.SessionDir(gymDir, session.ID), internalexam.ScorecardFilename)
-	if err := os.WriteFile(reportPath, []byte(scorecard), 0o644); err != nil {
-		return nil, "", "", fmt.Errorf("write scorecard: %w", err)
-	}
-	if err := progress.Save(progressPath, pf); err != nil {
-		return nil, "", "", fmt.Errorf("save exam progress: %w", err)
-	}
-	for _, event := range events {
-		recordTelemetryEvent(event)
-	}
-	if err := internalexam.SaveSession(gymDir, session); err != nil {
+
+	var scorecard, reportPath string
+	var events []telemetry.Event
+	session, err = internalexam.UpdateSession(gymDir, session.ID, func(s *internalexam.Session) error {
+		// The session may have changed while the graders ran: flags, the
+		// clock. Results go onto it as it is now, and only if it is still
+		// the exam this process claimed.
+		if s.Status != internalexam.StatusActive {
+			return errExamEnded(s)
+		}
+		if s.Submitting == nil || s.Submitting.Token != claim.Token {
+			return fmt.Errorf("exam session %s was changed by another gymctl process while it was being graded; nothing was recorded. Run `gymctl exam submit` again", s.ID)
+		}
+		if len(s.Questions) != len(grades) {
+			return fmt.Errorf("exam session %s has %d questions but %d were graded; nothing was recorded", s.ID, len(s.Questions), len(grades))
+		}
+		if err := progress.Update(progressPath, func(pf *progress.File) error {
+			recorded := examAttempts(pf, s.ID)
+			for i, g := range grades {
+				q := &s.Questions[i]
+				q.Passed, q.ChecksPassed, q.ChecksTotal = g.passed, g.checksPassed, g.checksTotal
+				if g.record == nil {
+					continue
+				}
+				if rec, ok := recorded[g.record.ID]; ok {
+					// Saved by an earlier submission since the snapshot.
+					q.Passed, q.ChecksPassed, q.ChecksTotal = rec.Passed, rec.ChecksPassed, rec.ChecksTotal
+					continue
+				}
+				recordGrade(pf, g.report, *g.record, g.targetSec)
+				events = append(events, g.event)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("save exam progress: %w", err)
+		}
+		examSubmitProgressSaved()
+		for _, event := range events {
+			recordTelemetryEvent(event)
+		}
+
+		passedQuestions := 0
+		for _, q := range s.Questions {
+			if q.Passed {
+				passedQuestions++
+			}
+		}
+		pct := 0
+		if len(s.Questions) > 0 {
+			pct = (passedQuestions * 100) / len(s.Questions)
+		}
+		s.TotalScorePercent = pct
+		s.Passed = pct >= s.PassingScorePercent
+		s.Status = internalexam.StatusSubmitted
+		s.SubmittedAt = now.Format(time.RFC3339)
+		s.Submitting = nil
+
+		scorecard = s.RenderScorecard()
+		reportPath = filepath.Join(internalexam.SessionDir(gymDir, s.ID), internalexam.ScorecardFilename)
+		if err := statefile.WriteAtomic(reportPath, []byte(scorecard), 0o644); err != nil {
+			return fmt.Errorf("write scorecard: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, "", "", err
 	}
+	committed = true
 	if err := internalexam.ClearActiveSession(gymDir); err != nil {
 		return nil, "", "", err
 	}
-
 	return session, scorecard, reportPath, nil
 }
+
+// examSubmitProgressSaved is a test seam: the moment in a commit after
+// progress is saved and before the session is.
+var examSubmitProgressSaved = func() {}
 
 func newExamAbortCmd() *cobra.Command {
 	return &cobra.Command{
@@ -505,12 +680,27 @@ func newExamAbortCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			session, err := internalexam.LoadActiveSession(gymDir)
+			active, err := internalexam.LoadActiveSession(gymDir)
 			if err != nil {
 				return fmt.Errorf("no active exam session")
 			}
-			session.Status = internalexam.StatusAborted
-			_ = internalexam.SaveSession(gymDir, session)
+			// Not while it is being submitted: the results are on their way
+			// into progress.
+			endOperation, err := internalexam.BeginOperation(cmd.Context(), gymDir, active.ID)
+			if err != nil {
+				return err
+			}
+			defer endOperation()
+			session, err := internalexam.UpdateSession(gymDir, active.ID, func(s *internalexam.Session) error {
+				if s.Status != internalexam.StatusActive {
+					return errExamEnded(s)
+				}
+				s.Status = internalexam.StatusAborted
+				return nil
+			})
+			if err != nil {
+				return err
+			}
 			if err := internalexam.ClearActiveSession(gymDir); err != nil {
 				return err
 			}
@@ -547,10 +737,29 @@ func activateExamQuestion(ctx context.Context, gymDir string, session *internale
 	if idx < 0 || idx >= len(session.Questions) {
 		return scenario.CatalogEntry{}, "", fmt.Errorf("question index %d out of range", idx)
 	}
+	// One process at a time opens a question, and none while the exam is
+	// being submitted: a first visit sets the old workspace aside and
+	// generates a new one, which must not happen twice or under a grader.
+	endOperation, err := internalexam.BeginOperation(ctx, gymDir, session.ID)
+	if err != nil {
+		return scenario.CatalogEntry{}, "", err
+	}
+	defer endOperation()
+	fresh, err := internalexam.LoadSession(gymDir, session.ID)
+	if err != nil {
+		return scenario.CatalogEntry{}, "", fmt.Errorf("load exam session: %w", err)
+	}
+	if fresh.Status != internalexam.StatusActive {
+		return scenario.CatalogEntry{}, "", errExamEnded(fresh)
+	}
+	if idx >= len(fresh.Questions) {
+		return scenario.CatalogEntry{}, "", fmt.Errorf("question index %d out of range", idx)
+	}
+	// The caller's copy may be older than what another process saved.
+	*session = *fresh
 	now := nowUTC()
-	session.AccrueCurrentTime(now)
-	session.CurrentIndex = idx
 	q := &session.Questions[idx]
+	firstVisit := !q.Visited
 
 	entries, err := loadCatalogEntries()
 	if err != nil {
@@ -593,10 +802,24 @@ func activateExamQuestion(ctx context.Context, gymDir string, session *internale
 		_ = os.MkdirAll(workDir, 0o755)
 	}
 
-	q.Visited = true
-	if err := internalexam.SaveSession(gymDir, session); err != nil {
+	priorWork := q.PriorWork
+	saved, err := internalexam.UpdateSession(gymDir, session.ID, func(s *internalexam.Session) error {
+		if s.Status != internalexam.StatusActive {
+			return errExamEnded(s)
+		}
+		s.AccrueCurrentTime(now)
+		s.CurrentIndex = idx
+		s.Questions[idx].Visited = true
+		if firstVisit {
+			s.Questions[idx].PriorWork = priorWork
+		}
+		return nil
+	})
+	if err != nil {
 		return scenario.CatalogEntry{}, "", err
 	}
+	*session = *saved
+	q = &session.Questions[idx]
 	if err := writeCurrentExercise(q.Exercise); err != nil {
 		return scenario.CatalogEntry{}, "", err
 	}

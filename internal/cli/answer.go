@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,6 +70,7 @@ func newAnswerCmd() *cobra.Command {
 			fields := exercise.Spec.Answers.Fields
 			format := exercise.Spec.Answers.Format
 			existing := readAnswerValues(ansPath, format)
+			before := maps.Clone(existing)
 			out := cmd.OutOrStdout()
 			var invalid, cleared []string
 
@@ -157,7 +159,7 @@ func newAnswerCmd() *cobra.Command {
 				}
 			}
 
-			if err := writeAnswerValues(ansPath, format, fields, existing); err != nil {
+			if err := saveAnswerChanges(exercise.Metadata.Name, workDir, ansPath, format, fields, answerChanges(before, existing)); err != nil {
 				return err
 			}
 			fmt.Fprintln(out)
@@ -212,24 +214,4 @@ func readExistingKV(path string) map[string]string {
 		}
 	}
 	return out
-}
-
-func writeKVAnswers(path string, fields []scenario.AnswerField, values map[string]string) error {
-	var b strings.Builder
-	written := map[string]bool{}
-	for _, f := range fields {
-		if f.Type == "file_sha256" {
-			continue
-		}
-		if val, ok := values[f.Key]; ok && val != "" {
-			fmt.Fprintf(&b, "%s=%s\n", f.Key, val)
-			written[f.Key] = true
-		}
-	}
-	for k, v := range values {
-		if !written[k] && v != "" {
-			fmt.Fprintf(&b, "%s=%s\n", k, v)
-		}
-	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

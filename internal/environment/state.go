@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"sigs.k8s.io/yaml"
+
+	"gymctl/internal/statefile"
 )
 
 type ExerciseState struct {
@@ -64,7 +66,7 @@ func SaveExerciseState(state *ExerciseState) error {
 		return fmt.Errorf("create state directory: %w", err)
 	}
 
-	if err := os.WriteFile(statePath, data, 0o644); err != nil {
+	if err := statefile.WriteAtomic(statePath, data, 0o644); err != nil {
 		return fmt.Errorf("write exercise state: %w", err)
 	}
 

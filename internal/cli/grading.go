@@ -17,6 +17,7 @@ import (
 	"gymctl/internal/progress"
 	"gymctl/internal/questions"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 	"gymctl/internal/telemetry"
 )
 
@@ -134,10 +135,14 @@ func noteFailedCheck(exerciseName string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// A check from the shell and one from the cockpit or the tutor can fail
+	// at the same moment; both must count.
+	unlock, err := statefile.Lock(path)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strconv.Itoa(failedChecks(exerciseName)+1)+"\n"), 0o600)
+	defer unlock()
+	return statefile.WriteAtomic(path, []byte(strconv.Itoa(failedChecks(exerciseName)+1)+"\n"), 0o600)
 }
 
 // clearFailedChecks starts the count again for a new attempt.
@@ -225,6 +230,9 @@ func finishCheck(ex *scenario.Exercise, r checks.Report, elapsedSec int64, sessi
 		return checkCompletion{}, err
 	}
 	if inExam {
+		if err := examSubmissionGuard(ex.Metadata.Name); err != nil {
+			return checkCompletion{}, err
+		}
 		// A practice-mode exam shows check results before submission. A miss
 		// is remembered so the submitted pass counts as corrected, not as a
 		// first try. (A strict exam never gets this far: it shows no results.)
