@@ -1,6 +1,8 @@
 package exam
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +11,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"gymctl/internal/statefile"
 )
 
 const (
@@ -46,6 +50,19 @@ type Session struct {
 	Questions         []QuestionState `yaml:"questions" json:"questions"`
 	TotalScorePercent int             `yaml:"totalScorePercent,omitempty" json:"totalScorePercent,omitempty"`
 	Passed            bool            `yaml:"passed,omitempty" json:"passed,omitempty"`
+	// Submitting is set while one process grades the session for submission.
+	// The session stays active, so a strict exam stays locked, until the
+	// results are committed.
+	Submitting *SubmitClaim `yaml:"submitting,omitempty" json:"submitting,omitempty"`
+}
+
+// SubmitClaim names the process that is submitting a session. It is written
+// by the holder of the session's operation lock; a claim whose process has
+// died is recognised by that lock being free, and is replaced.
+type SubmitClaim struct {
+	Token     string `yaml:"token" json:"token"`
+	PID       int    `yaml:"pid" json:"pid"`
+	StartedAt string `yaml:"startedAt" json:"startedAt"`
 }
 
 // QuestionState tracks one question slot inside an exam Session.
@@ -79,11 +96,38 @@ func SessionPath(gymDir, sessionID string) string {
 	return filepath.Join(SessionDir(gymDir, sessionID), SessionFilename)
 }
 
+// SaveSession writes a whole session. The CLI, the cockpit and the MCP server
+// each hold their own copy of an exam session, so a save never undoes what
+// ended the exam: a copy that is still active is refused once the session on
+// disk has been submitted or aborted, and it keeps a submission that is in
+// progress on disk. Use UpdateSession to change a session that exists.
 func SaveSession(gymDir string, s *Session) error {
-	dir := SessionDir(gymDir, s.ID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create exam session dir: %w", err)
+	unlock, err := lockSession(gymDir, s.ID)
+	if err != nil {
+		return err
 	}
+	defer unlock()
+	if s.Status == StatusActive {
+		disk, err := LoadSession(gymDir, s.ID)
+		switch {
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return err
+		case err != nil:
+		case disk.Status == StatusSubmitted || disk.Status == StatusAborted:
+			return fmt.Errorf("exam session %s was already %s by another gymctl process; this change was not saved", s.ID, disk.Status)
+		case s.Submitting == nil && disk.Submitting != nil:
+			claim := *disk.Submitting
+			s.Submitting = &claim
+		}
+	}
+	return writeSession(gymDir, s)
+}
+
+func lockSession(gymDir, sessionID string) (func(), error) {
+	return statefile.Lock(SessionPath(gymDir, sessionID))
+}
+
+func writeSession(gymDir string, s *Session) error {
 	if s.Version == 0 {
 		s.Version = 2
 	}
@@ -91,24 +135,114 @@ func SaveSession(gymDir string, s *Session) error {
 	if err != nil {
 		return fmt.Errorf("marshal exam session: %w", err)
 	}
-	path := SessionPath(gymDir, s.ID)
-	tmp, err := os.CreateTemp(dir, ".session-*.yaml")
-	if err != nil {
+	if err := statefile.WriteAtomic(SessionPath(gymDir, s.ID), data, 0o644); err != nil {
 		return fmt.Errorf("write exam session: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // best-effort; gone after a successful rename
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	return nil
+}
+
+// UpdateSession runs one load-modify-save cycle on a session under its lock
+// and returns the session as saved. A fn that returns an error saves nothing.
+func UpdateSession(gymDir, sessionID string, fn func(*Session) error) (*Session, error) {
+	unlock, err := lockSession(gymDir, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
+	defer unlock()
+	s, err := LoadSession(gymDir, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if err := fn(s); err != nil {
+		return nil, err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := writeSession(gymDir, s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// operationPath is the lock of a session's long operations: submission,
+// abort and opening a question. It is separate from the session file's own
+// lock, which is only ever held for one read and write, so a submission that
+// grades for minutes blocks another submission and nothing else.
+func operationPath(gymDir, sessionID string) string {
+	return filepath.Join(SessionDir(gymDir, sessionID), "operation")
+}
+
+// SubmittingError reports that another process is submitting the session.
+type SubmittingError struct {
+	SessionID string
+	Claim     SubmitClaim
+}
+
+func (e *SubmittingError) Error() string {
+	return fmt.Sprintf("exam session %s is being submitted by another gymctl process (pid %d, since %s): wait for it to finish, then run the command again. Nothing was changed",
+		e.SessionID, e.Claim.PID, e.Claim.StartedAt)
+}
+
+// BeginOperation takes the session's operation lock for a submission, an
+// abort or opening a question, and returns the function that ends it. While
+// another process is submitting it fails at once with a SubmittingError;
+// otherwise it waits for a shorter operation as statefile.Lock does.
+//
+// The lock belongs to the process, so one that is killed mid-operation
+// blocks nobody. Whatever submission claim it left in the session is cleared
+// here, by the next process to hold the lock.
+func BeginOperation(ctx context.Context, gymDir, sessionID string) (end func(), err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	path := operationPath(gymDir, sessionID)
+	unlock, ok, err := statefile.TryLock(path)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		if s, err := LoadSession(gymDir, sessionID); err == nil && s.Submitting != nil {
+			return nil, &SubmittingError{SessionID: sessionID, Claim: *s.Submitting}
+		}
+		unlock, err = statefile.LockFile(ctx, path+".lock", "exam session "+sessionID)
+		if err != nil {
+			if s, loadErr := LoadSession(gymDir, sessionID); loadErr == nil && s.Submitting != nil {
+				return nil, &SubmittingError{SessionID: sessionID, Claim: *s.Submitting}
+			}
+			return nil, err
+		}
+	}
+	if s, err := LoadSession(gymDir, sessionID); err == nil && s.Submitting != nil {
+		if _, err := UpdateSession(gymDir, sessionID, func(s *Session) error {
+			s.Submitting = nil
+			return nil
+		}); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
+	return unlock, nil
+}
+
+// SubmissionInProgress returns the claim of a live submission of the
+// session, or nil. A claim left by a process that died does not count.
+func SubmissionInProgress(gymDir string, s *Session) *SubmitClaim {
+	if s == nil || s.Submitting == nil {
+		return nil
+	}
+	unlock, ok, err := statefile.TryLock(operationPath(gymDir, s.ID))
+	if err != nil {
+		return nil
+	}
+	if ok {
+		unlock()
+		return nil
+	}
+	return s.Submitting
+}
+
+// LockActivePointer serialises the commands that start an exam, so two of
+// them cannot both find no active session and each create one.
+func LockActivePointer(gymDir string) (unlock func(), err error) {
+	return statefile.Lock(filepath.Join(gymDir, ActiveExamFilename))
 }
 
 func LoadSession(gymDir, sessionID string) (*Session, error) {
@@ -124,10 +258,7 @@ func LoadSession(gymDir, sessionID string) (*Session, error) {
 }
 
 func SetActiveSession(gymDir, sessionID string) error {
-	if err := os.MkdirAll(gymDir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(gymDir, ActiveExamFilename), []byte(sessionID+"\n"), 0o644)
+	return statefile.WriteAtomic(filepath.Join(gymDir, ActiveExamFilename), []byte(sessionID+"\n"), 0o644)
 }
 
 func ClearActiveSession(gymDir string) error {

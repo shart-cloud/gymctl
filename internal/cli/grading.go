@@ -225,6 +225,9 @@ func finishCheck(ex *scenario.Exercise, r checks.Report, elapsedSec int64, sessi
 		return checkCompletion{}, err
 	}
 	if inExam {
+		if err := examSubmissionGuard(ex.Metadata.Name); err != nil {
+			return checkCompletion{}, err
+		}
 		// A practice-mode exam shows check results before submission. A miss
 		// is remembered so the submitted pass counts as corrected, not as a
 		// first try. (A strict exam never gets this far: it shows no results.)

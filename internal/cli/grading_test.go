@@ -147,8 +147,13 @@ func TestExamChecksAndSubmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			progressFile = originalPath
-			// Reopen the original session to simulate interruption after progress was saved.
+			// Put the active session back to simulate an interruption after
+			// progress was saved and before the session was. (Saving an active
+			// copy over a submitted session is refused, so the file goes first.)
 			for range 2 {
+				if err := os.Remove(internalexam.SessionPath(h.gymDir, s.ID)); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
 				activate()
 				result, _, _, err := submitActiveExam(t.Context(), h.gymDir)
 				if err != nil || result.TotalScorePercent != 50 || result.Passed {
