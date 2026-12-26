@@ -165,6 +165,36 @@
 - Saving the answer form in the cockpit or the coach deck writes only the
   fields edited in the form, onto the answers on disk at that moment.
   Answers saved meanwhile from the shell or by the tutor are kept.
+- `gymctl exam submit` is safe to run while other gymctl processes are
+  working. It claims the session, grades without holding any state file
+  locked, then records the results onto the progress and session files as
+  they are at that moment. A second `exam submit`, an `exam abort`, opening
+  a question, and a check or a saved answer for one of the exam's questions
+  are refused while it runs, with a message naming the submitting process.
+  Two submissions at once used to grade and record the exam twice, and
+  progress saved by another process during grading was lost.
+- A submission that is killed part-way can be run again: nothing is recorded
+  until grading has finished, results already saved to progress are reused
+  instead of recorded twice, and a session is never marked submitted before
+  its results are saved.
+- A copy of an exam session held by the cockpit can no longer bring back an
+  exam that another process submitted or aborted. `exam status`, `exam flag`
+  and question navigation change the session as it is on disk.
+- Every writer of an exercise's answers file (`gymctl answer`, `gymctl
+  grade`, the cockpit and coach-deck forms, `/answers key=value` and
+  `gym_answer_submit`) saves only the fields it changed, under a lock, and
+  replaces the file atomically. Writers at the same moment no longer drop
+  each other's fields and an interrupted save cannot truncate the file. A
+  workspace is not archived for a new attempt or an exam while an answer is
+  being saved.
+- Telemetry events and the failed-check count of an attempt are recorded
+  under a lock, so events from the CLI, the cockpit and the MCP server
+  recorded at the same moment are all kept. The current-exercise pointer,
+  attempt state, environment state and focus manifests are written
+  atomically.
+- A lock that stays held past its timeout names what it guards and its lock
+  file, and says that another gymctl process is using it. A lock file left
+  behind by a killed process does not block the next command.
 - The cockpit's check panel names a reason shared by dependent checks once
   ("blocked by the same problem as ...") and shows an answer whose grader
   could not run as a harness problem, like `gymctl check` does.
