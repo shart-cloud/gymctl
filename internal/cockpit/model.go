@@ -59,22 +59,29 @@ type QuestionPayload struct {
 type Config struct {
 	// Demos lists the worked examples offered for the exercise; nil means the
 	// built-in ones. ResolveDemo turns a skill id into its fixed commands.
-	Demos              []DemoChoice
-	ResolveDemo        func(skill string) (instruction.Demo, error)
-	Teaching           learner.Patterns
-	AutoCoach          bool
-	SelectMove         SelectMove
-	Hooks              *termemu.Hooks
-	Observe            bool
-	ShareObservations  bool
-	Hints              func(string, *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error)
-	Exercise           *scenario.Exercise
-	Context            *mcpserver.ExerciseContext
-	WorkDir            string
-	ExamSession        *internalexam.Session
-	Terminal           termemu.Terminal // nil when built without -tags ghostty
-	InitialKV          map[string]string
-	StrictLocked       bool
+	Demos             []DemoChoice
+	ResolveDemo       func(skill string) (instruction.Demo, error)
+	Teaching          learner.Patterns
+	AutoCoach         bool
+	SelectMove        SelectMove
+	Hooks             *termemu.Hooks
+	Observe           bool
+	ShareObservations bool
+	Hints             func(string, *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error)
+	Exercise          *scenario.Exercise
+	Context           *mcpserver.ExerciseContext
+	WorkDir           string
+	ExamSession       *internalexam.Session
+	Terminal          termemu.Terminal // nil when built without -tags ghostty
+	InitialKV         map[string]string
+	StrictLocked      bool
+	// ExamLock asks whether a strict exam locks a feature right now and
+	// returns its refusal, or nil. feature completes "<feature> locked until
+	// the exam ends", for example "hints are". Nil means StrictLocked decides.
+	ExamLock func(feature string) error
+	// RecordDemo counts a worked example the learner opened as assistance
+	// and returns what it marked: open repetitions and the exercise.
+	RecordDemo         func(skill string) ([]string, error)
 	TargetSeconds      int64 // Per-question pace target (e.g. 576s = 9m36s for 25Q/240m GX-IA)
 	SaveAnswers        func(values map[string]string) error
 	LoadAnswers        func() map[string]string // re-reads the answer file; optional
@@ -148,6 +155,8 @@ type Model struct {
 	checkScroll  int
 	checkRunning bool
 	checkErr     error
+	// checkLocked is the exam's refusal to check this exercise.
+	checkLocked string
 
 	// Coach pane state
 	coachTier    int
@@ -155,6 +164,10 @@ type Model struct {
 	coachHistory []string
 	coachRunning bool
 	coachUI      coachui.Model
+	// coachLocked is the exam's refusal to coach, shown in place of the chat.
+	coachLocked string
+	// demoAssist says how the open worked example was counted.
+	demoAssist string
 
 	// Embedded VT feedback state (driven by libghostty-vt effect callbacks and
 	// by cockpit-initiated checks). Drives terminal-pane flashes and toasts.
@@ -169,6 +182,8 @@ type Model struct {
 	examSwitching  bool
 	examSubmitting bool
 	examScorecard  string
+	// scorecardLines caches the rendered scorecard for each panel width.
+	scorecardLines map[int][]string
 }
 
 func NewModel(cfg Config) Model {
@@ -214,7 +229,9 @@ func (m *Model) loadExerciseState(ex *scenario.Exercise, exCtx *mcpserver.Exerci
 	m.checkDebrief = ""
 	m.checkScroll = 0
 	m.checkErr = nil
+	m.checkLocked = ""
 	m.checkRunning = false
+	m.coachLocked = ""
 	m.coachTier = tier
 	m.coachInput = ""
 	m.coachHistory = nil
@@ -253,6 +270,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.observation.add(m.currentQuestionElapsedSec(), "hint unlocked")
 			}
 			m.hints.snapshot, m.hints.err, m.hints.loading = msg.snapshot, msg.err, false
+			if lock := lockedMessage(msg.err); lock != "" {
+				m.hints.locked, m.hints.err = lock, nil
+			}
 			m.hints.scroll, m.hints.lines = 0, make(map[int][]string)
 		}
 		return m, nil
@@ -365,14 +385,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case checkResultMsg:
 		var auto tea.Cmd
 		m.checkRunning = false
-		m.checkErr = msg.err
+		m.checkErr, m.checkLocked = msg.err, ""
 		m.checkDebrief = msg.debrief
 		m.checkScroll = 0
+		if lock := lockedMessage(msg.err); lock != "" {
+			// The exam refuses to check this exercise. That is not an error.
+			m.checkErr, m.checkLocked, m.checkSummary = nil, lock, nil
+			m.statusNotice = "Checking this exercise is locked until the exam ends"
+			return m, nil
+		}
+		if msg.err != nil {
+			m.statusNotice = "The check could not run · see the Checks tab"
+		}
+		if msg.summary != nil && msg.summary.GradedAtExamSubmit {
+			// A strict exam saves the work and shows no verdict of any kind.
+			m.checkSummary = msg.summary
+			m.statusNotice = "Saved · graded when the exam is submitted"
+			return m, nil
+		}
 		if msg.summary != nil {
 			// A grader that could not run says nothing about the learner:
-			// it is neither a setback to coach on nor a failed check.
+			// it is neither a setback to coach on nor a failed check. Nor is
+			// a check that found none of the learner's work yet.
 			harness := onlyUngraded(msg.summary)
-			if msg.err == nil && !harness {
+			if msg.err == nil && !harness && !msg.summary.NothingToGrade {
 				auto = m.coachCheck(msg.summary.PassedCount, msg.summary.TotalCount, msg.summary.AllPassed)
 			}
 			m.checkSummary = msg.summary
@@ -386,6 +422,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.triggerVTDrama("pass", fmt.Sprintf("✓ %d/%d checks passed", msg.summary.PassedCount, msg.summary.TotalCount))
 			} else if harness {
 				m.statusNotice = "Could not grade: a grader failed to run · not counted as a failed attempt"
+			} else if msg.summary.NothingToGrade {
+				m.statusNotice = "Nothing to grade yet · not counted as a failed attempt"
 			} else {
 				m.statusNotice = fmt.Sprintf("Checks: %d/%d passing", msg.summary.PassedCount, msg.summary.TotalCount)
 				m.triggerVTDrama("fail", fmt.Sprintf("✗ %d/%d checks passing", msg.summary.PassedCount, msg.summary.TotalCount))
@@ -395,6 +433,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case coachReplyMsg:
 		m.coachRunning = false
+		if lock := lockedMessage(msg.err); lock != "" {
+			// The exam began while the question was on its way.
+			m.coachLocked = lock
+			m.statusNotice = "Coaching is locked until the exam ends"
+			m.coachUI.FinishTurn("", msg.tier, nil)
+			return m, nil
+		}
 		m.coachUI.FinishTurn(msg.reply, msg.tier, msg.err)
 		if msg.err != nil {
 			m.coachHistory = append(m.coachHistory, "error: "+msg.err.Error())
@@ -446,7 +491,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cfg.ExamSession = msg.session
 		}
 		m.cfg.StrictLocked = false
+		m.coachLocked, m.hints.locked, m.checkLocked = "", "", ""
+		if m.checkSummary != nil && m.checkSummary.GradedAtExamSubmit {
+			m.checkSummary = nil
+		}
 		m.examScorecard = msg.scorecard
+		m.scorecardLines = make(map[int][]string)
 		m.examScroll = 0
 		m.drawerOpen = true
 		m.activeTab = TabExam
@@ -526,7 +576,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.statusNotice = "Suggestion dismissed"
 		return m, nil
 	}
-	if key == "f8" && m.canDemo() && !m.modalHelp && m.mode != ModeCommand {
+	if key == "f8" && !m.modalHelp && m.mode != ModeCommand {
 		if m.activeTab == TabDemo && m.mode == ModePanel && m.demo != nil {
 			return m.demoKey(msg)
 		}
@@ -574,7 +624,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.activeTab = TabBrief
 			return m, nil
 		}
-		return m.openTab(TabCoach, ModePanel)
+		return m.openCoach()
 	}
 
 	switch m.mode {
@@ -607,6 +657,13 @@ func (m Model) openTab(tab Tab, targetMode InputMode) (tea.Model, tea.Cmd) {
 	m.mode = targetMode
 	m.syncTermSize()
 	return m, nil
+}
+
+// openCoach opens the coach tab. During a strict exam it shows the exam's
+// refusal there instead of a chat that cannot answer.
+func (m Model) openCoach() (tea.Model, tea.Cmd) {
+	m.coachLocked = m.examLock("coaching is")
+	return m.openTab(TabCoach, ModePanel)
 }
 
 func (m Model) toggleBriefView() (tea.Model, tea.Cmd) {
@@ -737,7 +794,7 @@ func (m Model) handleNormalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "A":
 		return m.openTab(TabAnswers, ModePanel)
 	case "c":
-		return m.openTab(TabCoach, ModePanel)
+		return m.openCoach()
 	case "K", "r":
 		if !m.drawerOpen {
 			m.modalOpen = true
@@ -971,6 +1028,8 @@ func (m Model) executeCommand(raw string) (tea.Model, tea.Cmd) {
 		m.activeTab = TabCoach
 		m.mode = ModePanel
 		m.syncTermSize()
+		m.statusNotice = ""
+		m.coachLocked = m.examLock("coaching is")
 		if rest != "" {
 			return m.submitCoachQuestion(rest)
 		}
@@ -1127,7 +1186,7 @@ func (m Model) yankContext() (tea.Model, tea.Cmd) {
 			text = m.coachHistory[len(m.coachHistory)-1]
 		}
 		label = "latest coach message"
-	case m.activeTab == TabChecks && m.checkSummary != nil:
+	case m.activeTab == TabChecks && m.checkSummary != nil && !m.checkSummary.GradedAtExamSubmit:
 		var lines []string
 		for _, c := range m.checkSummary.Checks {
 			kind, reason := describeCheck(c)
@@ -1287,10 +1346,12 @@ func (m Model) submitCoachQuestion(q string) (tea.Model, tea.Cmd) {
 		m.coachInput = ""
 		return m.answerCommand(q)
 	}
-	if m.cfg.StrictLocked {
-		m.statusNotice = "Strict exam active — coach locked until `gymctl exam submit`"
+	if lock := m.examLock("coaching is"); lock != "" {
+		m.coachLocked = lock
+		m.statusNotice = "Coaching is locked until the exam ends"
 		return m, nil
 	}
+	m.coachLocked = ""
 	if q == "" || m.coachRunning || m.cfg.AskCoach == nil {
 		return m, nil
 	}
@@ -1364,7 +1425,7 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case TabAnswers:
-		m.statusNotice = m.answers.Key(msg)
+		m.statusNotice = m.answerNotice(m.answers.Key(msg))
 		return m, nil
 
 	case TabChecks:
@@ -1373,7 +1434,11 @@ func (m Model) handlePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case TabCoach:
-		if m.cfg.StrictLocked {
+		if m.coachLocked != "" {
+			// Nothing can be asked; Enter looks again in case the exam ended.
+			if key == "enter" {
+				m.coachLocked = m.examLock("coaching is")
+			}
 			return m, nil
 		}
 		switch key {
@@ -1833,7 +1898,7 @@ func (m Model) renderHeader(width int) string {
 		)
 	}
 	checkBadge := ""
-	if m.checkSummary != nil {
+	if m.checkSummary != nil && !m.checkSummary.GradedAtExamSubmit {
 		checkBadge = fmt.Sprintf("  |  checks %d/%d", m.checkSummary.PassedCount, m.checkSummary.TotalCount)
 	}
 	scrollBadge := ""
@@ -1902,6 +1967,9 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 			t    Tab
 			name string
 		}{{TabDemo, "Jerry · " + m.demo.Skill}}
+		if m.demoAssist != "" {
+			tabLabels[0].name += " · " + m.demoAssist
+		}
 	}
 	var tabs []string
 	for _, tl := range tabLabels {
@@ -1921,8 +1989,9 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		}
 	case TabExam:
 		var raw string
+		var lines []string
 		if m.examScorecard != "" {
-			raw = m.examScorecard
+			lines = m.scorecard(innerW)
 		} else if m.cfg.ExamSession != nil {
 			var b strings.Builder
 			s := m.cfg.ExamSession
@@ -1964,7 +2033,9 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		} else {
 			raw = "No exam session active."
 		}
-		lines := wrapLines(raw, innerW)
+		if lines == nil {
+			lines = wrapLines(raw, innerW)
+		}
 		start := m.examScroll
 		if start >= len(lines) {
 			start = max(0, len(lines)-1)
@@ -1992,10 +2063,19 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 	case TabChecks:
 		if m.checkRunning {
 			body = "Running checks..."
+		} else if m.checkLocked != "" {
+			body = lockedPanel(m.checkLocked, innerW)
 		} else if m.checkErr != nil {
-			body = "Check error: " + m.checkErr.Error()
+			body = ansi.Wrap("Check error: "+m.checkErr.Error(), innerW, "")
 		} else if m.checkSummary == nil {
 			body = "Run :check (or Ctrl+K) to grade."
+		} else if m.checkSummary.GradedAtExamSubmit {
+			// Neither a pass nor a failure: no mark, no count, no colour of either.
+			note := m.checkSummary.Note
+			if note == "" {
+				note = "Saved; graded when the exam is submitted."
+			}
+			body = neutral.Render("SAVED · NOT GRADED YET") + "\n\n" + ansi.Wrap(note, innerW, "")
 		} else {
 			var b strings.Builder
 			verdict := amber.Render("TRY AGAIN")
@@ -2003,6 +2083,8 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 				verdict = accent.Render("PASSED")
 			} else if onlyUngraded(m.checkSummary) {
 				verdict = amber.Render("COULD NOT GRADE")
+			} else if m.checkSummary.NothingToGrade {
+				verdict = amber.Render("NOTHING TO GRADE YET")
 			}
 			fmt.Fprintf(&b, "%s   %d/%d checks\n%s\n", verdict, m.checkSummary.PassedCount, m.checkSummary.TotalCount, meter(m.checkSummary.PassedCount, m.checkSummary.TotalCount, innerW))
 			if m.checkDebrief != "" {
@@ -2033,14 +2115,28 @@ func (m Model) renderLeftPanel(innerW, innerH int) string {
 		}
 
 	case TabCoach:
-		if m.cfg.StrictLocked {
-			body = "Strict exam mode is active.\nCoaching is locked until `gymctl exam submit`."
+		if m.coachLocked != "" {
+			body = lockedPanel(m.coachLocked, innerW)
 		} else {
 			body = m.coachUI.ViewSize(innerW, max(4, innerH-4)) + "\n" + muted.Render(strings.Repeat("─", innerW)) + "\n" + accent.Render("› ") + tail(m.coachInput+"▏", innerW-2)
 		}
 	}
 
 	return header + body
+}
+
+// scorecard is the submitted exam's report as the panel shows it. The report
+// is Markdown: rendered, its headings and tables read as such instead of as
+// rows of asterisks and pipes.
+func (m Model) scorecard(width int) []string {
+	if lines, ok := m.scorecardLines[width]; ok {
+		return lines
+	}
+	lines := strings.Split(ui.Markdown(m.examScorecard, width), "\n")
+	if m.scorecardLines != nil {
+		m.scorecardLines[width] = lines
+	}
+	return lines
 }
 
 func (m Model) renderFooter(width int) string {
@@ -2078,17 +2174,29 @@ func (m Model) renderFooter(width int) string {
 
 	if m.mode == ModeNormal && m.activeTab == TabChecks {
 		help = "↑↓ Review   r Recheck   i Terminal   Ctrl+B Brief   Ctrl+Q Quit"
+		if m.checkLocked != "" || m.checkSummary != nil && m.checkSummary.GradedAtExamSubmit {
+			help = "i Terminal   Ctrl+A Answers   Ctrl+B Brief   Ctrl+Q Quit"
+		}
 	}
 	if m.mode == ModePanel {
 		switch m.activeTab {
 		case TabAnswers:
 			help = "Tab Next   Enter Save   Ctrl+K Grade   Esc Back"
+			if m.cfg.StrictLocked {
+				help = "Tab Next   Enter Save   Esc Back   ·   graded when the exam is submitted"
+			}
 		case TabHints:
 			help = "↑↓ Read   Esc Back   Ctrl+Q Quit"
+			if m.hints.locked != "" {
+				help = "Esc Back   Ctrl+Q Quit"
+			}
 		case TabCoach:
 			help = "Enter Ask   ↑↓ Scroll   Ctrl+O Details   Esc Normal"
 			if m.cfg.Terminal != nil {
 				help = "Enter Ask   Esc Terminal   ↑↓ Scroll   Ctrl+O Details"
+			}
+			if m.coachLocked != "" {
+				help = "Esc Back   Ctrl+Q Quit"
 			}
 		}
 	}
@@ -2214,9 +2322,92 @@ func EncodeKey(msg tea.KeyPressMsg) []byte {
 		return []byte{0x1a}
 	case "space":
 		return []byte{' '}
+	case "shift+tab":
+		return []byte("\x1b[Z")
+	case "insert":
+		return []byte("\x1b[2~")
 	}
 	if msg.Text != "" {
 		return []byte(msg.Text)
 	}
-	return nil
+	return encodeModifiedKey(msg.Key())
+}
+
+// functionKeys are the sequences xterm sends for F1 to F12.
+var functionKeys = map[rune]string{
+	tea.KeyF1: "\x1bOP", tea.KeyF2: "\x1bOQ", tea.KeyF3: "\x1bOR", tea.KeyF4: "\x1bOS",
+	tea.KeyF5: "\x1b[15~", tea.KeyF6: "\x1b[17~", tea.KeyF7: "\x1b[18~", tea.KeyF8: "\x1b[19~",
+	tea.KeyF9: "\x1b[20~", tea.KeyF10: "\x1b[21~", tea.KeyF11: "\x1b[23~", tea.KeyF12: "\x1b[24~",
+}
+
+// cursorKeys are the final bytes of the arrow, Home and End sequences.
+var cursorKeys = map[rune]byte{
+	tea.KeyUp: 'A', tea.KeyDown: 'B', tea.KeyRight: 'C', tea.KeyLeft: 'D', tea.KeyHome: 'H', tea.KeyEnd: 'F',
+}
+
+// encodeModifiedKey covers the keys a shell and its editors rely on that
+// carry no text: Ctrl with a letter (Ctrl+E, Ctrl+X, Ctrl+O), Alt with a
+// character (Alt+B, Alt+.), function keys and arrows held with a modifier.
+// The cockpit takes its own shortcuts before a key reaches here.
+func encodeModifiedKey(key tea.Key) []byte {
+	ctrl, alt, shift := key.Mod&tea.ModCtrl != 0, key.Mod&tea.ModAlt != 0, key.Mod&tea.ModShift != 0
+	if key.Mod&^(tea.ModCtrl|tea.ModAlt|tea.ModShift) != 0 {
+		return nil
+	}
+	if seq, ok := functionKeys[key.Code]; ok && key.Mod == 0 {
+		return []byte(seq)
+	}
+	if final, ok := cursorKeys[key.Code]; ok && key.Mod != 0 {
+		// xterm: 1 + shift(1) + alt(2) + ctrl(4).
+		mod := 1
+		if shift {
+			mod++
+		}
+		if alt {
+			mod += 2
+		}
+		if ctrl {
+			mod += 4
+		}
+		return fmt.Appendf(nil, "\x1b[1;%d%c", mod, final)
+	}
+	var raw []byte
+	switch {
+	case alt && !ctrl && key.Code == tea.KeyBackspace:
+		raw = []byte{0x7f}
+	case ctrl && !shift:
+		b, ok := controlByte(key.Code)
+		if !ok {
+			return nil
+		}
+		raw = []byte{b}
+	case alt && !ctrl && key.Code >= ' ' && key.Code < utf8.RuneSelf:
+		c := key.Code
+		if key.ShiftedCode != 0 && shift {
+			c = key.ShiftedCode
+		}
+		raw = []byte(string(c))
+	default:
+		return nil
+	}
+	if alt {
+		raw = append([]byte{0x1b}, raw...)
+	}
+	return raw
+}
+
+// controlByte is the C0 control character a terminal sends for Ctrl held
+// with the key.
+func controlByte(code rune) (byte, bool) {
+	switch {
+	case code >= 'a' && code <= 'z':
+		return byte(code-'a') + 1, true
+	case code >= '[' && code <= '_':
+		return byte(code-'[') + 0x1b, true
+	case code == '@' || code == ' ':
+		return 0, true
+	case code == '?':
+		return 0x7f, true
+	}
+	return 0, false
 }

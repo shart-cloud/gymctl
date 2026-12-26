@@ -122,7 +122,7 @@ func (m Model) terminalText(raw []byte) (tea.Model, tea.Cmd) {
 		raw, command = m.shellShortcut.Input(raw)
 	}
 	if command == "/tutor" {
-		return m.openTab(TabCoach, ModePanel)
+		return m.openCoach()
 	}
 	if IsAnswersCommand(command) {
 		return m.answerCommand(command)
@@ -144,9 +144,18 @@ func (m Model) answerCommand(line string) (tea.Model, tea.Cmd) {
 		return m.executeCommand("check")
 	default:
 		m.reloadAnswers()
-		m.statusNotice = m.answers.Set(strings.TrimPrefix(line, "/answers "))
+		m.statusNotice = m.answerNotice(m.answers.Set(strings.TrimPrefix(line, "/answers ")))
 		return m, nil
 	}
+}
+
+// answerNotice words a save for the exam in progress: a strict exam grades
+// nothing until it is submitted, so the notice does not offer a check.
+func (m *Model) answerNotice(notice string) string {
+	if strings.HasPrefix(notice, "Saved") && m.examLock("checks are") != "" {
+		return "Saved · graded when the exam is submitted"
+	}
+	return notice
 }
 
 // reloadAnswers picks up answers the learner wrote from the shell.

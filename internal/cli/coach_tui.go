@@ -282,6 +282,13 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case coachTUIReplyMsg:
 		m.running = false
+		if refusal, ok := examRefusal(msg.err); ok {
+			// The exam's rule, said plainly: not a failed turn.
+			m.deck.FinishTurn("", msg.tier, nil)
+			m.deck.PushNotice(refusal)
+			m.status = refusal
+			return m, nil
+		}
 		m.deck.FinishTurn(msg.reply, msg.tier, msg.err)
 		if msg.tier > 0 {
 			m.tier = msg.tier
@@ -294,7 +301,12 @@ func (m coachTUIModel) updateModel(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case coachTUICheckMsg:
 		m.checking = false
-		if msg.err != nil {
+		if refusal, ok := examRefusal(msg.err); ok {
+			// A strict exam saves the work or locks the check. Neither is
+			// an error, and neither is a result.
+			m.status = refusal
+			m.deck.PushNotice(refusal)
+		} else if msg.err != nil {
 			m.status = "check error: " + msg.err.Error()
 		} else {
 			m.status = fmt.Sprintf("Checks: %d/%d passing", msg.passed, msg.total)

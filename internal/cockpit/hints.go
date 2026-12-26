@@ -17,9 +17,11 @@ type hintPanel struct {
 	previousModal       bool
 	snapshot            *mcpserver.HintSnapshot
 	loading, confirming bool
-	err                 error
-	scroll              int
-	lines               map[int][]string
+	// locked is the exam's refusal to show hints.
+	locked string
+	err    error
+	scroll int
+	lines  map[int][]string
 }
 
 type hintResult struct {
@@ -42,7 +44,16 @@ func (m Model) openHints() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) fetchHints(preview *mcpserver.HintSnapshot) (tea.Model, tea.Cmd) {
-	if m.hints.loading || m.cfg.StrictLocked || m.cfg.Hints == nil || m.cfg.Context == nil {
+	if m.hints.loading {
+		return m, nil
+	}
+	// Asked on every look and every unlock: the exam may have started or
+	// ended since the drawer was last open.
+	if m.hints.locked = m.examLock("hints are"); m.hints.locked != "" {
+		m.hints.snapshot, m.hints.err = nil, nil
+		return m, nil
+	}
+	if m.cfg.Hints == nil || m.cfg.Context == nil {
 		return m, nil
 	}
 	m.hints.loading, m.hints.err, m.hints.snapshot = true, nil, nil
@@ -84,8 +95,8 @@ func (m Model) hintKey(key string) (tea.Model, tea.Cmd) {
 func (m Model) renderHints(width, height int) string {
 	h := m.hints
 	switch {
-	case m.cfg.StrictLocked:
-		return "Hints locked during this exam."
+	case h.locked != "":
+		return lockedPanel(h.locked, width)
 	case h.loading:
 		return "Reading hints…"
 	case h.err != nil:
