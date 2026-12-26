@@ -15,6 +15,8 @@ var (
 	amber    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("222"))
 	muted    = lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
 	selected = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("17")).Background(lipgloss.Color("86"))
+	// neutral marks a state that is neither a pass nor a failure.
+	neutral = lipgloss.NewStyle().Bold(true)
 )
 
 func meter(value, total, width int) string {

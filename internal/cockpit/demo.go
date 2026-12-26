@@ -3,6 +3,7 @@ package cockpit
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -90,9 +91,22 @@ func (m *Model) startDemo(skill string) error {
 	return nil
 }
 
+// demoUnavailable says why no worked example can open, or "".
+func (m *Model) demoUnavailable() string {
+	switch {
+	case m.examLock("worked examples are") != "":
+		return "Worked examples are locked until the exam ends"
+	case m.cfg.ExamSession != nil:
+		return "Worked examples are unavailable during an exam"
+	case !m.canDemo():
+		return "Worked examples need the embedded terminal (make build-ghostty)"
+	}
+	return ""
+}
+
 func (m Model) openDemo(skill string) (tea.Model, tea.Cmd) {
-	if !m.canDemo() {
-		m.statusNotice = "Demos need an embedded terminal outside exams"
+	if why := m.demoUnavailable(); why != "" {
+		m.statusNotice = why
 		return m, nil
 	}
 	if skill == "" {
@@ -112,8 +126,12 @@ func (m Model) openDemo(skill string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	// The learner opens it now. A demo that is already open, or one an agent
+	// queued through gym_demo_run, was counted when it was started.
+	opened := m.demo == nil
 	if h := m.cfg.Hooks; h != nil && m.demo == nil {
 		state := h.State()
+		opened = state.Demo == ""
 		if state.Demo == "" {
 			if err := h.ReserveDemo(state.Session, skill); err != nil {
 				m.statusNotice = err.Error()
@@ -128,8 +146,41 @@ func (m Model) openDemo(skill string) (tea.Model, tea.Cmd) {
 		m.statusNotice = err.Error()
 		return m, nil
 	}
+	notice := ""
+	if opened {
+		notice = m.recordDemo(skill)
+	}
 	m.drawerOpen = true
-	return m.openTab(TabDemo, ModePanel)
+	next, cmd := m.openTab(TabDemo, ModePanel)
+	if model, ok := next.(Model); ok && notice != "" {
+		model.statusNotice = notice
+		next = model
+	}
+	return next, cmd
+}
+
+// recordDemo counts a worked example the learner has just opened as
+// assistance, the way `gymctl learn --demo` and gym_demo_run do: the open
+// repetition on the skill and the current exercise are no longer unassisted.
+// It returns the notice to show.
+func (m *Model) recordDemo(skill string) string {
+	m.demoAssist = ""
+	if m.cfg.RecordDemo == nil {
+		return ""
+	}
+	marked, err := m.cfg.RecordDemo(skill)
+	notice := ""
+	if len(marked) > 0 {
+		m.demoAssist = "counts as assistance"
+		notice = "Worked example counts as assistance: " + strings.Join(marked, ", ")
+	}
+	if err != nil {
+		if m.demoAssist == "" {
+			m.demoAssist = "assistance not recorded"
+		}
+		notice = strings.TrimPrefix(notice+" · could not record the worked example: "+err.Error(), " · ")
+	}
+	return notice
 }
 
 func (m Model) demoKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -137,6 +188,7 @@ func (m Model) demoKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "f9":
 		m.CloseDemo()
 		m.demo = nil
+		m.demoAssist = ""
 		return m.openTab(TabBrief, ModeTerminal)
 	case "f8", "esc":
 		m.mode = ModeTerminal

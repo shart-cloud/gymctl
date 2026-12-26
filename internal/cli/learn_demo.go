@@ -121,9 +121,10 @@ func cockpitDemos(ex *scenario.Exercise) []cockpit.DemoChoice {
 	return append(choices, cockpit.BuiltinDemoChoices()...)
 }
 
-// recordDemonstration counts a worked example an agent started with
-// gym_demo_run as assistance, as `gymctl learn --demo` does for one the
-// learner asked for. It marks every open focused repetition on the skill as
+// recordDemonstration counts a worked example as assistance when an agent
+// starts it with gym_demo_run or the learner opens it in the cockpit (F8 or
+// the palette), as `gymctl learn --demo` does for one the learner asked for.
+// It marks every open focused repetition on the skill as
 // demonstrated, so its pass is graded "assisted" and not a first try, and
 // when the current exercise practises the skill it records coach help on
 // that attempt, so its pass is not a cold solve. It returns what it marked.

@@ -188,6 +188,12 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 				return fmt.Errorf("exercise not found: %s", name)
 			}
 			ex := entry.Exercise
+			// An exercise named during an exam is opened as that exam's
+			// question, or refused when a strict exam does not contain it.
+			examQuestion, err := cockpitExamQuestion(gymDir, activeExam, ex.Metadata.Name)
+			if err != nil {
+				return err
+			}
 
 			// Validate explicit selections before preparing a workspace or starting
 			// a terminal. A practice session pins its profile for its current item.
@@ -219,25 +225,9 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 				ColorWarning.Fprintf(cmd.ErrOrStderr(), "⚠ coach: %v\n", err)
 			}
 
-			workDir, err := resolveWorkDir(ex.Metadata.Name)
+			workDir, err := prepareCockpitWorkspace(ctx, gymDir, entry, entries, activeExam, examQuestion, freshAttempt, seed)
 			if err != nil {
 				return err
-			}
-			if ex.Spec.Environment.Type == "local" {
-				fresh := freshAttempt || seed > 0 || !hasWorkspaceArtifacts(workDir)
-				workDir, err = prepareLocalWorkspaceWithOptions(ctx, ex, entry.Dir, localWorkspaceOptions{
-					Entries: entries,
-					Fresh:   fresh,
-					Exam:    activeExam != nil,
-					Seed:    seed,
-				})
-				if err != nil {
-					return err
-				}
-				_ = writeCurrentExercise(ex.Metadata.Name)
-				_ = rememberCurrentTasksDirs()
-			} else {
-				_ = os.MkdirAll(workDir, 0o755)
 			}
 
 			backend := liveMCPBackend{}
@@ -314,8 +304,16 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 				Terminal:          term,
 				InitialKV:         initialKV,
 				StrictLocked:      strictLocked,
+				// The cockpit asks the same helper as every command, each time
+				// a locked feature is opened: an exam can start or end in the
+				// embedded shell while the cockpit runs.
+				ExamLock: strictExamLock,
+				// A worked example the learner opens is assistance, recorded
+				// exactly as `gymctl learn --demo` and gym_demo_run record it.
+				RecordDemo: func(skill string) ([]string, error) { return recordDemonstration(ctx, skill) },
 				Hints: func(name string, preview *mcpserver.HintSnapshot) (*mcpserver.HintSnapshot, error) {
-					return backend.hintLadder(ctx, name, preview != nil, preview)
+					snapshot, err := backend.hintLadder(ctx, name, preview != nil, preview)
+					return snapshot, cockpitRefusal(err)
 				},
 				TargetSeconds: computeCockpitTargetSec(ex, activeExam),
 				LoadAnswers: func() map[string]string {
@@ -341,9 +339,20 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 					if err != nil {
 						return nil, "", err
 					}
-					// A strict exam shows no verdict before submission.
-					if err := strictExamVerdictGate(curEx.Metadata.Name); err != nil {
-						return nil, "", err
+					// A strict exam shows no verdict before submission: its own
+					// question is saved and graded then, which is a state and not
+					// an error, and any other exercise is refused.
+					note, err := strictExamCheck(curEx.Metadata.Name)
+					if err != nil {
+						return nil, "", cockpitRefusal(err)
+					}
+					if note != "" {
+						return &mcpserver.CheckSummary{
+							Exercise:           curEx.Metadata.Name,
+							Checks:             []mcpserver.SafeCheckOutcome{},
+							GradedAtExamSubmit: true,
+							Note:               note,
+						}, "", nil
 					}
 					report, err := evaluateExercise(runCtx, entry.Exercise, entry.Dir)
 					if err != nil {
@@ -353,14 +362,18 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 					if err != nil {
 						return nil, "", err
 					}
-					return checkSummary(curEx.Metadata.Name, report), completion.debrief.text() + completion.focusNote, nil
+					sum := checkSummary(curEx.Metadata.Name, report)
+					sum.NothingToGrade = completion.nothingToGrade
+					sum.CouldNotGrade = completion.couldNotGrade
+					sum.Recorded = !completion.exam && !completion.nothingToGrade && !completion.couldNotGrade
+					return sum, completion.debrief.text() + completion.focusNote, nil
 				},
 				AskCoach: func(askCtx context.Context, question string, snap *termemu.Snapshot, escalate bool, observations string) (string, int, error) {
 					// Re-resolve per question so profile/agent edits apply live while a
 					// running request keeps the coach it started with.
 					res, err := coaches.ForTurn()
 					if err != nil {
-						return "", 0, err
+						return "", 0, cockpitRefusal(err)
 					}
 					if text, detail, severity := coachResolutionNotice(res); text != "" && program != nil {
 						program.Send(coachui.EventMsg{Event: agent.Event{
@@ -558,6 +571,95 @@ func cockpitCmdForAttempt(freshAttempt bool) *cobra.Command {
 	cmd.Flags().BoolVar(&observe, "observe", false, "Use a clean Bash session and show a local timeline of command groups and outcomes")
 	cmd.Flags().BoolVar(&evidence, "evidence", false, "Share remembered patterns, focus counts and any observed timeline with the coach")
 	return cmd
+}
+
+// cockpitRefusal turns a strict exam's refusal into the cockpit's locked
+// state, which it shows as a plain message and not as an error.
+func cockpitRefusal(err error) error {
+	if message, ok := examRefusal(err); ok {
+		return cockpit.LockedError{Message: message}
+	}
+	return err
+}
+
+// cockpitExamQuestion returns the index of the named exercise among the
+// active exam's questions, or -1 when no exam is active or a practice-mode
+// exam does not contain it. A strict exam refuses any other exercise, as
+// `gymctl start` does.
+func cockpitExamQuestion(gymDir string, session *internalexam.Session, name string) (int, error) {
+	if session == nil {
+		return -1, nil
+	}
+	for i, q := range session.Questions {
+		if q.Exercise == name {
+			return i, nil
+		}
+	}
+	return -1, strictExamLockAt(gymDir, "opening exercises outside the exam is", nowUTC())
+}
+
+// prepareCockpitWorkspace readies the workspace the cockpit opens and returns
+// its directory. examQuestion is the exercise's index in the active exam, or
+// -1.
+func prepareCockpitWorkspace(ctx context.Context, gymDir string, entry *scenario.CatalogEntry, entries []scenario.CatalogEntry, activeExam *internalexam.Session, examQuestion int, freshAttempt bool, seed int64) (string, error) {
+	ex := entry.Exercise
+	if examQuestion >= 0 {
+		// The exam opens its own questions: the first visit starts clean on
+		// the exam's seed and marks the question opened, so it is graded at
+		// submission, and the clock moves to it.
+		_, workDir, err := activateExamQuestion(ctx, gymDir, activeExam, examQuestion)
+		if err != nil {
+			return "", err
+		}
+		_ = rememberCurrentTasksDirs()
+		return workDir, nil
+	}
+	workDir, err := resolveWorkDir(ex.Metadata.Name)
+	if err != nil {
+		return "", err
+	}
+	if ex.Spec.Environment.Type != "local" {
+		_ = os.MkdirAll(workDir, 0o755)
+		return workDir, nil
+	}
+	fresh := freshAttempt || seed > 0 || !cockpitWorkspaceReady(ex, entry.Dir, workDir)
+	if fresh {
+		// A fresh workspace is a new attempt, begun as `gymctl start` begins
+		// one: without it a repeat pass of a completed exercise is not
+		// recorded, and help taken during the attempt has nothing to be
+		// counted against.
+		if _, err := markStarted(ex); err != nil {
+			return "", err
+		}
+	}
+	workDir, err = prepareLocalWorkspaceWithOptions(ctx, ex, entry.Dir, localWorkspaceOptions{
+		Entries: entries,
+		Fresh:   fresh,
+		Exam:    activeExam != nil,
+		Seed:    seed,
+	})
+	if err != nil {
+		return "", err
+	}
+	_ = writeCurrentExercise(ex.Metadata.Name)
+	_ = rememberCurrentTasksDirs()
+	return workDir, nil
+}
+
+// cockpitWorkspaceReady reports whether the exercise's workspace can be
+// resumed as it is. A workspace that lacks the artifacts its exercise stages
+// is prepared afresh. An exercise that stages none is ready once its
+// question file is there: opening the cockpit again must not archive the
+// learner's answers and work files as a previous attempt.
+func cockpitWorkspaceReady(ex *scenario.Exercise, taskDir, workDir string) bool {
+	if hasWorkspaceArtifacts(workDir) {
+		return true
+	}
+	if hasConfiguredGenerator(ex.Spec.Generator) || hasStaticArtifacts(taskDir) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(workDir, workspaceQuestionFile))
+	return err == nil
 }
 
 func coachingSelector(coaches *coachResolver) cockpit.SelectMove {
