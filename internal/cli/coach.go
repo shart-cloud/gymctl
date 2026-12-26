@@ -412,6 +412,11 @@ func runCoach(cmd *cobra.Command, args []string, opts *coachOptions) error {
 			if err != nil {
 				return 0, 0, err
 			}
+			// A strict exam that began after the deck opened shows no
+			// verdict here either.
+			if err := strictExamVerdictGate(ec.Name); err != nil {
+				return 0, 0, err
+			}
 			report, err := evaluateExercise(ctx, entry.Exercise, entry.Dir)
 			if err != nil {
 				return 0, 0, err
