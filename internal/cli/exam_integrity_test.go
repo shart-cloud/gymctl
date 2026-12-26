@@ -261,6 +261,7 @@ func TestStrictExamLocksCLI(t *testing.T) {
 
 	for name, cmd := range map[string]*cobra.Command{
 		"hint": newHintCmd(), "quiz": newQuizCmd(), "watch": newWatchCmd(), "check outside the exam": newCheckCmd(),
+		"focus": newFocusCmd(),
 	} {
 		target := "tutor-frag-001"
 		if name == "check outside the exam" {

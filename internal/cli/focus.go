@@ -149,8 +149,13 @@ func (o *focusOptions) run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// A strict exam refuses in the words every other command uses. Focused
+	// practice also stays closed during a practice-mode exam, as lessons do.
+	if err := strictExamLockAt(dir, "focused practice is", nowUTC()); err != nil {
+		return err
+	}
 	if _, err := exam.LoadActiveSession(dir); err == nil {
-		return fmt.Errorf("finish the active exam before focused practice")
+		return fmt.Errorf("finish the active exam before focused practice: `gymctl exam submit` grades it and `gymctl exam abort` cancels it")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

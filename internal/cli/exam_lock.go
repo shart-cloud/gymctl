@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -28,8 +29,29 @@ func strictExamLockAt(gymDir, feature string, now time.Time) error {
 	if !locked {
 		return nil
 	}
-	return fmt.Errorf("strict exam %s is active (%s remaining) — %s locked until the exam ends: finish it with `gymctl exam submit` or cancel it with `gymctl exam abort`",
-		active.ID, active.Remaining(now), feature)
+	return errStrictExamLocked{fmt.Sprintf("strict exam %s is active (%s remaining) — %s locked until the exam ends: finish it with `gymctl exam submit` or cancel it with `gymctl exam abort`",
+		active.ID, active.Remaining(now), feature)}
+}
+
+// errStrictExamLocked is the refusal of a feature that a strict exam locks.
+// It is a rule, not a failure: an interactive surface shows the message as
+// it is, without an error prefix or error colours.
+type errStrictExamLocked struct{ message string }
+
+func (e errStrictExamLocked) Error() string { return e.message }
+
+// examRefusal returns the message of err when it is a strict exam's refusal
+// or its "graded at submission" note, neither of which is a failure.
+func examRefusal(err error) (string, bool) {
+	var locked errStrictExamLocked
+	if errors.As(err, &locked) {
+		return locked.message, true
+	}
+	var deferred errExamGradedAtSubmit
+	if errors.As(err, &deferred) {
+		return deferred.note, true
+	}
+	return "", false
 }
 
 // errExamGradedAtSubmit carries the note shown in place of a verdict.
