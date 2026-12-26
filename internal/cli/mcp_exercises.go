@@ -294,10 +294,9 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 		}
 	}
 
-	values := loadExerciseAnswers(ex, workDir)
-	if values == nil {
-		values = map[string]string{}
-	}
+	// Only the fields this call names are written: the save merges them onto
+	// the file as it is then, under its lock.
+	changes := map[string]string{}
 	var saved, problems []string
 	for key, raw := range answers {
 		key = strings.TrimSpace(key)
@@ -322,7 +321,7 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 			}
 			value = choice.Key
 		}
-		values[key] = value
+		changes[key] = value
 		saved = append(saved, key)
 	}
 	if len(problems) > 0 {
@@ -333,7 +332,7 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 	if _, err := answerFilePath(ex); err != nil {
 		return nil, err
 	}
-	if err := saveExerciseAnswers(ex, workDir, values); err != nil {
+	if err := saveAnswerChanges(name, workDir, resolveAnswerPath(ex, workDir), ex.Spec.Answers.Format, fields, changes); err != nil {
 		return nil, err
 	}
 	sort.Strings(saved)
@@ -344,7 +343,7 @@ func (b liveMCPBackend) SubmitAnswers(_ context.Context, exerciseName string, an
 	return &mcpserver.AnswerSubmission{
 		Exercise:   name,
 		Saved:      saved,
-		Unanswered: missingAnswers(fields, values),
+		Unanswered: missingAnswers(fields, readAnswerValues(resolveAnswerPath(ex, workDir), ex.Spec.Answers.Format)),
 		Graded:     false,
 		Next:       next,
 	}, nil

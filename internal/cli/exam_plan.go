@@ -275,6 +275,12 @@ func setAsideForExam(workDir string, ex *scenario.Exercise, sessionID string) (s
 			}
 		}
 	}
+	// No answer may be saved into a file that is being moved away.
+	unlock, err := lockWorkspaceAnswers(workDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	archive := filepath.Join(workDir, examArchiveName(sessionID))
 	for _, name := range names {
 		dst, err := unusedPath(filepath.Join(archive, name))

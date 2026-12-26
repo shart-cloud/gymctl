@@ -390,6 +390,13 @@ func isWorkspaceArchive(name string) bool {
 // into previous-attempt/, replacing any older archive. What an exam set
 // aside (previous-attempt-<session>/) is left where it is.
 func archivePreviousAttempt(workDir string) error {
+	// Held while the files move: an answer saved by another process lands
+	// either in the archive with the old attempt or in the new one, whole.
+	unlock, err := lockWorkspaceAnswers(workDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	entries, err := os.ReadDir(workDir)
 	if err != nil {
 		return fmt.Errorf("read workspace: %w", err)
