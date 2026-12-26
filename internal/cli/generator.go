@@ -20,6 +20,7 @@ import (
 	"gymctl/internal/pack"
 	"gymctl/internal/runner"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 	"gymctl/internal/variants"
 )
 
@@ -77,7 +78,9 @@ func saveAttemptState(st AttemptState) error {
 	if err != nil {
 		return fmt.Errorf("marshal attempt state: %w", err)
 	}
-	return os.WriteFile(filepath.Join(dir, attemptStateFilename), data, 0o600)
+	// Replaced whole, never updated in place: a check that reads it while a
+	// new attempt is being prepared sees the old state or the new one.
+	return statefile.WriteAtomic(filepath.Join(dir, attemptStateFilename), data, 0o600)
 }
 
 func generateRandomSeed() int64 {

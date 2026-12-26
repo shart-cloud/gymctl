@@ -9,6 +9,7 @@ import (
 
 	"gymctl/internal/config"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 )
 
 // resolveProgressFile returns the learner state path: --progress-file, then
@@ -92,7 +93,7 @@ func writeCurrentExercise(name string) error {
 	if err := os.MkdirAll(filepath.Dir(currentFile), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(currentFile, []byte(name+"\n"), 0o644)
+	return statefile.WriteAtomic(currentFile, []byte(name+"\n"), 0o644)
 }
 
 func firstLine(text string) string {

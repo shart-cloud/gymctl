@@ -9,6 +9,7 @@ import (
 
 	"gymctl/internal/pack"
 	"gymctl/internal/scenario"
+	"gymctl/internal/statefile"
 )
 
 // resolveTasksDirectories finds the tasks directory list in this order:
@@ -240,7 +241,7 @@ func rememberCurrentTasksDirs() error {
 	if err := os.MkdirAll(gymDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(gymDir, currentTasksDirsFile), []byte(strings.Join(abs, "\n")+"\n"), 0o644)
+	return statefile.WriteAtomic(filepath.Join(gymDir, currentTasksDirsFile), []byte(strings.Join(abs, "\n")+"\n"), 0o644)
 }
 
 func loadCurrentTasksDirs() []string {
