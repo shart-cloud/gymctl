@@ -26,11 +26,20 @@ ends with `gymctl exam submit` or `gymctl exam abort`:
   `gymctl grade` and the cockpit's answer form save your answers.
   `gymctl check`, `gymctl grade` and the MCP tools `gym_answer_submit` and
   `gym_check` reply only `Saved; graded when the exam is submitted`, with no
-  per-field result, and record nothing. The cockpit's check does the same.
+  per-field result, and record nothing. The cockpit's check shows
+  `SAVED · NOT GRADED YET` in the Checks tab and
+  `Saved · graded when the exam is submitted` in the status line, with no
+  pass or fail colour, badge or sound.
 - **Teaching is locked.** Hints (`gymctl hint`, `gym_hint`), the coach,
-  quizzes, lessons, guided practice, demos, the arcade, `gymctl watch`,
-  `gymctl start` and `gymctl practice` refuse with one message that names
-  the exam and how to end it.
+  quizzes, lessons, guided practice (`gymctl learn`, `gymctl focus`), demos,
+  the arcade, `gymctl watch`, `gymctl start` and `gymctl practice` refuse
+  with one message that names the exam and how to end it. In the cockpit the
+  Hints and Coach tabs, **F8** and the demo commands show that message under
+  `LOCKED` instead of an error. `gymctl coach` does the same when an exam
+  starts while it is open.
+- **Only exam questions open.** `gymctl cockpit <name>` opens a question of
+  the active exam as that question, marks it opened and shows its number.
+  Any other exercise is refused until the exam ends.
 - **Agents are locked out.** Over MCP only `gym_context`, `gym_exercises`,
   `gym_objectives`, `gym_readiness`, `gym_answer_submit` and `gym_check`
   answer. Every other tool refuses, including the question tools, the

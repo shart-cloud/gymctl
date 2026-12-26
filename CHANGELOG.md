@@ -125,6 +125,37 @@
 
 ### Fixed
 
+- In a strict exam the cockpit check shows `SAVED · NOT GRADED YET` and the
+  status line `Saved · graded when the exam is submitted`, with no pass or
+  fail styling. It used to show `Check error: Saved; ...` and leave the
+  status on `Running checks...`. Hints, the Coach tab, **F8** and the demo
+  commands show `LOCKED` with how to end the exam, and **F8** no longer does
+  nothing silently. `gymctl coach` reports the same refusals plainly and
+  no longer grades when an exam starts while it is open.
+- `gymctl focus` refuses during a strict exam with the same message as the
+  other teaching commands.
+- A worked example the learner opens in the cockpit (**F8**, the palette or
+  `:demo`) is recorded as assistance, as `gymctl learn --demo` and
+  `gym_demo_run` are. A demo an agent queued is not counted twice.
+- `gymctl cockpit <name>` opens a question of the active exam as that
+  question, so it is marked opened and is not scored `NOT OPENED`. During a
+  strict exam it refuses exercises outside the exam.
+- The cockpit begins an attempt on a fresh workspace, so a repeat pass with
+  `--seed` on a finished exercise is recorded. Reopening an
+  exercise that has no generated artifacts no longer moves your files to
+  `previous-attempt/` each time.
+- A cockpit check with nothing to grade says `NOTHING TO GRADE YET` and no
+  longer plays the failed-check feedback. A check that could not run no
+  longer leaves the status on `Running checks...`.
+- Briefs, hints and the coach deck keep `<placeholder>` text and indented
+  example lines, which Markdown rendering used to drop or fold into the
+  paragraph above.
+- The embedded shell receives **Ctrl+E**, **Ctrl+P/N**, **Ctrl+X**,
+  **Ctrl+O**, **Ctrl+Y**, **Ctrl+F**, **Alt+B**, **Alt+.**, **Shift+Tab**,
+  **Insert**, the unbound function keys and modified arrow keys, which it
+  used to drop.
+- The cockpit's Exam tab renders the submitted scorecard instead of its
+  Markdown source.
 - A strict exam no longer leaks results. `gymctl check`, `gymctl grade`, the
   cockpit check, `gym_answer_submit` and `gym_check` reply only that the work
   is saved and graded at submission; hints, quizzes, lessons, guided

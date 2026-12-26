@@ -44,7 +44,10 @@ Type `/tutor` on an empty shell line and press **Enter**, or press **Ctrl+T**.
 The tutor waits for your question. The recording uses a scripted
 offline reply. In a live session, gymctl uses your [configured coach](PROFILES.md).
 Use the arrow keys to review earlier lines and **End** to follow the reply again.
-Strict exams lock both hints and coaching.
+Strict exams lock hints, coaching and worked examples. Each of those panels
+then shows `LOCKED` and how to end the exam, and a check shows
+`SAVED · NOT GRADED YET`: your answers are stored and graded when the exam is
+submitted. See [exam mode](EXAM.md#strict-mode).
 
 Press **Esc** to return to the assignment and type in the same shell. Group the failed entries by the account in column six.
 
@@ -58,6 +61,21 @@ the account name. Press **Enter** to save and **Ctrl+K** to grade. The Checks
 tab shows each result, your score and the next review date.
 
 To stay at the shell prompt, save one field with `/answers key=value`.
+
+A check with no answers and no work files reports `NOTHING TO GRADE YET` and
+is not counted as a failed attempt.
+
+Opening the cockpit on a fresh workspace (`--seed`, a fresh practice
+attempt, or the first time) begins an attempt, as `gymctl start` does, so a repeat pass on a
+finished exercise is recorded. Reopening it later keeps your files where
+they are.
+
+The shell receives the keys a shell and its editors expect, including
+**Ctrl+E**, **Ctrl+P/N**, **Ctrl+X**, **Ctrl+O**, **Alt+B**, **Alt+.**,
+**Shift+Tab**, the function keys the cockpit does not use and **Ctrl** with
+the arrow keys. The cockpit keeps **F2**, **F6** to **F9**, **Ctrl+A**,
+**Ctrl+B**, **Ctrl+G**, **Ctrl+K**, **Ctrl+T**, **Ctrl+Q** and
+**Ctrl+Space**.
 Use the key shown in the form. The value may contain spaces. Type
 `/answers check` to grade the saved answers.
 
@@ -173,6 +191,14 @@ at the `[practice]` Bash prompt.
 - **Shift+PgUp** and **Shift+PgDn** scroll the focused demo.
 - **F9** while focused closes the demo and deletes its temporary files.
   Quitting the cockpit also removes them.
+
+Opening a worked example yourself counts as assistance, exactly as
+`gymctl learn --demo` and `gym_demo_run` do: the demo tab and the status
+line say so, open focused repetitions for that skill are marked
+demonstrated, and a pass on the exercise in progress is recorded as
+assisted. It counts when the demo opens, not while **F8** is merely
+offered, and switching back to a demo that is already open does not count
+again.
 
 A built-in demo uses a separate directory and a minimal environment. A
 pack demo runs with your own `HOME` and `PATH` so it can find `tshark` and
