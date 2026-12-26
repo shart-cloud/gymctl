@@ -25,7 +25,7 @@ func Markdown(source string, width int) string {
 	style.H5.Prefix, style.H6.Prefix = "▍ ", "▍ "
 	r, err := glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(width), glamour.WithTableWrap(true))
 	if err == nil {
-		if rendered, err := r.Render(source); err == nil {
+		if rendered, err := r.Render(keepLiteral(source)); err == nil {
 			return strings.Trim(ansi.Hardwrap(rendered, width, true), "\n")
 		}
 	}
